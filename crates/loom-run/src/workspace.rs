@@ -15,6 +15,7 @@ use thiserror::Error;
 use crate::config::{RunConfig, RunSpec};
 use crate::git::{self, GitError};
 use crate::ident::short_hash;
+use crate::remove::remove_tree;
 use crate::{kit, locks};
 
 /// What a dropped mirror's name gets, before a unique suffix.
@@ -88,7 +89,7 @@ impl Workspace {
         let work = run_dir.join("work");
 
         if let Err(error) = clone_for_run(&mirror, &run_dir, &work, spec).await {
-            if let Err(cleanup) = tokio::fs::remove_dir_all(&run_dir).await {
+            if let Err(cleanup) = remove_tree(&run_dir).await {
                 tracing::warn!(%cleanup, run_dir = %run_dir.display(), "could not remove a failed run directory");
             }
             return Err(error);
@@ -107,7 +108,7 @@ impl Workspace {
     /// # Errors
     /// [`WorkspaceError::Io`] when it cannot be deleted.
     pub async fn remove(self) -> Result<(), WorkspaceError> {
-        tokio::fs::remove_dir_all(&self.run_dir)
+        remove_tree(&self.run_dir)
             .await
             .map_err(|source| WorkspaceError::Io {
                 what: "remove",
@@ -176,13 +177,14 @@ pub(crate) async fn entries(
     Ok(found)
 }
 
-/// Removes `path`, a directory with all it holds (read-only files included) or a file.
+/// Removes `path`, a directory with all it holds (read-only files and directories without
+/// write or search permission included) or a file.
 async fn remove_entry(path: &Path) -> Result<(), WorkspaceError> {
     let removed = if tokio::fs::symlink_metadata(path)
         .await
         .is_ok_and(|meta| meta.is_dir())
     {
-        tokio::fs::remove_dir_all(path).await
+        remove_tree(path).await
     } else {
         tokio::fs::remove_file(path).await
     };
@@ -374,7 +376,7 @@ async fn create_mirror(mirror: &Path, url: &OsStr, limit: Duration) -> Result<()
 }
 
 async fn remove_dir(path: &Path) -> Result<(), WorkspaceError> {
-    tokio::fs::remove_dir_all(path)
+    remove_tree(path)
         .await
         .map_err(|source| WorkspaceError::Io {
             what: "remove",

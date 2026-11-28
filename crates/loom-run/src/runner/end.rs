@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::run::Run;
 use crate::launcher::Launcher;
+use crate::remove::remove_tree;
 use crate::workspace::run_dir;
 
 /// How long the output may take to end by itself after the session stopped.
@@ -68,7 +69,7 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         // but may leave a half-made directory.
         let dir = run_dir(&self.config, self.id);
         for attempt in 1..=REMOVE_TRIES {
-            match tokio::fs::remove_dir_all(&dir).await {
+            match remove_tree(&dir).await {
                 Ok(()) => return,
                 Err(error) if error.kind() == ErrorKind::NotFound => return,
                 Err(error) if attempt == REMOVE_TRIES => {

@@ -234,6 +234,16 @@ The spec's R-a to R-p hold. The plan adds:
   R-j removes a run directory only "unless the run config keeps it", and a kept directory is
   kept for someone to look at after a crash too — if wrong, kept run directories pile up until
   someone removes them by hand, which `keep_run_dirs` asks for anyway.
+- **Ruling: every tree removal (run directory at a run's end, failed prepare, sweep, dropped
+  and partial mirrors, partial kits) goes through one helper, `remove::remove_tree`**, which on
+  `PermissionDenied` grants the owner `rwx` on every directory of the tree (walked with
+  `symlink_metadata`, symlinks never followed) and retries once — an agent can leave `0o555` or
+  `0o000` directories in `/work`, owned by Loom's user through keep-id, which `remove_dir_all`
+  cannot empty. Custom code: `std::fs::remove_dir_all` does not change permissions, and the
+  `remove_dir_all` crate states that it makes no chmod changes on Unix. The check-then-chmod is not atomic; it runs only after
+  the run's session has stopped, so nothing in the tree changes meanwhile — if wrong, a
+  directory swapped for a symlink in that gap gets `u+rwx` on its target, a path Loom's user
+  already owns.
 - **Ruling: money is `f64` US dollars**; caps are compared, never summed into accounts — if
   wrong, P17 needs a decimal type for spend reports.
 - **Ruling: a model's price is looked up by the exact name, then `anthropic/<name>`**; a kind the

@@ -13,6 +13,7 @@ use crate::config::{KitRef, RunConfig};
 use crate::git::{self, GitError};
 use crate::ident::short_hash;
 use crate::locks;
+use crate::remove::remove_tree;
 use crate::workspace::{WorkspaceError, entries};
 
 /// What a half-made checkout's name ends with.
@@ -144,13 +145,11 @@ async fn clone_partial(
 }
 
 async fn remove_dir(path: &Path) -> Result<(), KitError> {
-    tokio::fs::remove_dir_all(path)
-        .await
-        .map_err(|source| KitError::Io {
-            what: "remove",
-            path: path.to_owned(),
-            source,
-        })
+    remove_tree(path).await.map_err(|source| KitError::Io {
+        what: "remove",
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// Marks every file below `root` read-only. Directories stay writable, so the tree can still be

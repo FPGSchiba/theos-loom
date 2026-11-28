@@ -15,6 +15,7 @@ pub mod podman;
 pub mod prices;
 mod procgroup;
 mod pump;
+mod remove;
 pub mod runner;
 pub mod stream;
 pub mod usage;
