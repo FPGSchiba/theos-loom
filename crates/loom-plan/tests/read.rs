@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use loom_plan::model::{DirectiveFile, DocStatus, LeafKind, LoomMark, TicketId};
-use loom_plan::{Component, Epic, Finding, PlanningRepo, ReadError, Rule, Severity, Story, read};
+use loom_plan::{
+    Component, Epic, Finding, PlanningRepo, ReadError, Rule, Severity, Story, check, read,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -725,5 +727,11 @@ fn two_epic_tables_with_one_slug_are_a_duplicate_id() -> TestResult {
         "components/app/initiative-checkout/tickets/tickets.toml"
     );
     assert!(finding.message.contains("epic-cart"), "{finding:?}");
+    // The repeated row builds no epic of its own, so no `epic-incomplete` note follows.
+    let after = check(&repo);
+    assert!(
+        !after.iter().any(|f| f.rule == Rule::EpicIncomplete),
+        "{after:#?}"
+    );
     Ok(())
 }

@@ -181,7 +181,7 @@ fn epics(
     let mut seen = BTreeSet::new();
     let mut listed: Vec<(String, Option<EpicRow>, EpicParts)> = rows
         .into_iter()
-        .map(|row| {
+        .filter_map(|row| {
             if !seen.insert(row.slug.clone()) {
                 sink.findings.push(Finding::error(
                     Rule::DuplicateId,
@@ -192,9 +192,10 @@ fn epics(
                         row.slug
                     ),
                 ));
+                return None;
             }
             let parts = folders.remove(&row.slug).unwrap_or_default();
-            (row.slug.clone(), Some(row), parts)
+            Some((row.slug.clone(), Some(row), parts))
         })
         .collect();
     listed.extend(folders.into_iter().map(|(slug, parts)| (slug, None, parts)));
