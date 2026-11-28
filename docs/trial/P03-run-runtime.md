@@ -31,11 +31,22 @@ Questions to the decider (Jann):
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| Plan gaps raised | |
-| Plan changes allowed | |
+| Tokens (in / out) | n/a so far: an interactive session; to be filled from `/cost` of this session |
+| Cost (API-equivalent) | n/a so far, same reason |
+| Wall time | 28 Nov 2026, 15:43 to 18:25 (session clock), PR opened at the end |
+| Plan gaps raised | 0. One question went to Jann: an over-long commit summary (78 of 72 characters) on the pushed branch could only be fixed by rewriting history. He allowed one reword and one `git push --force-with-lease` of the phase branch (trees unchanged, his own commit untouched). |
+| Plan changes allowed | none (the plan file is unchanged; deviations are rulings, listed in the PR) |
+
+Execution: superpowers:subagent-driven-development, one implementer and one task reviewer per task
+(implementers Sonnet for tasks 1–6, Opus for 7–10; reviewers Sonnet, Opus for 7–9), scoped
+re-reviews after each fix round. Fix rounds: task 2 (1, concurrent raw-stream appends), task 3
+(1, `allowed_warning` is not a rate limit), task 6 (2, a half-made mirror; missing test cases),
+task 7 (1, abort a half-made start; prelude time limits), task 9 (1, every CONNECT tunnel logged
+on stop). Tasks 1, 4, 5, 8 and 10 were clean at the first review. Container tasks (8–10) were
+proven on CI's Linux runners and a local Podman box; this Windows host has no Podman (D2).
+Final local gate on Windows: every part passes (`ui` skipped, no web change); CI at the PR head:
+`gate`, `test`, `coverage`, `ui` green. Coverage: loom-run 93.3 %, loom-core 97.8 %, loom-store
+100 %.
 
 ## Step 3: Review
 
