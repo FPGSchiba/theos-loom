@@ -226,3 +226,60 @@ async fn a_failed_start_leaves_nothing_behind() {
     assert_nothing_left(id);
     world.end().await;
 }
+
+/// A stand-in `podman` that logs its calls, lists `left` as a network of the run that the
+/// prune kept, and fails `network rm` when `rm_fails`. Returns its config and its log.
+fn stand_in_teardown(
+    tmp: &Path,
+    left: &str,
+    rm_fails: bool,
+) -> (loom_run::config::RunConfig, PathBuf) {
+    let log = tmp.join("calls.log");
+    let stand_in = tmp.join("podman");
+    let rm = if rm_fails {
+        "echo in use >&2; exit 2"
+    } else {
+        ":"
+    };
+    script(
+        &stand_in,
+        &format!(
+            "#!/bin/sh\nprintf '%s\n' \"$*\" >> '{}'\ncase \"$1 $2\" in\n\
+             'network ls') echo '{left}' ;;\n'network rm') {rm} ;;\nesac\n",
+            log.display()
+        ),
+    );
+    let mut config = podman_config(&tmp.join("data"));
+    config.podman = stand_in.display().to_string();
+    (config, log)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_the_prune_keeps_is_removed_by_force() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let run = RunId::new();
+    let left = format!("loom-run-{run}");
+    let (config, log) = stand_in_teardown(tmp.path(), &left, false);
+
+    let result = PodmanLauncher::new(&config).abort(run).await;
+
+    assert!(result.is_ok(), "{result:?}");
+    let calls = std::fs::read_to_string(&log).expect("the stand-in ran");
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(
+        calls.last(),
+        Some(&format!("network rm --force {left}").as_str()),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_that_stays_is_an_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let run = RunId::new();
+    let (config, _log) = stand_in_teardown(tmp.path(), &format!("loom-run-{run}"), true);
+
+    let result = PodmanLauncher::new(&config).abort(run).await;
+
+    assert!(result.is_err(), "a network stayed and no error came");
+}

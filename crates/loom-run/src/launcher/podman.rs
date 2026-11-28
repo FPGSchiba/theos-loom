@@ -242,9 +242,11 @@ fn worker_name(run: RunId) -> String {
     format!("loom-worker-{run}")
 }
 
-/// Removes every container and network of `run`, each call bounded by `deadline`: two calls,
-/// by label. Tries everything: when a call by label fails, the same goes by the known names,
-/// and the first error is returned. Nothing of `run` existing is no error.
+/// Removes every container and network of `run`, each call bounded by `deadline`: the
+/// containers and the networks by label, then a look for networks the prune skipped (it
+/// silently keeps one that is still in use), which are removed by force. Tries everything: when
+/// a call by label fails, the same goes by the known names, and the first error is returned. A
+/// network that stays is an error. Nothing of `run` existing is no error.
 async fn teardown(podman: &Podman, run: RunId, deadline: Instant) -> Result<(), PodmanError> {
     let label = run_label(run);
     let mut first = None;
@@ -263,7 +265,18 @@ async fn teardown(podman: &Podman, run: RunId, deadline: Instant) -> Result<(), 
     .await;
     if let Err(error) = pruned {
         first.get_or_insert(error);
-        let network = network_name(run);
+    }
+    let left = within(
+        deadline,
+        "podman network ls",
+        podman.networks_by_label(&label),
+    )
+    .await
+    .unwrap_or_else(|error| {
+        first.get_or_insert(error);
+        vec![network_name(run)]
+    });
+    for network in left {
         if let Err(error) = within(deadline, "podman network rm", podman.network_rm(&network)).await
         {
             first.get_or_insert(error);
