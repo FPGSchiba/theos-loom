@@ -14,9 +14,9 @@ const AUTH_PHRASES: [&str; 4] = [
 /// Parse one line of the CLI's stdout into a typed event. Never fails: a line that is not a
 /// known JSON event is kept as [`RunEvent::Unknown`] (spec R-e).
 ///
-/// A `rate_limit_event` whose status starts with `allowed` (`allowed`, `allowed_warning`) is
-/// only [`RunEvent::RateLimitStatus`] and never stops a run; any other status is
-/// [`RunEvent::RateLimited`].
+/// A `rate_limit_event` whose status is missing, empty or starts with `allowed` (`allowed`,
+/// `allowed_warning`) is only [`RunEvent::RateLimitStatus`] and never stops a run; any other
+/// status is [`RunEvent::RateLimited`].
 #[must_use]
 pub fn parse_line(line: &[u8]) -> RunEvent {
     let parsed = serde_json::from_slice::<Value>(line).ok().and_then(typed);
@@ -102,7 +102,7 @@ fn rate_limit(raw: &Value) -> RunEvent {
     let info = raw.get("rate_limit_info").unwrap_or(&Value::Null);
     let status = text(info, "status");
     let resets_at = info.get("resetsAt").and_then(Value::as_i64);
-    if status.starts_with("allowed") {
+    if status.is_empty() || status.starts_with("allowed") {
         RunEvent::RateLimitStatus {
             kind: status,
             resets_at,
@@ -273,6 +273,22 @@ mod tests {
                 resets_at: Some(5)
             }
         );
+    }
+
+    // AC: TU-03.6
+    #[test]
+    fn a_rate_limit_event_without_a_status_is_only_status() {
+        for line in [
+            br#"{"type":"rate_limit_event","rate_limit_info":{"resetsAt":5}}"#.as_slice(),
+            br#"{"type":"rate_limit_event","rate_limit_info":{"status":"","resetsAt":5}}"#,
+            br#"{"type":"rate_limit_event"}"#,
+        ] {
+            let event = parse_line(line);
+            assert!(
+                matches!(event, RunEvent::RateLimitStatus { .. }),
+                "{event:?}"
+            );
+        }
     }
 
     // AC: TU-03.6
