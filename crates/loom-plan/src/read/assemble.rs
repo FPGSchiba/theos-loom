@@ -150,7 +150,8 @@ fn initiative(
                     Rule::Layout,
                     &breakdown_path,
                     format!(
-                        "the [[initiative]] table of {} has no folder yet: add                          {component}/{}/{}.md to start it",
+                        "the [[initiative]] table of {} has no folder yet: add \
+                 {component}/{}/{}.md to start it",
                         row.slug, row.slug, row.slug
                     ),
                 ));
@@ -186,7 +187,8 @@ fn epics(
                     Rule::DuplicateId,
                     &format!("{tickets}/tickets.toml"),
                     format!(
-                        "two [[epic]] tables have the slug {}; a slug names one epic, so give                          each table its own",
+                        "two [[epic]] tables have the slug {}; a slug names one epic, so give \
+                 each table its own",
                         row.slug
                     ),
                 ));
@@ -227,7 +229,9 @@ fn leaf_beside_epics(leaf: &LeafFile) -> Finding {
         Rule::Layout,
         &leaf.path,
         format!(
-            "{} sits in the tickets/ folder of an initiative that has epics; a leaf goes there              only when the initiative has no epics, otherwise in an epic's tickets/ folder (or              backlog/)",
+            "{} sits in the tickets/ folder of an initiative that has epics; a leaf goes there \
+             only when the initiative has no epics, otherwise in an epic's tickets/ folder (or \
+             backlog/)",
             leaf.path
         ),
     )
