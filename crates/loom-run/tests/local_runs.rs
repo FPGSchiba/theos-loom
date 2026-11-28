@@ -471,6 +471,36 @@ async fn an_auth_failure_ends_the_run_as_auth_failed() {
     world.end().await;
 }
 
+// AC: TU-03.6
+#[tokio::test(flavor = "multi_thread")]
+async fn an_auth_failure_ends_the_run_at_the_first_retry() {
+    let world = World::new().await;
+    // Lines 4 seconds apart: the first retry comes at 4 s, the CLI's own answer at 12 s.
+    let launcher = world
+        .replay("auth_failure.jsonl")
+        .with_env("FAKE_DELAY_MS", "4000");
+    let begun = Instant::now();
+
+    let (_, events, cause) = world.run(launcher, world.spec.clone(), None).await;
+
+    assert_eq!(cause, StopCause::AuthFailed);
+    assert!(
+        matches!(&events[events.len() - 2], RunEvent::AuthFailed { message } if message.contains("401")),
+        "{events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, RunEvent::Assistant { .. } | RunEvent::Result { .. })),
+        "the run went on past the retry: {events:#?}"
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(10),
+        "at the retry, not after the CLI's answer"
+    );
+    world.end().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_cli_ends_as_failed() {
     let world = World::new().await;

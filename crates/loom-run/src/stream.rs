@@ -16,7 +16,8 @@ const AUTH_PHRASES: [&str; 4] = [
 ///
 /// A `rate_limit_event` whose status is missing, empty or starts with `allowed` (`allowed`,
 /// `allowed_warning`) is only [`RunEvent::RateLimitStatus`] and never stops a run; any other
-/// status is [`RunEvent::RateLimited`].
+/// status is [`RunEvent::RateLimited`]. A `system` event of subtype `api_retry` after a 429,
+/// 401 or 403 stops a run too (R-o).
 #[must_use]
 pub fn parse_line(line: &[u8]) -> RunEvent {
     let parsed = serde_json::from_slice::<Value>(line).ok().and_then(typed);
@@ -59,8 +60,43 @@ fn system(raw: Value) -> RunEvent {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         }
+    } else if subtype == "api_retry" {
+        api_retry(raw)
     } else {
         RunEvent::System { subtype, raw }
+    }
+}
+
+/// A retry the CLI is about to make (R-o). One after a 429 is [`RunEvent::RateLimited`] and one
+/// after a 401, a 403 or an `authentication_failed` error is [`RunEvent::AuthFailed`], so the
+/// run stops at once instead of letting the CLI wait and retry. Any other retry (a 5xx, an
+/// overloaded API) stays [`RunEvent::System`]: the CLI's own retries handle those.
+fn api_retry(raw: Value) -> RunEvent {
+    let status = raw.get("error_status").and_then(Value::as_i64);
+    let error = text(&raw, "error");
+    match status {
+        Some(429) => RunEvent::RateLimited {
+            kind: None,
+            resets_at: None,
+        },
+        Some(401 | 403) => RunEvent::AuthFailed {
+            message: retry_message(status, &error),
+        },
+        _ if error == "authentication_failed" => RunEvent::AuthFailed {
+            message: retry_message(status, &error),
+        },
+        _ => RunEvent::System {
+            subtype: "api_retry".to_owned(),
+            raw,
+        },
+    }
+}
+
+/// The message of an [`RunEvent::AuthFailed`] made from an `api_retry` event.
+fn retry_message(status: Option<i64>, error: &str) -> String {
+    match status {
+        Some(status) => format!("API retry after {status}: {error}"),
+        None => format!("API retry: {error}"),
     }
 }
 
@@ -238,6 +274,8 @@ mod tests {
     fn other_system_and_user_events_are_typed() {
         let sys = parse_line(br#"{"type":"system","subtype":"api_retry","attempt":1}"#);
         assert!(matches!(&sys, RunEvent::System { subtype, .. } if subtype == "api_retry"));
+        let compacted = parse_line(br#"{"type":"system","subtype":"compact_boundary"}"#);
+        assert!(matches!(compacted, RunEvent::System { .. }));
         let user = parse_line(br#"{"type":"user","message":{"role":"user"}}"#);
         assert!(matches!(user, RunEvent::User { .. }));
     }
@@ -307,15 +345,65 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e, RunEvent::RateLimited { .. }))
         );
-        let failed: Vec<_> = events
+        // The CLI's retries (lines 2 and 3) and its final result each mean the sign-in failed;
+        // the first of them already ends the run.
+        let failed: Vec<usize> = events
             .iter()
-            .filter(|e| matches!(e, RunEvent::AuthFailed { .. }))
+            .enumerate()
+            .filter(|(_, e)| matches!(e, RunEvent::AuthFailed { .. }))
+            .map(|(i, _)| i)
             .collect();
-        assert_eq!(failed.len(), 1, "{events:?}");
-        assert!(matches!(
-            failed[0],
-            RunEvent::AuthFailed { message } if message.contains("401")
-        ));
+        assert_eq!(failed, vec![1, 2, 4], "{events:?}");
+        for i in failed {
+            assert!(
+                matches!(&events[i], RunEvent::AuthFailed { message } if message.contains("401")),
+                "{:?}",
+                events[i]
+            );
+        }
+    }
+
+    // AC: TU-03.6
+    #[test]
+    fn a_retry_after_a_401_or_403_is_auth_failed() {
+        let recorded = parse_line(lines(AUTH)[1]);
+        assert!(
+            matches!(&recorded, RunEvent::AuthFailed { message } if message.contains("401")),
+            "{recorded:?}"
+        );
+        let forbidden =
+            br#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":403}"#;
+        assert!(matches!(parse_line(forbidden), RunEvent::AuthFailed { .. }));
+        let by_name = br#"{"type":"system","subtype":"api_retry","attempt":1,"error":"authentication_failed"}"#;
+        assert!(matches!(parse_line(by_name), RunEvent::AuthFailed { .. }));
+    }
+
+    // AC: TU-03.6
+    #[test]
+    fn a_retry_after_a_429_is_rate_limited() {
+        let line = br#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":605,"error_status":429,"error":"rate_limit"}"#;
+        assert_eq!(
+            parse_line(line),
+            RunEvent::RateLimited {
+                kind: None,
+                resets_at: None
+            }
+        );
+    }
+
+    // AC: TU-03.6
+    #[test]
+    fn a_retry_after_a_server_error_stays_a_system_event() {
+        for status in ["500", "502", "529", "null"] {
+            let line = format!(
+                r#"{{"type":"system","subtype":"api_retry","attempt":1,"error_status":{status},"error":"overloaded"}}"#
+            );
+            let event = parse_line(line.as_bytes());
+            assert!(
+                matches!(&event, RunEvent::System { subtype, .. } if subtype == "api_retry"),
+                "{status}: {event:?}"
+            );
+        }
     }
 
     // AC: TU-03.6
