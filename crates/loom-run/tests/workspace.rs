@@ -455,6 +455,30 @@ async fn sweep_removes_what_a_crash_left_and_the_next_prepare_works() {
     assert!(next.path().join("VERSION").exists());
 }
 
+// AC: TU-03.1
+#[tokio::test]
+async fn sweep_keeps_the_run_dirs_when_the_config_keeps_them() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_kit_repo(&repo);
+    let data = tmp.path().join("data");
+    let mut config = config(&data);
+    config.keep_run_dirs = true;
+    let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
+    let kept = Workspace::prepare(&config, RunId::new(), &spec)
+        .await
+        .expect("prepare");
+    let partial = data
+        .join("mirrors")
+        .join(format!("{}.git.partial", loom_hash(&spec.repo_url)));
+    std::fs::create_dir_all(&partial).expect("partial mirror");
+
+    Workspace::sweep(&config).await.expect("sweep");
+
+    assert!(kept.path().join("VERSION").exists(), "the run dir stays");
+    assert!(!partial.exists(), "a partial mirror is still swept");
+}
+
 /// Copies the tree at `from` to `to`, keeping each file's permissions.
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;

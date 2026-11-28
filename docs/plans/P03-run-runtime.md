@@ -230,6 +230,10 @@ The spec's R-a to R-p hold. The plan adds:
   `kit` for its partials; it tries every entry and returns the first error — only a live run's
   end removed these, so a crash leaked a full repository copy per run — if wrong, a service that
   calls it while runs are going deletes their clones, and one that never calls it leaks disk.
+  With `keep_run_dirs` set the sweep leaves `runs/` alone and still sweeps mirrors and kits —
+  R-j removes a run directory only "unless the run config keeps it", and a kept directory is
+  kept for someone to look at after a crash too — if wrong, kept run directories pile up until
+  someone removes them by hand, which `keep_run_dirs` asks for anyway.
 - **Ruling: money is `f64` US dollars**; caps are compared, never summed into accounts — if
   wrong, P17 needs a decimal type for spend reports.
 - **Ruling: a model's price is looked up by the exact name, then `anthropic/<name>`**; a kind the

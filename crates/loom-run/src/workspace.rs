@@ -117,8 +117,9 @@ impl Workspace {
     }
 
     /// Removes what a Loom that crashed or restarted left in the data dir: every entry under
-    /// `<data_dir>/runs` (each a full clone), dropped (`*.dead-*`) and half-made (`*.partial`)
-    /// mirrors, and half-made kit checkouts. Mirrors and finished kit versions stay.
+    /// `<data_dir>/runs` (each a full clone) unless the config keeps run directories
+    /// (`keep_run_dirs`), dropped (`*.dead-*`) and half-made (`*.partial`) mirrors, and half-made
+    /// kit checkouts. Mirrors and finished kit versions stay.
     ///
     /// The service calls it once at its start, after `PodmanLauncher::sweep` (so no container
     /// still holds a run's files) and before any run; it would delete the clones of runs that
@@ -128,7 +129,11 @@ impl Workspace {
     /// [`WorkspaceError::Io`] with the first entry that could not be listed or removed; the
     /// sweep still tries every other entry.
     pub async fn sweep(config: &RunConfig) -> Result<(), WorkspaceError> {
-        let mut leftovers = entries(&config.data_dir.join("runs"), |_| true).await?;
+        let mut leftovers = if config.keep_run_dirs {
+            Vec::new()
+        } else {
+            entries(&config.data_dir.join("runs"), |_| true).await?
+        };
         leftovers.extend(
             entries(&config.data_dir.join("mirrors"), |name| {
                 name.ends_with(".partial") || name.contains(DEAD)
