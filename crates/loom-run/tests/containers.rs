@@ -286,3 +286,25 @@ async fn a_network_that_stays_is_an_error() {
 
     assert!(result.is_err(), "a network stayed and no error came");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_removes_everything_of_every_run_by_the_label_key() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let left = format!("loom-run-{}", RunId::new());
+    let (config, log) = stand_in_teardown(tmp.path(), &left, false);
+
+    let result = PodmanLauncher::new(&config).sweep().await;
+
+    assert!(result.is_ok(), "{result:?}");
+    let calls = std::fs::read_to_string(&log).expect("the stand-in ran");
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(
+        calls,
+        vec![
+            "rm --force --ignore --time 0 --filter label=loom.run",
+            "network prune --force --filter label=loom.run",
+            "network ls --quiet --filter label=loom.run",
+            &format!("network rm --force {left}"),
+        ],
+    );
+}

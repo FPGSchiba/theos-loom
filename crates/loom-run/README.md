@@ -35,6 +35,15 @@ Loom's library for containers, worktrees and Claude Code runs (phase P03).
 The runner talks to a `Launcher`: `PodmanLauncher` (Linux only) runs the above in containers;
 `LocalLauncher` runs the CLI as a local process (every platform; tests and debugging).
 
+### After a crash or restart: `sweep()`
+
+A run's containers and networks are removed through the run's id, which only the Loom process
+that started it knows. When Loom crashes or restarts mid-run, the worker (`sleep infinity`), the
+CLI in it, the run's Squid and its network stay. `PodmanLauncher::sweep()` removes everything
+carrying the label key `loom.run`, of any run; removing a worker also ends the CLI that ran in
+it. **The Loom service must call `sweep()` once at its start, before it starts any run** (the
+service is a later phase): a sweep ends every run that is still going.
+
 ## The image contract
 
 The worker image Loom runs (`image`) must provide:

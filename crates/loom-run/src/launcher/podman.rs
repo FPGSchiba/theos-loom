@@ -97,6 +97,27 @@ impl PodmanLauncher {
         self
     }
 
+    /// Removes every container and network of every run, the ones a Loom that crashed or
+    /// restarted left behind: everything carrying the label key `loom.run`, whatever run it
+    /// names. Removing a worker container also ends the `claude -p` that ran in it through
+    /// `podman exec`. The shared egress network carries no such label and stays.
+    ///
+    /// The service calls it once at its start, before any run; it would end runs that are
+    /// still going. Bounded by the same time limit as the clean-up of a failed start.
+    ///
+    /// # Errors
+    /// [`LaunchError::Podman`] with the first Podman call that failed or timed out; a network
+    /// that stays is an error too.
+    pub async fn sweep(&self) -> Result<(), LaunchError> {
+        let deadline = Instant::now() + CLEANUP_LIMIT;
+        let all = Labelled {
+            label: RUN_LABEL.to_owned(),
+            containers: Vec::new(),
+            networks: Vec::new(),
+        };
+        Ok(remove_labelled(&self.podman, &all, deadline).await?)
+    }
+
     /// Creates the run's network, proxy and container; returns the started session.
     async fn create(&self, ctx: &LaunchContext) -> Result<PodmanSession, LaunchError> {
         let label = run_label(ctx.run);
@@ -248,25 +269,52 @@ fn worker_name(run: RunId) -> String {
     format!("loom-worker-{run}")
 }
 
-/// Removes every container and network of `run`, each call bounded by `deadline`: the
+/// Removes every container and network of `run`, each call bounded by `deadline`; see
+/// [`remove_labelled`]. Nothing of `run` existing is no error.
+async fn teardown(podman: &Podman, run: RunId, deadline: Instant) -> Result<(), PodmanError> {
+    let of_run = Labelled {
+        label: run_label(run),
+        containers: vec![worker_name(run), proxy_name(run)],
+        networks: vec![network_name(run)],
+    };
+    remove_labelled(podman, &of_run, deadline).await
+}
+
+/// What to remove: everything with `label` (`key` or `key=value`), and the names to fall back on
+/// when a call by label fails.
+struct Labelled {
+    label: String,
+    /// The containers to remove by name when removing them by label fails.
+    containers: Vec<String>,
+    /// The networks to remove by name when listing them by label fails.
+    networks: Vec<String>,
+}
+
+/// Removes every container and network with `what.label`, each call bounded by `deadline`: the
 /// containers and the networks by label, then a look for networks the prune skipped (it
 /// silently keeps one that is still in use), which are removed by force. Tries everything: when
 /// a call by label fails, the same goes by the known names, and the first error is returned. A
-/// network that stays is an error. Nothing of `run` existing is no error.
-async fn teardown(podman: &Podman, run: RunId, deadline: Instant) -> Result<(), PodmanError> {
-    let label = run_label(run);
+/// network that stays is an error. Nothing existing is no error.
+async fn remove_labelled(
+    podman: &Podman,
+    what: &Labelled,
+    deadline: Instant,
+) -> Result<(), PodmanError> {
+    let label = &what.label;
     let mut first = None;
-    if let Err(error) = within(deadline, "podman rm", podman.rm_by_label(&label)).await {
+    if let Err(error) = within(deadline, "podman rm", podman.rm_by_label(label)).await {
         first.get_or_insert(error);
-        let known = [worker_name(run), proxy_name(run)];
-        if let Err(error) = within(deadline, "podman rm", podman.rm_force(&known)).await {
-            first.get_or_insert(error);
+        if !what.containers.is_empty() {
+            let known = within(deadline, "podman rm", podman.rm_force(&what.containers)).await;
+            if let Err(error) = known {
+                first.get_or_insert(error);
+            }
         }
     }
     let pruned = within(
         deadline,
         "podman network prune",
-        podman.network_prune_by_label(&label),
+        podman.network_prune_by_label(label),
     )
     .await;
     if let Err(error) = pruned {
@@ -275,12 +323,12 @@ async fn teardown(podman: &Podman, run: RunId, deadline: Instant) -> Result<(), 
     let left = within(
         deadline,
         "podman network ls",
-        podman.networks_by_label(&label),
+        podman.networks_by_label(label),
     )
     .await
     .unwrap_or_else(|error| {
         first.get_or_insert(error);
-        vec![network_name(run)]
+        what.networks.clone()
     });
     for network in left {
         if let Err(error) = within(deadline, "podman network rm", podman.network_rm(&network)).await

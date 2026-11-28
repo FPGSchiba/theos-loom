@@ -209,8 +209,8 @@ impl Podman {
         self.output(&args).await.map(drop)
     }
 
-    /// `podman rm --force` of every container, running or not, with `label` (`key=value`),
-    /// without waiting; none is no error.
+    /// `podman rm --force` of every container, running or not, with `label` (`key=value`, or
+    /// `key` for any value), without waiting; none is no error.
     ///
     /// # Errors
     /// The call's error.
@@ -223,7 +223,7 @@ impl Podman {
         .map(drop)
     }
 
-    /// Removes every network with `label` (`key=value`) that no container uses
+    /// Removes every network with `label` (`key=value`, or `key`) that no container uses
     /// (`podman network prune`); none is no error.
     ///
     /// # Errors
@@ -319,7 +319,7 @@ impl Podman {
         Ok(lines(&out))
     }
 
-    /// The names of every network with `label` (`key=value`).
+    /// The names of every network with `label` (`key=value`, or `key`).
     ///
     /// # Errors
     /// The call's error.
