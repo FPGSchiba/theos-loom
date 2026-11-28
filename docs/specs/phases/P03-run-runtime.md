@@ -73,7 +73,7 @@ may need a merge of `main` before P03's PR.
 |---|---|
 | D1 | **P03 before P02** is allowed, against the stage-1 order of `CLAUDE.md`. Decision 0010. |
 | D2 | **Podman only**, rootless. The container code and its tests are built on Linux only (`cfg(target_os = "linux")`); CI runs them, the local gate on Windows leaves them out. Nothing to install on Windows. Decision 0011. |
-| D3 | **A local clone per run** is the run's fresh worktree: cloned from a shared mirror of the component repo with `git clone --local --no-hardlinks`: the clone copies the objects, so a run cannot change the mirror, and it is isolated from every other run. Decision 0012, amended by decision 0026. |
+| D3 | **A local clone per run** is the run's fresh worktree: cloned from a shared mirror of the component repo with `git clone --local` (hard-linked objects), so it is fast, small and isolated from every other run. Decision 0012. |
 | D4 | **Public web, home LAN blocked.** Runs reach any public HTTP(S) destination through a proxy that records every destination; the home LAN, the database VM and every private range stay blocked. Research tools need it. T4 changed in its own PR (#10). Decision 0013. |
 | D5 | **Container tests pull images**, each pinned by digest; they need no other network. `CONTRIBUTING.md` §4 says so (#10). Decision 0014. |
 | D6 | **A cap per token kind** (input, output, cache write, cache read), each optional, **plus a spend cap** per run computed from each kind's price per model. Decision 0015. |
