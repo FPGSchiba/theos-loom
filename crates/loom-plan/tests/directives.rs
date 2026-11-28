@@ -75,6 +75,17 @@ fn mark_naming_no_project_directive_is_a_broken_reference() -> TestResult {
 
 // AC: TU-01.3
 #[test]
+fn mark_with_no_name_is_a_broken_reference() -> TestResult {
+    let f = only_error("broken-reference-contradicts-empty")?;
+    assert_eq!(f.rule, Rule::BrokenReference, "{f:#?}");
+    assert!(f.message.contains("names no directive"), "{f:#?}");
+    assert_eq!(f.path, "components/app/directives/engineering.md");
+    assert_eq!(f.line, Some(3));
+    Ok(())
+}
+
+// AC: TU-01.3
+#[test]
 fn contradicted_directive_is_still_returned_flagged() -> TestResult {
     let repo = read(&fixture("invalid/directive-contradiction-marked"))?;
     let all = repo.directives_for("app");

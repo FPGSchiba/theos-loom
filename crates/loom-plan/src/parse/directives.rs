@@ -76,12 +76,28 @@ fn after_label(line: &str) -> Option<&str> {
     label.eq_ignore_ascii_case("Contradicts:").then_some(rest)
 }
 
+/// The name of the first `Contradicts:` mark of an item, or `None` without a mark.
+///
+/// The name is the rest of the label's line, or, when that is empty, the next non-empty line. A
+/// mark with no name at all gives `Some("")`, so the check rules can report it, not drop it.
+fn contradicts_mark(plain: &str) -> Option<String> {
+    let mut lines = plain.lines();
+    while let Some(line) = lines.next() {
+        let Some(rest) = after_label(line) else {
+            continue;
+        };
+        let name = clean_name(rest);
+        if !name.is_empty() {
+            return Some(name.to_owned());
+        }
+        let next = lines.map(clean_name).find(|l| !l.is_empty());
+        return Some(next.unwrap_or_default().to_owned());
+    }
+    None
+}
+
 fn directive(item: Item, kind: DirectiveKind) -> Directive {
-    let contradicts = item.plain.lines().find_map(|line| {
-        let name = after_label(line)?;
-        let name = clean_name(name);
-        (!name.is_empty()).then(|| name.to_owned())
-    });
+    let contradicts = contradicts_mark(&item.plain);
     Directive {
         name: item.name,
         kind,
@@ -241,6 +257,28 @@ mod tests {
             contradicts_of("__Contradicts__: Quality over speed")?.as_deref(),
             Some("Quality over speed")
         );
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn contradicts_name_on_the_next_line_is_read() -> TestResult {
+        let text = "1. **Big modules.** Put a feature in one file.
+   Contradicts:
+   Small modules
+";
+        let f = read("d.md", text, Some(DirectiveKind::Design))?;
+        assert_eq!(
+            f.directives[0].contradicts.as_deref(),
+            Some("Small modules")
+        );
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn contradicts_label_without_a_name_is_kept_empty() -> TestResult {
+        assert_eq!(contradicts_of("Contradicts:")?.as_deref(), Some(""));
         Ok(())
     }
 

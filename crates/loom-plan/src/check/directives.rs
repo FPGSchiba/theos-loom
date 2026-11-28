@@ -115,7 +115,17 @@ fn marks(
         let Some(target) = d.contradicts.as_deref() else {
             continue;
         };
-        let finding = if project_names.contains(target) {
+        let finding = if target.is_empty() {
+            Finding::error(
+                Rule::BrokenReference,
+                &file.path,
+                format!(
+                    "{} has a `Contradicts:` mark that names no directive; name a project directive \
+                     after it, or remove the mark",
+                    label(d)
+                ),
+            )
+        } else if project_names.contains(target) {
             Finding::error(
                 Rule::DirectiveContradiction,
                 &file.path,
