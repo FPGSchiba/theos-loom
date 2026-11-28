@@ -196,6 +196,13 @@ The spec's R-a to R-p hold. The plan adds:
 - **Ruling: one in-process lock per mirror** (`tokio::sync::Mutex` in a map keyed by mirror path)
   serialises fetches; one Loom service owns the data dir — if wrong, two Loom processes on one
   data dir could fetch at once (git's own lock files then refuse one).
+- **Ruling: `PodmanLauncher::sweep()` removes every container and network with the label key
+  `loom.run`, and the Loom service (a later phase) calls it once at its start, before any run**;
+  P03 only provides and documents it — cleanup otherwise goes through a run id held in memory,
+  so a crash or restart leaves workers, their CLI, Squid and networks running — if wrong, a
+  sweep while runs are going ends them, and a service that never calls it leaks containers
+  across restarts. A test against real Podman is left out: a sweep is global and would end the
+  other container tests running in parallel; the stand-in test checks the commands.
 - **Ruling: money is `f64` US dollars**; caps are compared, never summed into accounts — if
   wrong, P17 needs a decimal type for spend reports.
 - **Ruling: a model's price is looked up by the exact name, then `anthropic/<name>`**; a kind the
