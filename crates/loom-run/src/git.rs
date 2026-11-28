@@ -2,10 +2,12 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use thiserror::Error;
-use tokio::process::Command;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::{Child, Command};
 
 /// A git command that did not run or did not succeed.
 #[derive(Debug, Error)]
@@ -29,12 +31,38 @@ pub enum GitError {
         /// What git wrote to stderr, trimmed.
         stderr: String,
     },
+    /// Git did not end within its time limit and was killed.
+    #[error("`{command}` did not end within {limit:?}")]
+    TimedOut {
+        /// The command line, for the message.
+        command: String,
+        /// The limit it ran into.
+        limit: Duration,
+    },
 }
 
 /// Runs `git <args>` (in `cwd` when given) and returns trimmed stdout.
 ///
 /// Prompts for credentials are off, so a missing credential fails instead of waiting.
 pub(crate) async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
+    run_within(cwd, args, None).await
+}
+
+/// Like [`run`], but kills git and returns [`GitError::TimedOut`] when it has not ended
+/// within `limit`.
+pub(crate) async fn run_limited(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    limit: Duration,
+) -> Result<String, GitError> {
+    run_within(cwd, args, Some(limit)).await
+}
+
+async fn run_within(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    limit: Option<Duration>,
+) -> Result<String, GitError> {
     let mut command = Command::new("git");
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -48,10 +76,33 @@ pub(crate) async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, G
         let rendered: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
         format!("git {}", rendered.join(" "))
     };
-    let output = command.output().await.map_err(|source| GitError::Spawn {
+    let spawn_error = |source| GitError::Spawn {
         command: line(),
         source,
-    })?;
+    };
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
+    let output = match limit {
+        Some(limit) => {
+            if let Ok(output) = tokio::time::timeout(limit, collect(&mut child)).await {
+                output
+            } else {
+                // Kill git and wait for it to exit.
+                if let Err(error) = child.kill().await {
+                    tracing::warn!(%error, command = %line(), "could not kill a timed-out git");
+                }
+                return Err(GitError::TimedOut {
+                    command: line(),
+                    limit,
+                });
+            }
+        }
+        None => collect(&mut child).await,
+    }
+    .map_err(spawn_error)?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
@@ -60,6 +111,31 @@ pub(crate) async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, G
             status: output.status,
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         })
+    }
+}
+
+/// Reads all of `child`'s stdout and stderr and waits for it to exit.
+async fn collect(child: &mut Child) -> std::io::Result<Output> {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let (out, err, status) = tokio::join!(
+        read_all(child.stdout.take(), &mut stdout),
+        read_all(child.stderr.take(), &mut stderr),
+        child.wait()
+    );
+    out?;
+    err?;
+    Ok(Output {
+        status: status?,
+        stdout,
+        stderr,
+    })
+}
+
+async fn read_all(pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>) -> std::io::Result<()> {
+    match pipe {
+        Some(mut pipe) => pipe.read_to_end(into).await.map(drop),
+        None => Ok(()),
     }
 }
 
