@@ -245,7 +245,7 @@ The spec's R-a to R-p hold. The plan adds:
   failed, the worker may still run: the run's end then uses `remove::remove_tree_plain`, which
   never grants permissions, and keeps the directory (logged) if that fails; the next service
   start's sweep removes it. `open_up` also checks each directory with `symlink_metadata` and
-  never descends into a symlink � if wrong, a directory swapped for a symlink in the gap gets
+  never descends into a symlink — if wrong, a directory swapped for a symlink in the gap gets
   `u+rwx` on its target, a path Loom's user already owns.
 - **Ruling: money is `f64` US dollars**; caps are compared, never summed into accounts — if
   wrong, P17 needs a decimal type for spend reports.
