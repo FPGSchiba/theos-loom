@@ -8,7 +8,9 @@ It stores:
   (`prune_raw_streams`, T7);
 - the downloaded price list (`price_lists`, T14).
 
-It implements the storage traits of `loom_core::run`.
+It implements the storage traits of `loom_core::run`: `PgRawStreamStore` (`RawStreamStore`) and
+`PgPriceListStore` (`PriceListStore`). `loom-run` uses them only through those traits, and has
+`loom-store` as a dev-dependency for its tests, never as a dependency.
 
 ## Migrations
 
@@ -25,4 +27,5 @@ docker run -d --rm --name loom-pg -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trus
 export LOOM_TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres
 ```
 
-Without the variable the tests fail; they never skip.
+Without the variable the tests fail; they never skip. `loom-run`'s tests use the same variable
+and `TestDb`.
