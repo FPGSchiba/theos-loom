@@ -195,8 +195,17 @@ The spec's R-a to R-p hold. The plan adds:
   rather than `--no-auto-maintenance` plus an explicit `git maintenance run --auto` — one config
   pair in the helper's list covers fetch and clone alike, with no second command; the auto
   maintenance a fetch starts then runs inside the locked, time-limited call and never repacks the
-  mirror while the next run's `clone --no-hardlinks` copies it — if wrong, a fetch that triggers
-  a large repack can hit the 300 s limit, and the mirror is dropped and cloned afresh.
+  mirror while the next run's `clone --no-hardlinks` copies it, because a time-out or a cancel
+  kills the whole call (next ruling) — if wrong, a fetch that triggers a large repack can hit the
+  300 s limit, and the mirror is dropped and cloned afresh.
+- **Ruling: on Unix every network git starts in a process group of its own
+  (`process_group(0)`), and a time-out or a drop of the call kills the whole group
+  (`procgroup::GroupKill`, `killpg` through `rustix`, already in the tree via `tempfile`)** —
+  attached maintenance runs as git's children (`gc`, `repack`, `pack-objects`), which a kill
+  of git alone leaves working on the mirror after its lock is released; the guard is armed only
+  when the child leads its own group, and disarmed after a normal exit, so it never signals Loom's
+  group or a reused pid — if wrong (a helper that escapes the group with `setsid`), it outlives
+  the call as before. On Windows only git is killed; production runs on Linux.
 - **Ruling: any failed mirror fetch drops the mirror and clones it afresh, once, in the same
   prepare** (the mirror is renamed to a unique `.dead-` sibling first, then removed best effort;
   later drops remove leftover dead siblings) — a git killed by a cancel or a crash leaves

@@ -989,6 +989,7 @@ dependencies = [
  "http",
  "loom-core",
  "loom-store",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "serde",

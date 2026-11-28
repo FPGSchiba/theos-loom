@@ -13,6 +13,7 @@ mod locks;
 #[cfg(target_os = "linux")]
 pub mod podman;
 pub mod prices;
+mod procgroup;
 mod pump;
 pub mod runner;
 pub mod stream;

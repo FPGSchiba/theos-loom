@@ -9,6 +9,8 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 
+use crate::procgroup::{self, GroupKill};
+
 /// A git command that did not run or did not succeed.
 #[derive(Debug, Error)]
 pub enum GitError {
@@ -75,9 +77,11 @@ const NETWORK_CONFIG: [(&str, &str); 4] = [
 /// stalled HTTPS transfer ends, and killed with [`GitError::TimedOut`] when it has not ended
 /// within `limit`. Every network call of Loom goes through here.
 ///
-/// Only git itself is killed on a time-out; a helper of it (`git-remote-https`,
-/// `index-pack`) may wind down a moment later. Callers clone into a `.partial` directory they
-/// discard, and run with `--git-dir` rather than inside a repository, so that is harmless.
+/// On Unix, git runs in a process group of its own ([`procgroup`]): a time-out, or a cancel
+/// that drops the call, kills that whole group, git and every process it started (its helpers
+/// `git-remote-https` and `index-pack`, and attached auto maintenance: `gc`, `repack`,
+/// `pack-objects`), so none of them works on a mirror after its lock is released. On Windows
+/// only git itself is killed; production runs on Linux.
 pub(crate) async fn run_network(
     cwd: Option<&Path>,
     args: &[&OsStr],
@@ -88,7 +92,9 @@ pub(crate) async fn run_network(
 
 /// The command [`run_network`] runs.
 fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
-    command(cwd, args, &NETWORK_CONFIG)
+    let mut command = command(cwd, args, &NETWORK_CONFIG);
+    procgroup::isolate(&mut command);
+    command
 }
 
 /// `git -c <key=value>… <args>` in `cwd`, with prompts off and stdin closed. Errors show the
@@ -115,7 +121,9 @@ fn display(args: &[&OsStr]) -> String {
     format!("git {}", rendered.join(" "))
 }
 
-/// Runs `command` (shown as `line` in errors), killed after `limit` when given.
+/// Runs `command` (shown as `line` in errors), killed after `limit` when given. When the child
+/// leads a process group of its own ([`procgroup::isolate`]), a time-out or a drop of this
+/// future kills the whole group.
 async fn execute(
     mut command: Command,
     line: &str,
@@ -130,12 +138,16 @@ async fn execute(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(spawn_error)?;
+    // Made before `child` is waited for, and dropped before it: on a drop of this future, the
+    // group dies while its pid is still git's.
+    let mut group = GroupKill::new(&child);
     let output = match limit {
         Some(limit) => {
             if let Ok(output) = tokio::time::timeout(limit, collect(&mut child)).await {
                 output
             } else {
-                // Kill git and wait for it to exit.
+                // Kill git with all it started, then wait for git to exit.
+                group.kill();
                 if let Err(error) = child.kill().await {
                     tracing::warn!(%error, command = %line, "could not kill a timed-out git");
                 }
@@ -148,6 +160,7 @@ async fn execute(
         None => collect(&mut child).await,
     }
     .map_err(spawn_error)?;
+    group.disarm();
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
@@ -280,5 +293,84 @@ mod tests {
             "{listed:?}"
         );
         drop(silent);
+    }
+
+    /// Whether process `pid` still runs (a zombie counts as gone: it runs no more code).
+    #[cfg(target_os = "linux")]
+    fn running(pid: &str) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| !rest.trim_start().starts_with('Z'))
+        })
+    }
+
+    /// A network git whose shell alias leaves a grandchild (`sleep`) that writes its pid to
+    /// `pidfile`, as attached auto maintenance leaves `gc`, `repack` and `pack-objects`.
+    #[cfg(target_os = "linux")]
+    fn git_with_grandchild(cwd: &Path, pidfile: &Path) -> (Command, String) {
+        let alias = format!(
+            "alias.linger=!sleep 60 & echo $! > '{}'; wait",
+            pidfile.display()
+        );
+        let args = ["-c".as_ref(), OsStr::new(&alias), "linger".as_ref()];
+        (network_command(Some(cwd), &args), display(&args))
+    }
+
+    /// Waits up to 10 s for `pidfile` and returns the pid in it.
+    #[cfg(target_os = "linux")]
+    async fn read_pid(pidfile: &Path) -> String {
+        for _ in 0..100 {
+            if let Ok(pid) = std::fs::read_to_string(pidfile)
+                && !pid.trim().is_empty()
+            {
+                return pid.trim().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no pid in {}", pidfile.display());
+    }
+
+    /// Waits up to 5 s for `pid` to stop running.
+    #[cfg(target_os = "linux")]
+    async fn ends(pid: &str) -> bool {
+        for _ in 0..50 {
+            if !running(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_timed_out_network_call_kills_what_git_started() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pidfile = tmp.path().join("pid");
+        let (command, line) = git_with_grandchild(tmp.path(), &pidfile);
+
+        let ran = execute(command, &line, Some(Duration::from_secs(2))).await;
+
+        assert!(matches!(ran, Err(GitError::TimedOut { .. })), "{ran:?}");
+        let pid = read_pid(&pidfile).await;
+        assert!(ends(&pid).await, "the grandchild {pid} still runs");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_dropped_network_call_kills_what_git_started() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pidfile = tmp.path().join("pid");
+        let (command, line) = git_with_grandchild(tmp.path(), &pidfile);
+        let mut call = Box::pin(execute(command, &line, Some(Duration::from_secs(120))));
+
+        let pid = tokio::select! {
+            ran = &mut call => panic!("the call ended: {ran:?}"),
+            pid = read_pid(&pidfile) => pid,
+        };
+        drop(call);
+
+        assert!(ends(&pid).await, "the grandchild {pid} still runs");
     }
 }
