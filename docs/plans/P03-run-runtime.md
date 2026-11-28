@@ -214,6 +214,13 @@ The spec's R-a to R-p hold. The plan adds:
   sweep while runs are going ends them, and a service that never calls it leaks containers
   across restarts. A test against real Podman is left out: a sweep is global and would end the
   other container tests running in parallel; the stand-in test checks the commands.
+- **Ruling: `Workspace::sweep(&config)` clears the data dir's leftovers** (every entry under
+  `runs/`, `mirrors/*.dead-*`, `mirrors/*.partial`, `kits/*/*.partial`) with the same contract as
+  `PodmanLauncher::sweep()`: the service calls it once at its start, after the Podman sweep and
+  before any run; it lives on `Workspace`, which owns the `runs/` and `mirrors/` layout, and asks
+  `kit` for its partials; it tries every entry and returns the first error — only a live run's
+  end removed these, so a crash leaked a full repository copy per run — if wrong, a service that
+  calls it while runs are going deletes their clones, and one that never calls it leaks disk.
 - **Ruling: money is `f64` US dollars**; caps are compared, never summed into accounts — if
   wrong, P17 needs a decimal type for spend reports.
 - **Ruling: a model's price is looked up by the exact name, then `anthropic/<name>`**; a kind the

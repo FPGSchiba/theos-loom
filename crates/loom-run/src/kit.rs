@@ -13,6 +13,10 @@ use crate::config::{KitRef, RunConfig};
 use crate::git::{self, GitError};
 use crate::ident::short_hash;
 use crate::locks;
+use crate::workspace::{WorkspaceError, entries};
+
+/// What a half-made checkout's name ends with.
+const PARTIAL: &str = ".partial";
 
 /// The kit could not be prepared.
 #[derive(Debug, Error)]
@@ -55,7 +59,7 @@ impl Kit {
         );
         if !single_component
             || version.starts_with('-')
-            || version.ends_with(".partial")
+            || version.ends_with(PARTIAL)
             || version.contains(['/', '\\'])
         {
             return Err(KitError::BadVersion(version.clone()));
@@ -77,7 +81,7 @@ impl Kit {
                 source,
             })?;
         // Clone beside the target and rename, so a crash never leaves a half checkout there.
-        let partial = base.join(format!("{version}.partial"));
+        let partial = base.join(format!("{version}{PARTIAL}"));
         if partial.exists() {
             remove_dir(&partial).await?;
         }
@@ -98,6 +102,18 @@ impl Kit {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// The half-made checkouts (`kits/<repository>/<version>.partial`) a crash left, for
+/// [`Workspace::sweep`](crate::workspace::Workspace::sweep).
+pub(crate) async fn partials(config: &RunConfig) -> Result<Vec<PathBuf>, WorkspaceError> {
+    let mut found = Vec::new();
+    for repository in entries(&config.data_dir.join("kits"), |_| true).await? {
+        if repository.is_dir() {
+            found.extend(entries(&repository, |name| name.ends_with(PARTIAL)).await?);
+        }
+    }
+    Ok(found)
 }
 
 /// Clones `version` of `repository` (`--depth 1`) into `partial`, bounded by git's low-speed

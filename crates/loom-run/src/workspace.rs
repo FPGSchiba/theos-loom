@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::config::{RunConfig, RunSpec};
 use crate::git::{self, GitError};
 use crate::ident::short_hash;
-use crate::locks;
+use crate::{kit, locks};
 
 /// What a dropped mirror's name gets, before a unique suffix.
 const DEAD: &str = ".dead-";
@@ -115,6 +115,77 @@ impl Workspace {
                 source,
             })
     }
+
+    /// Removes what a Loom that crashed or restarted left in the data dir: every entry under
+    /// `<data_dir>/runs` (each a full clone), dropped (`*.dead-*`) and half-made (`*.partial`)
+    /// mirrors, and half-made kit checkouts. Mirrors and finished kit versions stay.
+    ///
+    /// The service calls it once at its start, after `PodmanLauncher::sweep` (so no container
+    /// still holds a run's files) and before any run; it would delete the clones of runs that
+    /// are still going.
+    ///
+    /// # Errors
+    /// [`WorkspaceError::Io`] with the first entry that could not be listed or removed; the
+    /// sweep still tries every other entry.
+    pub async fn sweep(config: &RunConfig) -> Result<(), WorkspaceError> {
+        let mut leftovers = entries(&config.data_dir.join("runs"), |_| true).await?;
+        leftovers.extend(
+            entries(&config.data_dir.join("mirrors"), |name| {
+                name.ends_with(".partial") || name.contains(DEAD)
+            })
+            .await?,
+        );
+        leftovers.extend(kit::partials(config).await?);
+        let mut first = None;
+        for path in leftovers {
+            if let Err(error) = remove_entry(&path).await {
+                tracing::warn!(%error, "could not sweep a leftover of the data dir");
+                first.get_or_insert(error);
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+}
+
+/// The entries of `dir` whose file name `keep` accepts; none when `dir` does not exist.
+pub(crate) async fn entries(
+    dir: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<PathBuf>, WorkspaceError> {
+    let io = |source| WorkspaceError::Io {
+        what: "read",
+        path: dir.to_owned(),
+        source,
+    };
+    let mut listing = match tokio::fs::read_dir(dir).await {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io(error)),
+    };
+    let mut found = Vec::new();
+    while let Some(entry) = listing.next_entry().await.map_err(io)? {
+        if keep(&entry.file_name().to_string_lossy()) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Removes `path`, a directory with all it holds (read-only files included) or a file.
+async fn remove_entry(path: &Path) -> Result<(), WorkspaceError> {
+    let removed = if tokio::fs::symlink_metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_dir())
+    {
+        tokio::fs::remove_dir_all(path).await
+    } else {
+        tokio::fs::remove_file(path).await
+    };
+    removed.map_err(|source| WorkspaceError::Io {
+        what: "remove",
+        path: path.to_owned(),
+        source,
+    })
 }
 
 async fn clone_for_run(

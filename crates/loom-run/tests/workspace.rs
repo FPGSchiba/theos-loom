@@ -401,3 +401,71 @@ fn loom_hash(text: &str) -> String {
     }
     out
 }
+
+// AC: TU-03.1
+#[tokio::test]
+async fn sweep_removes_what_a_crash_left_and_the_next_prepare_works() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_kit_repo(&repo);
+    let data = tmp.path().join("data");
+    let config = config(&data);
+    let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
+    let hash = loom_hash(&spec.repo_url);
+    // What a crashed Loom leaves: a run's clone, a dead and a partial mirror, a partial kit.
+    let crashed = Workspace::prepare(&config, RunId::new(), &spec)
+        .await
+        .expect("prepare");
+    let left_run = crashed.path().to_owned();
+    drop(crashed);
+    let mirrors = data.join("mirrors");
+    let dead = mirrors.join(format!("{hash}.git.dead-1-2-3"));
+    let partial = mirrors.join(format!("{hash}.git.partial"));
+    let kit = Kit::prepare(&config, &kit_ref(&repo, "v1"))
+        .await
+        .expect("kit");
+    let kit_partial = kit.path().with_file_name("v2.partial");
+    for dir in [&dead, &partial] {
+        std::fs::create_dir_all(dir).expect("leftover dir");
+        std::fs::write(dir.join("garbage"), "x").expect("garbage");
+    }
+    // A partial kit is made read-only before its rename.
+    copy_tree(kit.path(), &kit_partial).expect("copy the kit");
+
+    Workspace::sweep(&config).await.expect("sweep");
+
+    assert!(!left_run.exists(), "the run's clone is gone");
+    let runs: Vec<_> = std::fs::read_dir(data.join("runs"))
+        .expect("runs")
+        .collect();
+    assert!(runs.is_empty(), "no run dir is left: {runs:?}");
+    assert!(
+        !dead.exists() && !partial.exists(),
+        "no dead or partial mirror"
+    );
+    assert!(!kit_partial.exists(), "no partial kit");
+    assert!(kit.path().join("VERSION").exists(), "the kit stays");
+    assert!(
+        mirrors.join(format!("{hash}.git")).is_dir(),
+        "the mirror stays"
+    );
+    let next = Workspace::prepare(&config, RunId::new(), &spec)
+        .await
+        .expect("the next prepare works");
+    assert!(next.path().join("VERSION").exists());
+}
+
+/// Copies the tree at `from` to `to`, keeping each file's permissions.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}

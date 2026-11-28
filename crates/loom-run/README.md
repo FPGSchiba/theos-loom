@@ -46,6 +46,14 @@ carrying the label key `loom.run`, of any run; removing a worker also ends the C
 it. **The Loom service must call `sweep()` once at its start, before it starts any run** (the
 service is a later phase): a sweep ends every run that is still going.
 
+The data dir keeps leftovers too: each run's directory under `<data_dir>/runs` (a full copy of
+the repository), dropped (`mirrors/*.dead-*`) and half-made (`mirrors/*.partial`) mirrors, and
+half-made kit checkouts (`kits/*/*.partial`). Only a live run's end removes them.
+`Workspace::sweep(&config)` removes them all on every platform, read-only kit files included,
+and keeps the mirrors and the finished kit versions. **The service calls it once at its start
+too, after `PodmanLauncher::sweep()` (so no container still holds a run's files) and before any
+run**: it deletes the clones of runs that are still going.
+
 ## The image contract
 
 The worker image Loom runs (`image`) must provide:
