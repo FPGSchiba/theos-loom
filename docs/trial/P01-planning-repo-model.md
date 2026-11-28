@@ -43,9 +43,16 @@ Questions to the decider (Jann):
 
 ## Step 3: Review
 
+Started 17:34. Reviewers on Opus 5.5, fix subagents on Sonnet 5.5, one fix subagent per round.
+
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | 0 | 3 | 2 | 4 fixed, 1 ruled. Fixed: a folder without `loom.toml` passed with exit 0 (now exit 2); criteria after the first ordered list of a section were dropped; two leaf files with one id gave no `duplicate-id`; a paused story in a ready epic counted as ready (decision 0021). Ruled: `R<n>` lines in nested lists aren't read (the PO template keeps them at top level) |
+| 2 | 0 | 1 | 4 | 4 fixed, 1 ruled. Fixed: a `Contradicts:` label in markup, after a list marker or in another case was ignored; two messages lost a space; a leaf beside epics gave no `layout`; an `[[initiative]]` table without a folder and a repeated `[[epic]]` slug passed silently. Ruled: follow-on findings after a story file's parse error mislead (the parse error is right, exit 1) |
+| 3 | 0 | 1 | 2 | 3 fixed. Runs of spaces in three new messages (third time: class guard `tests/messages.rs` over every fixture, directive 3); `**Contradicts**: X` ignored (label now matched on pulldown-cmark plain text, hand stripping removed); a repeated slug built an empty epic with a wrong note |
+| 4 | 0 | 1 | 2 | 1 fixed, 2 ruled. Fixed: a `Contradicts:` with the name on the next line, or with no name, was dropped silently (nameless is now `broken-reference`). Ruled: a hard-wrapped name is cut at the soft break (still an error, exit 1); `clean_name` strips escaped `*`/`_`/backtick at a name's ends (exotic) |
+| 5 | 0 | 1 | 0 | Fixed in the final wave: a mark on the bold name's line was dropped, and a mark in a code block gave a false error. Fifth variant of one class, so the mark is now read from the event structure (code blocks skipped, a break after the leading name), plus a safety-net note for any `Contradicts:` that isn't read as a mark |
+| Final wave review | 0 | 0 | 3 | Targeted review of e8b1059. Loop stopped as best effort (decision 0008), three open Minor findings listed in the PR: a second mark in one directive is only a note with misleading advice; a stray `Contradicts:` in `project.md` gives no note; missing tests for indented and nested code blocks, a non-leading bold word, and two marks |
 
 | | |
 |---|---|
