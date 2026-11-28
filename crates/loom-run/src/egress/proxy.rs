@@ -30,6 +30,9 @@ const CONF_IN_CONTAINER: &str = "/etc/squid/squid.conf";
 /// The access log's mode on the host: Loom reads it, Squid (its `proxy` user, which is no user
 /// of Loom's host) may only append to it.
 const ACCESS_LOG_MODE: u32 = 0o602;
+/// The mode of the directory that holds the config and the access log: Loom's alone. Squid
+/// reaches the two files through their own mounts, which need no way through the directory.
+const PROXY_DIR_MODE: u32 = 0o700;
 
 /// The proxy container's name, which is also its host name on the run's network.
 #[must_use]
@@ -137,7 +140,15 @@ async fn write_files(spec: &ProxySpec<'_>) -> Result<(PathBuf, PathBuf), LaunchE
     let failed = |path: &Path, e: std::io::Error| {
         LaunchError::Other(format!("cannot write {}: {e}", path.display()))
     };
-    tokio::fs::create_dir_all(spec.dir)
+    // Private: the access log is writable by others (Squid's user), so no other host user may
+    // reach it through the directory and append forged lines.
+    tokio::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(PROXY_DIR_MODE)
+        .create(spec.dir)
+        .await
+        .map_err(|e| failed(spec.dir, e))?;
+    tokio::fs::set_permissions(spec.dir, std::fs::Permissions::from_mode(PROXY_DIR_MODE))
         .await
         .map_err(|e| failed(spec.dir, e))?;
     let conf = spec.dir.join("squid.conf");
@@ -203,4 +214,38 @@ async fn has_mark<R: AsyncRead + Unpin>(pipe: R) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[tokio::test]
+    async fn the_proxy_dir_is_private_and_the_log_append_only_for_others() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("run").join("proxy");
+        let spec = ProxySpec {
+            run: RunId::new(),
+            label: "loom.run=r",
+            network: "n",
+            egress_network: "e",
+            image: "i",
+            blocked: &[],
+            dir: &dir,
+        };
+
+        let (conf, log) = write_files(&spec).await.expect("files written");
+
+        assert_eq!(mode(&dir), PROXY_DIR_MODE);
+        assert_eq!(mode(&log), ACCESS_LOG_MODE);
+        assert!(conf.is_file());
+    }
 }
