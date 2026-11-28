@@ -15,11 +15,12 @@ mod support;
 #[path = "support/world.rs"]
 mod world;
 
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use loom_core::run::{RunEvent, RunId, StopCause};
 use loom_run::config::RunConfig;
-use podman::{Leftovers, TEST_IMAGE, assert_nothing_left, launcher, podman};
+use podman::{CONTAINER_TMP, Leftovers, TEST_IMAGE, assert_nothing_left, launcher, podman};
 use world::{World, ended, fake_line};
 
 /// The port the test servers listen on.
@@ -89,6 +90,8 @@ fn create_network(name: &str, label: &str, prefix: impl Fn(u32) -> String) -> St
 /// Starts the fake in `serve` mode at `ip` on `network`.
 fn serve(network: &str, ip: &str, label: &str) {
     let fake = fake::fake_claude();
+    let (name, file) = fake::profile(Path::new(CONTAINER_TMP));
+    let profile = format!("{name}={file}");
     let port = PORT.to_string();
     podman(&[
         "run",
@@ -104,6 +107,8 @@ fn serve(network: &str, ip: &str, label: &str) {
         &format!("{}:/usr/local/bin/claude:ro", fake.display()),
         "--env",
         "FAKE_MODE=serve",
+        "--env",
+        &profile,
         "--env",
         &format!("FAKE_PORT={port}"),
         TEST_IMAGE,

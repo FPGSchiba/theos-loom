@@ -96,15 +96,22 @@ impl World {
         (id, events, handle.join().await)
     }
 
+    /// A launcher for the fake CLI; its coverage profile goes to this world's directory.
+    fn fake(&self) -> LocalLauncher {
+        let (name, value) = fake::profile(self.tmp.path());
+        LocalLauncher::new(fake::fake_claude()).with_env(name, value)
+    }
+
+    /// A launcher for the fake CLI, replaying the fixture `stream`.
+    fn replay(&self, stream: &str) -> LocalLauncher {
+        self.fake()
+            .with_env("FAKE_MODE", "replay")
+            .with_env("FAKE_STREAM", fixture(stream).display().to_string())
+    }
+
     async fn end(self) {
         self.db.drop_db().await.expect("drop the test database");
     }
-}
-
-fn replay(stream: &str) -> LocalLauncher {
-    LocalLauncher::new(fake::fake_claude())
-        .with_env("FAKE_MODE", "replay")
-        .with_env("FAKE_STREAM", fixture(stream).display().to_string())
 }
 
 fn ended(events: &[RunEvent]) -> &StopCause {
@@ -138,7 +145,9 @@ fn with_caps(mut spec: RunSpec, caps: Caps) -> RunSpec {
 async fn a_replayed_run_yields_typed_events_and_its_raw_stream() {
     let world = World::new().await;
     let stderr = "warning: something on stderr\nsecond line\n";
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_STDERR", stderr);
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_STDERR", stderr);
 
     let (id, events, cause) = world.run(launcher, world.spec.clone(), None).await;
 
@@ -173,7 +182,7 @@ async fn the_cli_is_updated_and_its_version_recorded() {
 
     let (_, events, _) = world
         .run(
-            replay("normal_run.jsonl"),
+            world.replay("normal_run.jsonl"),
             world.spec.clone(),
             Some(book(FAIR_PRICES)),
         )
@@ -203,7 +212,9 @@ async fn the_cli_is_updated_and_its_version_recorded() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_update_still_runs() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_UPDATE_FAILS", "1");
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_UPDATE_FAILS", "1");
 
     let (_, events, _) = world.run(launcher, world.spec.clone(), None).await;
 
@@ -217,7 +228,7 @@ async fn a_failed_update_still_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_goes_on_stdin() {
     let world = World::new().await;
-    let launcher = LocalLauncher::new(fake::fake_claude()).with_env("FAKE_MODE", "report");
+    let launcher = world.fake().with_env("FAKE_MODE", "report");
     let mut spec = world.spec.clone();
     spec.model = Some("model-x".to_owned());
     spec.extra_args = vec!["--max-turns".to_owned(), "3".to_owned()];
@@ -277,7 +288,9 @@ async fn the_prompt_goes_on_stdin() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_cap_stops_the_run_with_its_cause() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_THEN", "sleep");
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_THEN", "sleep");
     let caps = Caps {
         cache_read_tokens: Some(17_000),
         ..Caps::default()
@@ -308,7 +321,9 @@ async fn a_token_cap_stops_the_run_with_its_cause() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_spend_cap_stops_the_run() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_THEN", "sleep");
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_THEN", "sleep");
     let caps = Caps {
         spend_usd: Some(0.001),
         ..Caps::default()
@@ -330,7 +345,9 @@ async fn a_spend_cap_stops_the_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_without_a_price_stops_a_run_with_a_spend_cap() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_THEN", "sleep");
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_THEN", "sleep");
     let caps = Caps {
         spend_usd: Some(100.0),
         ..Caps::default()
@@ -358,7 +375,7 @@ async fn a_model_without_a_price_stops_a_run_with_a_spend_cap() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_run_stops_at_its_time_cap() {
     let world = World::new().await;
-    let launcher = LocalLauncher::new(fake::fake_claude()).with_env("FAKE_MODE", "sleep");
+    let launcher = world.fake().with_env("FAKE_MODE", "sleep");
     let caps = Caps {
         wall_time: Some(Duration::from_secs(2)),
         ..Caps::default()
@@ -397,7 +414,9 @@ async fn a_silent_run_stops_at_its_time_cap() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rate_limit_ends_the_run_as_rate_limited() {
     let world = World::new().await;
-    let launcher = replay("rate_limit_rejected.jsonl").with_env("FAKE_THEN", "sleep");
+    let launcher = world
+        .replay("rate_limit_rejected.jsonl")
+        .with_env("FAKE_THEN", "sleep");
     let begun = Instant::now();
 
     let (_, events, cause) = world.run(launcher, world.spec.clone(), None).await;
@@ -422,7 +441,7 @@ async fn a_rate_limit_ends_the_run_as_rate_limited() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_429_result_ends_the_run_as_rate_limited() {
     let world = World::new().await;
-    let launcher = replay("result_429.jsonl").with_env("FAKE_EXIT", "1");
+    let launcher = world.replay("result_429.jsonl").with_env("FAKE_EXIT", "1");
 
     let (_, events, _) = world.run(launcher, world.spec.clone(), None).await;
 
@@ -437,7 +456,9 @@ async fn a_429_result_ends_the_run_as_rate_limited() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_auth_failure_ends_the_run_as_auth_failed() {
     let world = World::new().await;
-    let launcher = replay("auth_failure.jsonl").with_env("FAKE_EXIT", "1");
+    let launcher = world
+        .replay("auth_failure.jsonl")
+        .with_env("FAKE_EXIT", "1");
 
     let (_, events, cause) = world.run(launcher, world.spec.clone(), None).await;
 
@@ -453,7 +474,7 @@ async fn an_auth_failure_ends_the_run_as_auth_failed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_cli_ends_as_failed() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_EXIT", "3");
+    let launcher = world.replay("normal_run.jsonl").with_env("FAKE_EXIT", "3");
 
     let (_, events, _) = world.run(launcher, world.spec.clone(), None).await;
 
@@ -464,7 +485,7 @@ async fn a_failing_cli_ends_as_failed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_run_ends_as_cancelled() {
     let world = World::new().await;
-    let launcher = LocalLauncher::new(fake::fake_claude()).with_env("FAKE_MODE", "sleep");
+    let launcher = world.fake().with_env("FAKE_MODE", "sleep");
     let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None);
     let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
     let id = handle.id;
@@ -487,7 +508,7 @@ async fn a_cancelled_run_ends_as_cancelled() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_cancelled_before_it_starts_cleans_up() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl");
+    let launcher = world.replay("normal_run.jsonl");
     let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None);
     let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
     let id = handle.id;
@@ -509,7 +530,7 @@ async fn a_spend_mismatch_is_recorded() {
 
     let (_, events, _) = world
         .run(
-            replay("normal_run.jsonl"),
+            world.replay("normal_run.jsonl"),
             world.spec.clone(),
             Some(book(HIGH_PRICES)),
         )
@@ -540,7 +561,12 @@ async fn a_kept_run_dir_stays() {
     let world = World::new().await;
     let mut config = config(&world.data_dir());
     config.keep_run_dirs = true;
-    let runner = Runner::new(config, replay("normal_run.jsonl"), world.store(), None);
+    let runner = Runner::new(
+        config,
+        world.replay("normal_run.jsonl"),
+        world.store(),
+        None,
+    );
     let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
     while rx.recv().await.is_some() {}
     let id = handle.id;
@@ -676,7 +702,9 @@ fn short_limits() -> PreludeLimits {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hung_update_is_given_up_and_the_run_goes_on() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_UPDATE_HANGS", "1");
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_UPDATE_HANGS", "1");
     let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None)
         .with_prelude_limits(short_limits());
     let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
@@ -699,7 +727,9 @@ async fn a_hung_update_is_given_up_and_the_run_goes_on() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hung_version_fails_the_run() {
     let world = World::new().await;
-    let launcher = replay("normal_run.jsonl").with_env("FAKE_VERSION_HANGS", "1");
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_VERSION_HANGS", "1");
     let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None)
         .with_prelude_limits(short_limits());
     let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");

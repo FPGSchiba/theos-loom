@@ -2,7 +2,7 @@
 //! it builds its tests, so the fake sits in `examples/` beside the test binary's `deps/`.
 #![cfg(test)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The path of the built fake CLI. Panics with a hint when it is not built.
 pub fn fake_claude() -> PathBuf {
@@ -20,4 +20,17 @@ pub fn fake_claude() -> PathBuf {
         path.display()
     );
     path
+}
+
+/// The variable and value that send the fake's own coverage profile to a file in `dir`.
+///
+/// Under `cargo llvm-cov` the fake is instrumented and inherits the run's `LLVM_PROFILE_FILE`,
+/// so it would write its profile next to the tests'. The tests stop and kill the fake, also
+/// while it writes that profile as it exits, and a half-written profile fails the merge of the
+/// whole coverage run. The fake is test tooling and its profile counts for nothing (only
+/// `src/` is measured), so it goes to a throwaway directory of the test: the test's own
+/// temporary directory for a local fake, the container's `/tmp` for one in a container.
+pub fn profile(dir: &Path) -> (&'static str, String) {
+    let file = dir.join("fake-%p.profraw");
+    ("LLVM_PROFILE_FILE", file.display().to_string())
 }

@@ -17,6 +17,9 @@ pub const TEST_IMAGE: &str = "docker.io/library/debian:trixie-slim@sha256:8aa5a7
 /// (R-c).
 pub const SQUID_IMAGE: &str = "docker.io/ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029";
 
+/// The container's own temporary directory, gone with the container.
+pub const CONTAINER_TMP: &str = "/tmp";
+
 /// The label the launcher puts on everything of `run`, as a `--filter` value.
 pub fn label(run: RunId) -> String {
     format!("label=loom.run={run}")
@@ -34,9 +37,11 @@ pub fn podman_config(data_dir: &Path) -> RunConfig {
 /// A launcher that mounts the fake CLI as `claude` and runs it in `mode`.
 pub fn launcher(config: &RunConfig, mode: &str) -> PodmanLauncher {
     let fake = crate::fake::fake_claude();
+    let (profile, file) = crate::fake::profile(Path::new(CONTAINER_TMP));
     PodmanLauncher::new(config)
         .with_volume(format!("{}:/usr/local/bin/claude:ro", fake.display()))
         .with_env("FAKE_MODE", mode)
+        .with_env(profile, file)
 }
 
 /// Runs `podman <args>`: its trimmed stdout, or its stderr when it fails.
