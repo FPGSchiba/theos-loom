@@ -68,26 +68,16 @@ fn clean_name(raw: &str) -> &str {
         .trim()
 }
 
-/// The text after a `Contradicts:` label. The label may be wrapped in markup (`**`, `*`, `_`) and
-/// follow a list marker, and is matched in any case: it is a label, not a name. The name after it
-/// is matched exactly (decision 0023).
+/// The text after a `Contradicts:` label on a line of an item's plain text, where emphasis and
+/// strong delimiters and the list marker are already gone. The label is matched in any case: it
+/// is a label, not a name. The name after it is matched exactly (decision 0023).
 fn after_label(line: &str) -> Option<&str> {
-    let markup = ['*', '_'];
-    let line = line.trim_start();
-    let line = line
-        .strip_prefix(['-', '*', '+'])
-        .filter(|rest| rest.starts_with(' '))
-        .unwrap_or(line);
-    let line = line.trim_start().trim_start_matches(markup);
-    let (label, rest) = line.split_at_checked("Contradicts:".len())?;
-    if !label.eq_ignore_ascii_case("Contradicts:") {
-        return None;
-    }
-    Some(rest.trim_start_matches(markup))
+    let (label, rest) = line.trim_start().split_at_checked("Contradicts:".len())?;
+    label.eq_ignore_ascii_case("Contradicts:").then_some(rest)
 }
 
 fn directive(item: Item, kind: DirectiveKind) -> Directive {
-    let contradicts = item.text.lines().find_map(|line| {
+    let contradicts = item.plain.lines().find_map(|line| {
         let name = after_label(line)?;
         let name = clean_name(name);
         (!name.is_empty()).then(|| name.to_owned())
@@ -229,6 +219,26 @@ mod tests {
     fn contradicts_label_uppercase_label() -> TestResult {
         assert_eq!(
             contradicts_of("CONTRADICTS: Quality over speed")?.as_deref(),
+            Some("Quality over speed")
+        );
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn contradicts_label_bold_with_colon_outside() -> TestResult {
+        assert_eq!(
+            contradicts_of("**Contradicts**: Quality over speed")?.as_deref(),
+            Some("Quality over speed")
+        );
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn contradicts_label_underscore_with_colon_outside() -> TestResult {
+        assert_eq!(
+            contradicts_of("__Contradicts__: Quality over speed")?.as_deref(),
             Some("Quality over speed")
         );
         Ok(())

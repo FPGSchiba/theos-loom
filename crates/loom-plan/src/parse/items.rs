@@ -16,6 +16,9 @@ pub(crate) struct Item {
     pub line: u32,
     /// The text of a bold span that opens the item.
     pub name: Option<String>,
+    /// The item as plain text: the text events only, so no emphasis, strong or code delimiters;
+    /// one line per paragraph, nested item and line break.
+    pub plain: String,
 }
 
 /// A top-level list.
@@ -56,6 +59,26 @@ struct Open {
     number: u32,
     first: Option<usize>,
     name: NameState,
+    plain: String,
+}
+
+/// Starts a new line in `plain` unless one has just started.
+fn break_line(plain: &mut String) {
+    if !plain.is_empty() && !plain.ends_with('\n') {
+        plain.push('\n');
+    }
+}
+
+/// Adds what one event contributes to the plain text of an item.
+fn push_plain(plain: &mut String, event: &Event<'_>) {
+    match event {
+        Event::Text(t) | Event::Code(t) => plain.push_str(t),
+        Event::SoftBreak | Event::HardBreak => break_line(plain),
+        Event::Start(Tag::Item | Tag::Paragraph) | Event::End(TagEnd::Item | TagEnd::Paragraph) => {
+            break_line(plain);
+        }
+        _ => {}
+    }
 }
 
 /// Walks `text`; `first_line` is the file line of its first line.
@@ -70,6 +93,7 @@ pub(crate) fn walk(text: &str, first_line: u32) -> Walk {
             if item.first.is_none() && !matches!(event, Event::End(TagEnd::Item)) {
                 item.first = Some(range.start);
             }
+            push_plain(&mut item.plain, &event);
             item.name = advance(
                 std::mem::replace(&mut item.name, NameState::Waiting),
                 &event,
@@ -104,6 +128,7 @@ pub(crate) fn walk(text: &str, first_line: u32) -> Walk {
                     number,
                     first: None,
                     name: NameState::Waiting,
+                    plain: String::new(),
                 });
                 next_number = number.saturating_add(1);
             }
@@ -118,6 +143,7 @@ pub(crate) fn walk(text: &str, first_line: u32) -> Walk {
                             NameState::Done(name) => name,
                             _ => None,
                         },
+                        plain: item.plain.trim().to_owned(),
                     });
                 }
             }
