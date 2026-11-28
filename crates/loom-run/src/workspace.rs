@@ -1,7 +1,7 @@
 //! The per-run local clone of a shared mirror (spec §5.3 step 2, D3).
 //!
 //! One mirror per repository lives under `<data_dir>/mirrors`, fetched before each run. Each run
-//! gets its own `git clone --local` of it under `<data_dir>/runs/<run>/work`, so no two runs ever
+//! gets its own `git clone --local --no-hardlinks` of it under `<data_dir>/runs/<run>/work`, so no two runs ever
 //! share a worktree.
 
 use std::ffi::OsStr;
@@ -148,6 +148,8 @@ async fn clone_for_run(
         let args = [
             "clone".as_ref(),
             "--local".as_ref(),
+            // Copy the objects: hard links would let a run rewrite the shared mirror (decision 0026).
+            "--no-hardlinks".as_ref(),
             "--quiet".as_ref(),
             "--".as_ref(),
             mirror.as_os_str(),

@@ -45,6 +45,74 @@ async fn two_runs_of_one_story_get_two_clones() {
     );
 }
 
+// AC: TU-03.1
+#[tokio::test]
+async fn a_clone_shares_no_object_file_with_the_mirror() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, &[("a.txt", "a")]);
+    let data = tmp.path().join("data");
+    let config = config(&data);
+    let spec = spec(&repo, "story/x", kit_ref(&repo, "v1"));
+
+    let ws = Workspace::prepare(&config, RunId::new(), &spec)
+        .await
+        .expect("prepare");
+
+    // A run that rewrites its own object files must leave the mirror's untouched.
+    let mirrors = data.join("mirrors");
+    let mirror = std::fs::read_dir(&mirrors)
+        .expect("mirrors dir")
+        .next()
+        .expect("one mirror")
+        .expect("entry")
+        .path();
+    let objects = ws.path().join(".git").join("objects");
+    let mut checked = 0;
+    for entry in walkdir_files(&objects).expect("list objects") {
+        let rel = entry.strip_prefix(&objects).expect("under objects");
+        let twin = mirror.join("objects").join(rel);
+        if !twin.is_file() {
+            continue;
+        }
+        let before = std::fs::read(&twin).expect("read mirror file");
+        make_writable(&entry).expect("make writable");
+        std::fs::write(&entry, b"tampered").expect("rewrite clone file");
+        assert_eq!(std::fs::read(&twin).expect("re-read"), before, "{rel:?}");
+        checked += 1;
+    }
+    assert!(checked > 0, "no object file was compared");
+}
+
+fn walkdir_files(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files.extend(walkdir_files(&path)?);
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+/// What a prompt-injected run could do: git makes object files read-only, the run's uid undoes it.
+#[cfg(unix)]
+fn make_writable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn make_writable(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("attrib")
+        .arg("-R")
+        .arg(path)
+        .status()
+        .map(|_| ())
+}
+
 #[tokio::test]
 async fn a_missing_story_branch_starts_from_the_default_branch() {
     let tmp = tempfile::tempdir().expect("tempdir");

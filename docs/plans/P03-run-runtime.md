@@ -172,9 +172,14 @@ The spec's R-a to R-p hold. The plan adds:
 - **Ruling: Squid allows HTTP and `CONNECT` to any port; the address filter is the guard** —
   T4 v8 says public HTTP(S) destinations, and registries and tools use more than 80 and 443 — if
   wrong, a port list in the generated config.
-- **Ruling: `git clone --local` keeps hard links (D3)**; git's object files are read-only, so
-  changing the mirror through them takes a deliberate `chmod` inside a run, which is left to the
-  reviews (directive 4) — if wrong, `--no-hardlinks` costs disk and time per run.
+- **Ruling: `git clone --local --no-hardlinks` (D3)**; hard-linked object files let a
+  prompt-injected run `chmod` and rewrite a pack shared with the mirror and every later run, so
+  each clone owns its objects. Decided by Jann in decision 0026 after the final review — if wrong,
+  disk and time per run grow with the repository size.
+- **Ruling: the mirror fetch is bounded** (below 1 KiB/s for 60 s, 300 s overall; constants, not
+  config); on a timeout the mirror is dropped and re-created on the next prepare — a stalled
+  fetch must not hold the mirror's lock forever — if wrong, a very large first fetch fails and
+  re-clones; make the limits config.
 - **Ruling: one in-process lock per mirror** (`tokio::sync::Mutex` in a map keyed by mirror path)
   serialises fetches; one Loom service owns the data dir — if wrong, two Loom processes on one
   data dir could fetch at once (git's own lock files then refuse one).
