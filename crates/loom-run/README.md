@@ -11,8 +11,10 @@ Loom's library for containers, worktrees and Claude Code runs (phase P03).
 2. **Clone.** The story's repository is fetched into a shared mirror under `data_dir`, then
    cloned with `git clone --local --no-hardlinks` (a run cannot change the mirror) into the run's own directory, `<data_dir>/runs/<run id>/work`.
    The story branch is checked out, or created from the default branch. No two runs share a
-   clone. A fetch below 1 KiB/s for 60 s, or longer than 5 minutes in all, ends the run's start
-   with an error; a timed-out fetch removes the mirror, so the next run clones a fresh one.
+   clone. Every git call that reaches a remote ends when it stays below 1 KiB/s for 60 s, and
+   is killed when it runs longer than its limit: 5 minutes for a fetch, 30 minutes for a first
+   clone of a mirror or a kit version. A timed-out fetch removes the mirror, so the next run
+   clones a fresh one.
 3. **Kit.** The workflow kit is checked out once per pinned version, read-only.
 4. **Network.** The run gets its own internal network (no route out) and its own Squid proxy,
    which is the only way out: public HTTP(S) destinations are allowed, private and configured

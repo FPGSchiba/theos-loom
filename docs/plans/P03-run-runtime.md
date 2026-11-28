@@ -180,6 +180,12 @@ The spec's R-a to R-p hold. The plan adds:
   config); on a timeout the mirror is dropped and re-created on the next prepare — a stalled
   fetch must not hold the mirror's lock forever — if wrong, a very large first fetch fails and
   re-clones; make the limits config.
+- **Ruling: every network git call (mirror fetch, mirror clone, kit clone) goes through one
+  helper, `git::run_network`, with the low-speed limit and an overall limit: 300 s for a fetch,
+  30 min for a first clone** (constants in `git.rs`) — a first clone moves the whole history
+  and must not fail on a large repository, but the mirror's or the kit version's lock must not
+  be held forever by a server that trickles just above the low-speed limit — if wrong, a very
+  large first clone fails and is retried by the next run; make the limits config.
 - **Ruling: one in-process lock per mirror** (`tokio::sync::Mutex` in a map keyed by mirror path)
   serialises fetches; one Loom service owns the data dir — if wrong, two Loom processes on one
   data dir could fetch at once (git's own lock files then refuse one).

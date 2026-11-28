@@ -16,13 +16,6 @@ use crate::git::{self, GitError};
 use crate::ident::short_hash;
 use crate::locks;
 
-/// How long fetching a mirror may take in all; the per-mirror lock is held meanwhile.
-const FETCH_LIMIT: Duration = Duration::from_secs(300);
-/// Git's low-speed limit for a fetch: below 1 KiB/s for [`LOW_SPEED_TIME`] ends it.
-const LOW_SPEED_LIMIT: &str = "http.lowSpeedLimit=1024";
-/// How long a fetch may stay below the low-speed limit.
-const LOW_SPEED_TIME: Duration = Duration::from_secs(60);
-
 /// The clone could not be made.
 #[derive(Debug, Error)]
 pub enum WorkspaceError {
@@ -141,9 +134,9 @@ async fn clone_for_run(
         // The fetch changes the mirror and the clone reads it: hold the lock for both.
         let _guard = locks::lock(mirror).await;
         if mirror.exists() {
-            fetch_mirror(mirror, FETCH_LIMIT).await?;
+            fetch_mirror(mirror, git::FETCH_LIMIT).await?;
         } else {
-            create_mirror(mirror, url).await?;
+            create_mirror(mirror, url, git::CLONE_LIMIT).await?;
         }
         let args = [
             "clone".as_ref(),
@@ -193,21 +186,16 @@ async fn clone_for_run(
 /// by `limit`. A git that was killed may leave `*.lock` files behind, so on a time-out the mirror
 /// is removed: the next prepare clones a fresh one through the `.partial` path.
 async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceError> {
-    let low_speed_time = format!("http.lowSpeedTime={}", LOW_SPEED_TIME.as_secs());
     // Run outside the mirror (`--git-dir`), so no process of the fetch has it as its working
     // directory and it can be removed even while a killed fetch's helper still winds down.
     let args = [
         "--git-dir".as_ref(),
         mirror.as_os_str(),
-        "-c".as_ref(),
-        LOW_SPEED_LIMIT.as_ref(),
-        "-c".as_ref(),
-        low_speed_time.as_ref(),
         "fetch".as_ref(),
         "--prune".as_ref(),
         "--quiet".as_ref(),
     ];
-    match git::run_limited(None, &args, limit).await {
+    match git::run_network(None, &args, limit).await {
         Ok(_) => Ok(()),
         Err(error @ GitError::TimedOut { .. }) => {
             if let Err(cleanup) = remove_dir(mirror).await {
@@ -219,9 +207,10 @@ async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceErr
     }
 }
 
-/// Clones the mirror beside its final path and renames it, so a cancelled or crashed first clone
-/// never leaves a half mirror that later runs would take for a good one.
-async fn create_mirror(mirror: &Path, url: &OsStr) -> Result<(), WorkspaceError> {
+/// Clones the mirror beside its final path and renames it, so a cancelled, crashed or timed-out
+/// first clone never leaves a half mirror that later runs would take for a good one. The clone
+/// is bounded by git's low-speed limits and `limit` ([`git::run_network`]).
+async fn create_mirror(mirror: &Path, url: &OsStr, limit: Duration) -> Result<(), WorkspaceError> {
     let mut name = mirror.as_os_str().to_owned();
     name.push(".partial");
     let partial = PathBuf::from(name);
@@ -236,8 +225,9 @@ async fn create_mirror(mirror: &Path, url: &OsStr) -> Result<(), WorkspaceError>
         url,
         partial.as_os_str(),
     ];
-    if let Err(error) = git::run(None, &args).await {
-        // Best effort: the error that matters is the clone's.
+    if let Err(error) = git::run_network(None, &args, limit).await {
+        // Best effort: the error that matters is the clone's. A partial left here is removed
+        // by the next first clone.
         let _ = remove_dir(&partial).await;
         return Err(error.into());
     }
@@ -297,7 +287,7 @@ mod tests {
             ],
         );
         let mirror = tmp.path().join("mirror.git");
-        create_mirror(&mirror, repo.as_os_str())
+        create_mirror(&mirror, repo.as_os_str(), git::CLONE_LIMIT)
             .await
             .expect("mirror");
         // A server that accepts the connection and never answers.
@@ -319,6 +309,34 @@ mod tests {
             "{fetched:?}"
         );
         assert!(!mirror.exists(), "the next prepare clones a fresh mirror");
+        drop(silent);
+    }
+
+    // AC: TU-03.1
+    #[tokio::test]
+    async fn a_stalled_first_clone_times_out_and_leaves_no_mirror() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = silent.local_addr().expect("addr").port();
+        let url = format!("http://127.0.0.1:{port}/r.git");
+        let mirror = tmp.path().join("mirror.git");
+
+        let created = tokio::time::timeout(
+            Duration::from_secs(30),
+            create_mirror(&mirror, OsStr::new(&url), Duration::from_secs(2)),
+        )
+        .await
+        .expect("the clone ends within its limit");
+
+        assert!(
+            matches!(created, Err(WorkspaceError::Git(GitError::TimedOut { .. }))),
+            "{created:?}"
+        );
+        assert!(!mirror.exists(), "no mirror");
+        assert!(
+            !tmp.path().join("mirror.git.partial").exists(),
+            "no partial mirror"
+        );
         drop(silent);
     }
 }

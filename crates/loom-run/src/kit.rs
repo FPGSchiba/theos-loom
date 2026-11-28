@@ -5,6 +5,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -80,22 +81,7 @@ impl Kit {
         if partial.exists() {
             remove_dir(&partial).await?;
         }
-        let args = [
-            "clone".as_ref(),
-            "--quiet".as_ref(),
-            "--depth".as_ref(),
-            "1".as_ref(),
-            "--branch".as_ref(),
-            OsStr::new(version),
-            "--".as_ref(),
-            OsStr::new(&kit.repository),
-            partial.as_os_str(),
-        ];
-        if let Err(error) = git::run(None, &args).await {
-            // Best effort: the error that matters is the clone's.
-            let _ = remove_dir(&partial).await;
-            return Err(error.into());
-        }
+        clone_partial(&kit.repository, version, &partial, git::CLONE_LIMIT).await?;
         make_read_only(&partial).await?;
         tokio::fs::rename(&partial, &path)
             .await
@@ -112,6 +98,33 @@ impl Kit {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// Clones `version` of `repository` (`--depth 1`) into `partial`, bounded by git's low-speed
+/// limits and `limit` ([`git::run_network`]); on any failure the partial checkout is removed.
+async fn clone_partial(
+    repository: &str,
+    version: &str,
+    partial: &Path,
+    limit: Duration,
+) -> Result<(), KitError> {
+    let args = [
+        "clone".as_ref(),
+        "--quiet".as_ref(),
+        "--depth".as_ref(),
+        "1".as_ref(),
+        "--branch".as_ref(),
+        OsStr::new(version),
+        "--".as_ref(),
+        OsStr::new(repository),
+        partial.as_os_str(),
+    ];
+    if let Err(error) = git::run_network(None, &args, limit).await {
+        // Best effort: the error that matters is the clone's.
+        let _ = remove_dir(partial).await;
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 async fn remove_dir(path: &Path) -> Result<(), KitError> {
@@ -158,4 +171,32 @@ fn read_only_tree(dir: &Path) -> Result<(), KitError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stalled_kit_clone_times_out_and_leaves_no_partial() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = silent.local_addr().expect("addr").port();
+        let url = format!("http://127.0.0.1:{port}/kit.git");
+        let partial = tmp.path().join("v1.partial");
+
+        let cloned = tokio::time::timeout(
+            Duration::from_secs(30),
+            clone_partial(&url, "v1", &partial, Duration::from_secs(2)),
+        )
+        .await
+        .expect("the clone ends within its limit");
+
+        assert!(
+            matches!(cloned, Err(KitError::Git(GitError::TimedOut { .. }))),
+            "{cloned:?}"
+        );
+        assert!(!partial.exists(), "no partial checkout");
+        drop(silent);
+    }
 }
