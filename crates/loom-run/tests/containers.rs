@@ -179,6 +179,61 @@ async fn cancelling_stops_the_process_tree_and_the_container_within_10_s() {
     world.end().await;
 }
 
+// AC: TU-03.3
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_during_the_start_aborts_it_within_10_s() {
+    let world = World::new().await;
+    // A stand-in Podman whose proxy never reports ready: the start waits on it.
+    let log = world.tmp.path().join("podman-calls.log");
+    let stand_in = world.tmp.path().join("podman");
+    script(
+        &stand_in,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n\
+             info) echo true ;;\nrun) echo c0ffee ;;\nlogs) exec sleep 3600 ;;\nesac\n",
+            log.display()
+        ),
+    );
+    let mut config = world.config();
+    config.podman = stand_in.display().to_string();
+    let (handle, mut rx, _guard) = world.start(config.clone(), launcher(&config, "report"));
+    let id = handle.id;
+    let waiting = Instant::now();
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("logs --follow")
+    {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(60),
+            "the start never waited on the proxy"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let cancelled = Instant::now();
+    handle.cancel();
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    let elapsed = cancelled.elapsed();
+
+    assert_eq!(ended(&events), &StopCause::Cancelled, "{events:#?}");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    let calls = std::fs::read_to_string(&log).expect("the stand-in ran");
+    let (_, after) = calls
+        .split_once("logs --follow")
+        .expect("the start waited on the proxy");
+    assert!(
+        after.contains(&format!(
+            "rm --force --ignore --time 0 --filter label=loom.run={id}"
+        )),
+        "the half-made start was not aborted: {calls}"
+    );
+    handle.join().await;
+    world.end().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn credentials_pass_by_name_never_by_value() {
     let world = World::new().await;

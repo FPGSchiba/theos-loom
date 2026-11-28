@@ -47,7 +47,7 @@ const CLEANUP_LIMIT: Duration = Duration::from_secs(10);
 /// abort instead of a stop, so it gets the same budget as a stop and ends within the 10 s of
 /// TU-03.3 too.
 const ABORT_LIMIT: Duration = STOP_LIMIT;
-// AC: TU-03.3 — a cancel during the start ends as fast as one after it (checked at build time).
+// A cancel during the start ends as fast as one after it (checked at build time).
 const _: () = assert!(ABORT_LIMIT.as_millis() <= STOP_LIMIT.as_millis());
 /// The variables that point the run's tools at the proxy; both spellings, as tools differ.
 const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
