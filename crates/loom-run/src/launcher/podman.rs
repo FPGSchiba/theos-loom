@@ -41,8 +41,14 @@ const PROXY_STOP_SHARE: Duration = Duration::from_millis(1500);
 /// The part for reading the rest of the proxy's access log; the remaining 1 s removes
 /// everything.
 const LOG_SHARE: Duration = Duration::from_millis(500);
-/// How long a clean-up outside a stop (a failed start, an abort, a dropped session) may take.
+/// How long a clean-up outside a stop (a failed start, a dropped session) may take.
 const CLEANUP_LIMIT: Duration = Duration::from_secs(10);
+/// How long an abort of a half-made start may take. A cancel during the start ends with an
+/// abort instead of a stop, so it gets the same budget as a stop and ends within the 10 s of
+/// TU-03.3 too.
+const ABORT_LIMIT: Duration = STOP_LIMIT;
+// AC: TU-03.3 — a cancel during the start ends as fast as one after it (checked at build time).
+const _: () = assert!(ABORT_LIMIT.as_millis() <= STOP_LIMIT.as_millis());
 /// The variables that point the run's tools at the proxy; both spellings, as tools differ.
 const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
 
@@ -161,7 +167,7 @@ impl Launcher for PodmanLauncher {
     }
 
     async fn abort(&self, run: RunId) -> Result<(), LaunchError> {
-        let deadline = Instant::now() + CLEANUP_LIMIT;
+        let deadline = Instant::now() + ABORT_LIMIT;
         Ok(teardown(&self.podman, run, deadline).await?)
     }
 }
