@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::run::Run;
 use crate::launcher::Launcher;
-use crate::remove::remove_tree;
+use crate::remove::{remove_tree, remove_tree_plain};
 use crate::workspace::run_dir;
 
 /// How long the output may take to end by itself after the session stopped.
@@ -27,9 +27,11 @@ const REMOVE_PAUSE: Duration = Duration::from_millis(200);
 impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
     /// Ends the run with `cause`.
     pub(super) async fn end(&mut self, cause: &StopCause) {
+        let mut stopped = true;
         if let Some(session) = self.session.as_mut()
             && let Err(error) = session.stop().await
         {
+            stopped = false;
             tracing::warn!(%error, run = %self.id, "could not stop the session");
         }
         if self.session.is_none()
@@ -43,7 +45,7 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             self.emit(event).await;
         }
         if !self.config.keep_run_dirs {
-            self.remove_run_dir().await;
+            self.remove_run_dir(stopped).await;
         }
         tracing::info!(run = %self.id, ?cause, "the run ended");
         self.emit(RunEvent::RunEnded {
@@ -64,12 +66,20 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         )
     }
 
-    async fn remove_run_dir(&mut self) {
+    /// Removes the run directory. When the session did not stop, its worker may still change the
+    /// tree, so no permission is granted (it could be raced through a swapped symlink): a tree
+    /// the plain removal cannot empty stays, and the next service start's sweep removes it.
+    async fn remove_run_dir(&mut self, stopped: bool) {
         // By its path, not through `Workspace`: a cancel during the clone leaves no `Workspace`
         // but may leave a half-made directory.
         let dir = run_dir(&self.config, self.id);
         for attempt in 1..=REMOVE_TRIES {
-            match remove_tree(&dir).await {
+            let removed = if stopped {
+                remove_tree(&dir).await
+            } else {
+                remove_tree_plain(&dir).await
+            };
+            match removed {
                 Ok(()) => return,
                 Err(error) if error.kind() == ErrorKind::NotFound => return,
                 Err(error) if attempt == REMOVE_TRIES => {

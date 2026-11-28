@@ -24,6 +24,19 @@ pub(crate) async fn remove_tree(path: &Path) -> io::Result<()> {
         .map_err(io::Error::other)?
 }
 
+/// Like [`remove_tree`], but never changes a permission: for a tree a process may still write
+/// into (its session did not stop), where granting permissions could be raced. A tree with
+/// directories Loom cannot enter stays, and the error says so.
+///
+/// # Errors
+/// The operating system's error when the tree cannot be removed.
+pub(crate) async fn remove_tree_plain(path: &Path) -> io::Result<()> {
+    let owned = path.to_owned();
+    tokio::task::spawn_blocking(move || std::fs::remove_dir_all(owned))
+        .await
+        .map_err(io::Error::other)?
+}
+
 fn remove_blocking(path: &Path) -> io::Result<()> {
     match std::fs::remove_dir_all(path) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -51,6 +64,8 @@ fn open_up(dir: &Path) {
     }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            // Checked again by `open_up` itself; a directory swapped for a symlink since
+            // `read_dir` is not descended into.
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 open_up(&entry.path());
             }
@@ -68,6 +83,40 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_plain_removal_leaves_a_closed_directory_alone_and_reports_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("run");
+        let closed = root.join("closed");
+        fs::create_dir_all(closed.join("inner")).expect("dir");
+        fs::set_permissions(&closed, Permissions::from_mode(0o000)).expect("chmod");
+
+        let removed = remove_tree_plain(&root).await;
+        let mode = fs::metadata(&closed).expect("meta").permissions().mode() & 0o777;
+        // Let the tempdir clean up.
+        fs::set_permissions(&closed, Permissions::from_mode(0o700)).expect("chmod");
+
+        assert!(removed.is_err(), "a closed directory is not removed");
+        assert_eq!(mode, 0o000, "no permission was granted");
+    }
+
+    #[tokio::test]
+    async fn open_up_does_not_follow_a_symlink_to_a_closed_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&outside).expect("dir");
+        fs::set_permissions(&outside, Permissions::from_mode(0o000)).expect("chmod");
+        let root = tmp.path().join("run");
+        fs::create_dir(&root).expect("dir");
+        std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
+
+        open_up(&root);
+        let mode = fs::metadata(&outside).expect("meta").permissions().mode() & 0o777;
+        fs::set_permissions(&outside, Permissions::from_mode(0o700)).expect("chmod");
+
+        assert_eq!(mode, 0o000, "the symlink's target was left alone");
+    }
 
     #[tokio::test]
     async fn a_tree_with_directories_without_write_or_search_permission_is_removed() {

@@ -241,9 +241,12 @@ The spec's R-a to R-p hold. The plan adds:
   `0o000` directories in `/work`, owned by Loom's user through keep-id, which `remove_dir_all`
   cannot empty. Custom code: `std::fs::remove_dir_all` does not change permissions, and the
   `remove_dir_all` crate states that it makes no chmod changes on Unix. The check-then-chmod is not atomic; it runs only after
-  the run's session has stopped, so nothing in the tree changes meanwhile — if wrong, a
-  directory swapped for a symlink in that gap gets `u+rwx` on its target, a path Loom's user
-  already owns.
+  the run's session has stopped, so nothing in the tree changes meanwhile. When `session.stop()`
+  failed, the worker may still run: the run's end then uses `remove::remove_tree_plain`, which
+  never grants permissions, and keeps the directory (logged) if that fails; the next service
+  start's sweep removes it. `open_up` also checks each directory with `symlink_metadata` and
+  never descends into a symlink � if wrong, a directory swapped for a symlink in the gap gets
+  `u+rwx` on its target, a path Loom's user already owns.
 - **Ruling: money is `f64` US dollars**; caps are compared, never summed into accounts — if
   wrong, P17 needs a decimal type for spend reports.
 - **Ruling: a model's price is looked up by the exact name, then `anthropic/<name>`**; a kind the
