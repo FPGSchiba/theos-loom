@@ -692,12 +692,11 @@ async fn a_run_that_never_launched_is_not_aborted() {
     world.end().await;
 }
 
-fn short_limits() -> PreludeLimits {
-    PreludeLimits {
-        update: Duration::from_millis(500),
-        version: Duration::from_millis(500),
-    }
-}
+/// The limit a test makes a hanging command run into.
+const SHORT: Duration = Duration::from_millis(500);
+/// The limit of the command a test does not hang: long enough for a slow machine (an
+/// instrumented build under full load once took over 500 ms for `claude --version`).
+const ROOMY: Duration = Duration::from_secs(30);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hung_update_is_given_up_and_the_run_goes_on() {
@@ -706,7 +705,10 @@ async fn a_hung_update_is_given_up_and_the_run_goes_on() {
         .replay("normal_run.jsonl")
         .with_env("FAKE_UPDATE_HANGS", "1");
     let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None)
-        .with_prelude_limits(short_limits());
+        .with_prelude_limits(PreludeLimits {
+            update: SHORT,
+            version: ROOMY,
+        });
     let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
@@ -731,7 +733,10 @@ async fn a_hung_version_fails_the_run() {
         .replay("normal_run.jsonl")
         .with_env("FAKE_VERSION_HANGS", "1");
     let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None)
-        .with_prelude_limits(short_limits());
+        .with_prelude_limits(PreludeLimits {
+            update: ROOMY,
+            version: SHORT,
+        });
     let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
