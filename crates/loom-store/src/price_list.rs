@@ -22,12 +22,20 @@ impl PgPriceListStore {
 impl PriceListStore for PgPriceListStore {
     type Error = StoreError;
 
+    /// Store `body` as the newest copy and delete every older one in the same transaction, so
+    /// only the last good copy is kept.
     async fn save(&self, source_url: &str, body: &str) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("insert into price_lists (source_url, body) values ($1, $2::jsonb)")
             .bind(source_url)
             .bind(body)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        // `now()` is the start of this transaction, so it is the new row's `fetched_at`.
+        sqlx::query("delete from price_lists where fetched_at <> now()")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 

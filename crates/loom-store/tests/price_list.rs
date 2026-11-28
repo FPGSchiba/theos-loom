@@ -29,3 +29,24 @@ async fn latest_is_none_when_empty() {
     assert!(store.latest().await.unwrap().is_none());
     db.drop_db().await.unwrap();
 }
+
+#[tokio::test]
+async fn save_keeps_only_the_last_copy() {
+    let db = TestDb::create().await.unwrap();
+    let store = PgPriceListStore::new(db.pool().clone());
+    for v in 1..=3 {
+        store
+            .save("https://example.test/p.json", &format!("{{\"v\":{v}}}"))
+            .await
+            .unwrap();
+    }
+    let rows: i64 = sqlx::query_scalar("select count(*) from price_lists")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+    let latest = store.latest().await.unwrap().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&latest).unwrap();
+    assert_eq!(value["v"], 3);
+    db.drop_db().await.unwrap();
+}
