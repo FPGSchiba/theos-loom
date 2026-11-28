@@ -235,12 +235,13 @@ impl Podman {
             .map(drop)
     }
 
-    /// Podman's id of `image` (`podman image inspect`).
+    /// The id of the image the container `id` runs (`podman inspect`), so a tag moved since
+    /// the container started does not change what is recorded (R-l).
     ///
     /// # Errors
     /// The call's error.
-    pub async fn image_id(&self, image: &str) -> Result<String, PodmanError> {
-        self.output(&["image", "inspect", "--format", "{{.Id}}", image])
+    pub async fn container_image(&self, id: &str) -> Result<String, PodmanError> {
+        self.output(&["inspect", "--format", "{{.Image}}", id])
             .await
     }
 
@@ -341,7 +342,37 @@ fn lines(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
     use super::*;
+
+    /// A stand-in `podman` in `dir` that logs its arguments to `calls.log` and runs `body`.
+    fn stand_in(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("podman");
+        let log = dir.join("calls.log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{body}\n",
+            log.display()
+        );
+        std::fs::write(&path, script).expect("write the stand-in");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    // R-l: the id the container runs, not what its tag points at now.
+    #[tokio::test]
+    async fn the_image_id_is_the_one_the_container_runs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let program = stand_in(tmp.path(), "echo sha256:abc");
+        let podman = Podman::new(program.display().to_string());
+
+        let id = podman.container_image("c1").await.expect("inspect runs");
+
+        assert_eq!(id, "sha256:abc");
+        let calls = std::fs::read_to_string(tmp.path().join("calls.log")).expect("log");
+        assert_eq!(calls.trim(), "inspect --format {{.Image}} c1");
+    }
 
     #[test]
     fn lines_skips_blank_ones() {

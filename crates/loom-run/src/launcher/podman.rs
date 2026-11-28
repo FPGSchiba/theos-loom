@@ -133,7 +133,7 @@ impl PodmanLauncher {
             volumes: &self.volumes,
         })?;
         let id = self.podman.run_detached(&args).await?;
-        let image = self.podman.image_id(&self.config.image).await?;
+        let image = self.podman.container_image(&id).await?;
         Ok(PodmanSession {
             podman: self.podman.clone(),
             run: ctx.run,
