@@ -191,6 +191,12 @@ The spec's R-a to R-p hold. The plan adds:
   adds to config a deployment passes through `GIT_CONFIG_COUNT` (credentials, an extra header)
   where setting `GIT_CONFIG_COUNT` ourselves would replace it — if wrong, an error message hides
   config Loom passed; the constants in `git.rs` say which.
+- **Ruling: every network git call passes `-c gc.autoDetach=false -c maintenance.autoDetach=false`**
+  rather than `--no-auto-maintenance` plus an explicit `git maintenance run --auto` — one config
+  pair in the helper's list covers fetch and clone alike, with no second command; the auto
+  maintenance a fetch starts then runs inside the locked, time-limited call and never repacks the
+  mirror while the next run's `clone --no-hardlinks` copies it — if wrong, a fetch that triggers
+  a large repack can hit the 300 s limit, and the mirror is dropped and cloned afresh.
 - **Ruling: any failed mirror fetch drops the mirror and clones it afresh, once, in the same
   prepare** (the mirror is renamed to a unique `.dead-` sibling first, then removed best effort;
   later drops remove leftover dead siblings) — a git killed by a cancel or a crash leaves

@@ -55,12 +55,21 @@ pub(crate) const FETCH_LIMIT: Duration = Duration::from_secs(300);
 /// that is still moving data is not cut short by the low-speed limit alone, so this bounds a
 /// server that trickles just above it.
 pub(crate) const CLONE_LIMIT: Duration = Duration::from_mins(30);
-/// The config every network call runs with: git's low-speed limits, below 1 KiB/s for 60 s
-/// ends a transfer. Passed as `-c key=value` before the subcommand, which git carries in
+/// The config every network call runs with:
+/// - git's low-speed limits: below 1 KiB/s for 60 s ends a transfer;
+/// - automatic maintenance (`gc --auto`, `maintenance run --auto`, which a fetch starts) runs
+///   attached, not detached: it ends inside the call, under the mirror's lock and the call's
+///   time limit, and never repacks a mirror that the next run's clone is copying.
+///
+/// Passed as `-c key=value` before the subcommand, which git carries in
 /// `GIT_CONFIG_PARAMETERS`: that adds to config the environment passes through
 /// `GIT_CONFIG_COUNT` (a deployment's credentials or `http.extraHeader`) instead of replacing it.
-const NETWORK_CONFIG: [(&str, &str); 2] =
-    [("http.lowSpeedLimit", "1024"), ("http.lowSpeedTime", "60")];
+const NETWORK_CONFIG: [(&str, &str); 4] = [
+    ("http.lowSpeedLimit", "1024"),
+    ("http.lowSpeedTime", "60"),
+    ("gc.autoDetach", "false"),
+    ("maintenance.autoDetach", "false"),
+];
 
 /// Runs a git command that reaches a remote (fetch, clone): with git's low-speed limits, so a
 /// stalled HTTPS transfer ends, and killed with [`GitError::TimedOut`] when it has not ended
@@ -212,6 +221,20 @@ mod tests {
         .await
         .expect("git config runs");
         assert_eq!((speed.as_str(), time.as_str()), ("1024", "60"));
+    }
+
+    #[tokio::test]
+    async fn a_network_call_runs_auto_maintenance_attached() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut detach = Vec::new();
+        for key in ["gc.autoDetach", "maintenance.autoDetach"] {
+            let args = ["config".as_ref(), "--get".as_ref(), OsStr::new(key)];
+            let value = run_network(Some(tmp.path()), &args, Duration::from_secs(30))
+                .await
+                .expect("git config runs");
+            detach.push(value);
+        }
+        assert_eq!(detach, ["false", "false"]);
     }
 
     /// Runs `git config --get <key>` as a network call would, with config the environment
