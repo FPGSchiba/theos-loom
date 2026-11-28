@@ -186,6 +186,13 @@ The spec's R-a to R-p hold. The plan adds:
   and must not fail on a large repository, but the mirror's or the kit version's lock must not
   be held forever by a server that trickles just above the low-speed limit — if wrong, a very
   large first clone fails and is retried by the next run; make the limits config.
+- **Ruling: any failed mirror fetch drops the mirror and clones it afresh, once, in the same
+  prepare** (the mirror is renamed to a unique `.dead-` sibling first, then removed best effort;
+  later drops remove leftover dead siblings) — a git killed by a cancel or a crash leaves
+  `*.lock` files that make every later fetch fail, and telling such a failure from a passing
+  network error is guesswork; the rename makes the drop atomic, so a half-deleted mirror is
+  never taken for a good one — if wrong, a run whose fetch failed for a passing reason pays a
+  full clone, and with the network down the mirror is gone until the next clone succeeds.
 - **Ruling: one in-process lock per mirror** (`tokio::sync::Mutex` in a map keyed by mirror path)
   serialises fetches; one Loom service owns the data dir — if wrong, two Loom processes on one
   data dir could fetch at once (git's own lock files then refuse one).

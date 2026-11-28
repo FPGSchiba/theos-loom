@@ -327,6 +327,48 @@ async fn a_stale_partial_mirror_does_not_break_the_first_prepare() {
     assert!(!partial.exists());
 }
 
+// AC: TU-03.1
+#[tokio::test]
+async fn a_mirror_with_stale_lock_files_is_cloned_afresh() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, &[("a.txt", "a")]);
+    git(&repo, &["branch", "gone"]);
+    let config = config(&tmp.path().join("data"));
+    let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
+    let first = Workspace::prepare(&config, RunId::new(), &spec)
+        .await
+        .expect("first");
+    drop(first);
+    // What a git killed mid-fetch leaves: lock files on the refs it was changing.
+    let mirrors = tmp.path().join("data").join("mirrors");
+    let mirror = mirrors.join(format!("{}.git", loom_hash(&spec.repo_url)));
+    let main = git(&repo, &["symbolic-ref", "--short", "HEAD"]);
+    std::fs::write(
+        mirror
+            .join("refs")
+            .join("heads")
+            .join(format!("{main}.lock")),
+        "",
+    )
+    .expect("ref lock");
+    std::fs::write(mirror.join("packed-refs.lock"), "").expect("packed-refs lock");
+    commit_files(&repo, &[("b.txt", "b")], "later");
+    git(&repo, &["branch", "-D", "gone"]);
+
+    let second = Workspace::prepare(&config, RunId::new(), &spec)
+        .await
+        .expect("the next prepare still works");
+
+    assert!(second.path().join("b.txt").exists());
+    assert!(!mirror.join("packed-refs.lock").exists(), "a fresh mirror");
+    let left: Vec<String> = std::fs::read_dir(&mirrors)
+        .expect("mirrors")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 1, "only the mirror is left: {left:?}");
+}
+
 #[tokio::test]
 async fn a_story_branch_or_url_that_looks_like_an_option_is_refused() {
     let tmp = tempfile::tempdir().expect("tempdir");

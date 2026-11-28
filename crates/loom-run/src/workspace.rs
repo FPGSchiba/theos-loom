@@ -6,7 +6,8 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use loom_core::run::RunId;
 use thiserror::Error;
@@ -15,6 +16,9 @@ use crate::config::{RunConfig, RunSpec};
 use crate::git::{self, GitError};
 use crate::ident::short_hash;
 use crate::locks;
+
+/// What a dropped mirror's name gets, before a unique suffix.
+const DEAD: &str = ".dead-";
 
 /// The clone could not be made.
 #[derive(Debug, Error)]
@@ -133,11 +137,7 @@ async fn clone_for_run(
     {
         // The fetch changes the mirror and the clone reads it: hold the lock for both.
         let _guard = locks::lock(mirror).await;
-        if mirror.exists() {
-            fetch_mirror(mirror, git::FETCH_LIMIT).await?;
-        } else {
-            create_mirror(mirror, url, git::CLONE_LIMIT).await?;
-        }
+        refresh_mirror(mirror, url, git::FETCH_LIMIT, git::CLONE_LIMIT).await?;
         let args = [
             "clone".as_ref(),
             "--local".as_ref(),
@@ -180,14 +180,32 @@ async fn clone_for_run(
     Ok(())
 }
 
-/// Fetches `mirror`, killing git when it stalls or runs past `limit`.
-///
-/// A stalled HTTPS transfer is ended by git's own low-speed limits; anything else that hangs
-/// by `limit`. A git that was killed may leave `*.lock` files behind, so on a time-out the mirror
-/// is removed: the next prepare clones a fresh one through the `.partial` path.
+/// Brings `mirror` up to date with `url`, or makes it: a fetch when it exists, else a first
+/// clone. When the fetch fails for any reason (it timed out, or a git killed earlier left
+/// `*.lock` files that make every later fetch fail), the mirror is dropped and cloned afresh,
+/// once; when that clone fails too, its error is returned. The caller holds the mirror's lock.
+async fn refresh_mirror(
+    mirror: &Path,
+    url: &OsStr,
+    fetch_limit: Duration,
+    clone_limit: Duration,
+) -> Result<(), WorkspaceError> {
+    if mirror.exists() {
+        match fetch_mirror(mirror, fetch_limit).await {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                tracing::warn!(%error, mirror = %mirror.display(), "the fetch failed; cloning the mirror afresh");
+                drop_mirror(mirror).await?;
+            }
+        }
+    }
+    create_mirror(mirror, url, clone_limit).await
+}
+
+/// Fetches `mirror`, bounded by git's low-speed limits and `limit` ([`git::run_network`]).
 async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceError> {
     // Run outside the mirror (`--git-dir`), so no process of the fetch has it as its working
-    // directory and it can be removed even while a killed fetch's helper still winds down.
+    // directory and it can be dropped even while a killed fetch's helper still winds down.
     let args = [
         "--git-dir".as_ref(),
         mirror.as_os_str(),
@@ -195,15 +213,54 @@ async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceErr
         "--prune".as_ref(),
         "--quiet".as_ref(),
     ];
-    match git::run_network(None, &args, limit).await {
-        Ok(_) => Ok(()),
-        Err(error @ GitError::TimedOut { .. }) => {
-            if let Err(cleanup) = remove_dir(mirror).await {
-                tracing::warn!(%cleanup, mirror = %mirror.display(), "could not remove a mirror after a timed-out fetch");
-            }
-            Err(error.into())
+    git::run_network(None, &args, limit).await?;
+    Ok(())
+}
+
+/// Drops `mirror` at once: renames it to a unique `<mirror>.dead-<…>` sibling, so no later
+/// prepare can take a half-deleted mirror for a good one, then removes every dead sibling of
+/// it, this one and any an earlier failed removal left, best effort. A dead sibling that stays
+/// is harmless: nothing reads it, and the next drop tries again.
+async fn drop_mirror(mirror: &Path) -> Result<(), WorkspaceError> {
+    static DROPS: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut name = mirror.as_os_str().to_owned();
+    name.push(format!(
+        "{DEAD}{}-{nanos}-{}",
+        std::process::id(),
+        DROPS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let dead = PathBuf::from(name);
+    tokio::fs::rename(mirror, &dead)
+        .await
+        .map_err(|source| WorkspaceError::Io {
+            what: "rename",
+            path: mirror.to_owned(),
+            source,
+        })?;
+    remove_dead(mirror).await;
+    Ok(())
+}
+
+/// Removes the dead siblings of `mirror`, best effort.
+async fn remove_dead(mirror: &Path) {
+    let (Some(parent), Some(own)) = (mirror.parent(), mirror.file_name()) else {
+        return;
+    };
+    let mut prefix = own.to_owned();
+    prefix.push(DEAD);
+    let prefix = prefix.to_string_lossy().into_owned();
+    let Ok(mut entries) = tokio::fs::read_dir(parent).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().starts_with(&prefix)
+            && let Err(cleanup) = remove_dir(&entry.path()).await
+        {
+            tracing::warn!(%cleanup, "could not remove a dropped mirror");
         }
-        Err(error) => Err(error.into()),
     }
 }
 
@@ -297,18 +354,28 @@ mod tests {
         git_in(&mirror, &["remote", "set-url", "origin", &url]);
         git_in(&mirror, &["config", "remote.origin.proxy", ""]);
 
+        let limit = Duration::from_secs(2);
+
         let fetched = tokio::time::timeout(
             Duration::from_secs(30),
-            fetch_mirror(&mirror, Duration::from_secs(2)),
+            refresh_mirror(&mirror, OsStr::new(&url), limit, limit),
         )
         .await
-        .expect("the fetch ends within its limit");
+        .expect("the fetch and the fresh clone end within their limits");
 
         assert!(
             matches!(fetched, Err(WorkspaceError::Git(GitError::TimedOut { .. }))),
             "{fetched:?}"
         );
-        assert!(!mirror.exists(), "the next prepare clones a fresh mirror");
+        let left: Vec<_> = std::fs::read_dir(tmp.path())
+            .expect("read")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(
+            left,
+            vec!["repo"],
+            "the mirror is dropped, nothing of it is left"
+        );
         drop(silent);
     }
 
