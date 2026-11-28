@@ -56,9 +56,9 @@ Started 17:34. Reviewers on Opus 5.5, fix subagents on Sonnet 5.5, one fix subag
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
+| Tokens (in / out) | From `/cost`: Opus 5.5 390 in + 18.2M cache read + 764.2k cache write / 113.3k out; Sonnet 5.5 230 in + 8.1M cache read + 328.0k cache write / 56.2k out; Haiku 5.5 120.5k in / 9.1k out |
+| Cost (API-equivalent) | $12.59 (Opus $10.37, Sonnet $2.19, Haiku $0.02) |
+| Wall time | 3 h 6 min 45 s (API 26 min 28 s) |
 | CI green on first push | yes / no |
 
 ## Verdict
@@ -70,4 +70,4 @@ Started 17:34. Reviewers on Opus 5.5, fix subagents on Sonnet 5.5, one fix subag
 
 | Tokens | Cost | Wall time | Jann's time |
 |---|---|---|---|
-| | | | |
+| 993.8k out, 142.2M cache read, 4.3M cache write over the three steps | $58.50 (refine $7.36, implement $38.55, review $12.59) | 5 h 46 min 19 s (API 2 h 12 min 41 s) | n/a: not measured; Jann to fill in |
