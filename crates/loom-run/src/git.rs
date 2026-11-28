@@ -45,7 +45,7 @@ pub enum GitError {
 ///
 /// Prompts for credentials are off, so a missing credential fails instead of waiting.
 pub(crate) async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
-    run_within(cwd, args, None, &[]).await
+    execute(command(cwd, args, &[]), &display(args), None).await
 }
 
 /// How long fetching a mirror may take in all; the mirror's lock is held meanwhile.
@@ -55,15 +55,12 @@ pub(crate) const FETCH_LIMIT: Duration = Duration::from_secs(300);
 /// that is still moving data is not cut short by the low-speed limit alone, so this bounds a
 /// server that trickles just above it.
 pub(crate) const CLONE_LIMIT: Duration = Duration::from_mins(30);
-/// Git's low-speed limits: below 1 KiB/s for 60 s ends a transfer. Set through git's
-/// `GIT_CONFIG_*` variables, so the command line in an error stays the one Loom ran.
-const LOW_SPEED: [(&str, &str); 5] = [
-    ("GIT_CONFIG_COUNT", "2"),
-    ("GIT_CONFIG_KEY_0", "http.lowSpeedLimit"),
-    ("GIT_CONFIG_VALUE_0", "1024"),
-    ("GIT_CONFIG_KEY_1", "http.lowSpeedTime"),
-    ("GIT_CONFIG_VALUE_1", "60"),
-];
+/// The config every network call runs with: git's low-speed limits, below 1 KiB/s for 60 s
+/// ends a transfer. Passed as `-c key=value` before the subcommand, which git carries in
+/// `GIT_CONFIG_PARAMETERS`: that adds to config the environment passes through
+/// `GIT_CONFIG_COUNT` (a deployment's credentials or `http.extraHeader`) instead of replacing it.
+const NETWORK_CONFIG: [(&str, &str); 2] =
+    [("http.lowSpeedLimit", "1024"), ("http.lowSpeedTime", "60")];
 
 /// Runs a git command that reaches a remote (fetch, clone): with git's low-speed limits, so a
 /// stalled HTTPS transfer ends, and killed with [`GitError::TimedOut`] when it has not ended
@@ -77,31 +74,46 @@ pub(crate) async fn run_network(
     args: &[&OsStr],
     limit: Duration,
 ) -> Result<String, GitError> {
-    run_within(cwd, args, Some(limit), &LOW_SPEED).await
+    execute(network_command(cwd, args), &display(args), Some(limit)).await
 }
 
-async fn run_within(
-    cwd: Option<&Path>,
-    args: &[&OsStr],
-    limit: Option<Duration>,
-    env: &[(&str, &str)],
-) -> Result<String, GitError> {
+/// The command [`run_network`] runs.
+fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
+    command(cwd, args, &NETWORK_CONFIG)
+}
+
+/// `git -c <key=value>… <args>` in `cwd`, with prompts off and stdin closed. Errors show the
+/// command without the `-c` pairs: [`display`] of `args`.
+fn command(cwd: Option<&Path>, args: &[&OsStr], config: &[(&str, &str)]) -> Command {
     let mut command = Command::new("git");
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    for (key, value) in config {
+        command.arg("-c").arg(format!("{key}={value}"));
+    }
     command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .kill_on_drop(true);
-    let line = || {
-        let rendered: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
-        format!("git {}", rendered.join(" "))
-    };
+    command
+}
+
+/// The command line `git <args>` as Loom meant it, for messages.
+fn display(args: &[&OsStr]) -> String {
+    let rendered: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+    format!("git {}", rendered.join(" "))
+}
+
+/// Runs `command` (shown as `line` in errors), killed after `limit` when given.
+async fn execute(
+    mut command: Command,
+    line: &str,
+    limit: Option<Duration>,
+) -> Result<String, GitError> {
     let spawn_error = |source| GitError::Spawn {
-        command: line(),
+        command: line.to_owned(),
         source,
     };
     let mut child = command
@@ -116,10 +128,10 @@ async fn run_within(
             } else {
                 // Kill git and wait for it to exit.
                 if let Err(error) = child.kill().await {
-                    tracing::warn!(%error, command = %line(), "could not kill a timed-out git");
+                    tracing::warn!(%error, command = %line, "could not kill a timed-out git");
                 }
                 return Err(GitError::TimedOut {
-                    command: line(),
+                    command: line.to_owned(),
                     limit,
                 });
             }
@@ -131,7 +143,7 @@ async fn run_within(
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
         Err(GitError::Failed {
-            command: line(),
+            command: line.to_owned(),
             status: output.status,
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         })
@@ -200,6 +212,28 @@ mod tests {
         .await
         .expect("git config runs");
         assert_eq!((speed.as_str(), time.as_str()), ("1024", "60"));
+    }
+
+    /// Runs `git config --get <key>` as a network call would, with config the environment
+    /// already passes through git's `GIT_CONFIG_*` variables.
+    async fn get_with_inherited_config(cwd: &Path, key: &str) -> String {
+        let args = ["config".as_ref(), "--get".as_ref(), OsStr::new(key)];
+        let mut command = network_command(Some(cwd), &args);
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "loom.inherited")
+            .env("GIT_CONFIG_VALUE_0", "kept");
+        execute(command, &display(&args), Some(Duration::from_secs(30)))
+            .await
+            .expect("git config runs")
+    }
+
+    #[tokio::test]
+    async fn a_network_call_keeps_config_the_environment_passes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let inherited = get_with_inherited_config(tmp.path(), "loom.inherited").await;
+        let speed = get_with_inherited_config(tmp.path(), "http.lowSpeedLimit").await;
+        assert_eq!((inherited.as_str(), speed.as_str()), ("kept", "1024"));
     }
 
     #[tokio::test]

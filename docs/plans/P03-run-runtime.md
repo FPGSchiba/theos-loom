@@ -186,6 +186,11 @@ The spec's R-a to R-p hold. The plan adds:
   and must not fail on a large repository, but the mirror's or the kit version's lock must not
   be held forever by a server that trickles just above the low-speed limit — if wrong, a very
   large first clone fails and is retried by the next run; make the limits config.
+- **Ruling: the network config passes as `git -c key=value` before the subcommand**, and error
+  messages show the command without those pairs — `-c` lands in `GIT_CONFIG_PARAMETERS`, which
+  adds to config a deployment passes through `GIT_CONFIG_COUNT` (credentials, an extra header)
+  where setting `GIT_CONFIG_COUNT` ourselves would replace it — if wrong, an error message hides
+  config Loom passed; the constants in `git.rs` say which.
 - **Ruling: any failed mirror fetch drops the mirror and clones it afresh, once, in the same
   prepare** (the mirror is renamed to a unique `.dead-` sibling first, then removed best effort;
   later drops remove leftover dead siblings) — a git killed by a cancel or a crash leaves
