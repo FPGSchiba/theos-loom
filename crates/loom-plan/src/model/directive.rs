@@ -25,6 +25,8 @@ pub struct Directive {
     pub text: String,
     /// The name in a `Contradicts: <name>` line of the item.
     pub contradicts: Option<String>,
+    /// True when the item's text says `Contradicts:` somewhere that was not read as a mark.
+    pub stray_mark: bool,
     /// 1-based file line of the item's first line.
     pub line: u32,
 }

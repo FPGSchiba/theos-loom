@@ -132,3 +132,37 @@ fn duplicate_directive_name_is_an_error() -> TestResult {
     assert_eq!(f.line, Some(4));
     Ok(())
 }
+
+// AC: TU-01.3
+#[test]
+fn mark_on_the_line_of_the_name_is_read() -> TestResult {
+    let f = only_error("directive-contradiction-same-line")?;
+    assert_eq!(f.rule, Rule::DirectiveContradiction, "{f:#?}");
+    assert!(f.message.contains("Small modules"), "{f:#?}");
+    Ok(())
+}
+
+// AC: TU-01.3
+#[test]
+fn mark_inside_a_code_block_is_not_a_mark() -> TestResult {
+    let repo = read(&fixture("cases/contradicts-in-code-block"))?;
+    assert_eq!(check(&repo), Vec::<Finding>::new());
+    Ok(())
+}
+
+// AC: TU-01.3
+#[test]
+fn mention_of_contradicts_that_is_no_mark_gives_a_note() -> TestResult {
+    let repo = read(&fixture("cases/contradicts-mentioned"))?;
+    let all = check(&repo);
+    assert_eq!(all.len(), 1, "{all:#?}");
+    let f = &all[0];
+    assert_eq!(f.severity, Severity::Note, "{f:#?}");
+    assert_eq!(f.rule, Rule::BrokenReference, "{f:#?}");
+    assert_eq!(f.path, "components/app/directives/engineering.md");
+    assert_eq!(f.line, Some(3));
+    for part in ["Big modules", "own line", "name"] {
+        assert!(f.message.contains(part), "{part:?} missing from {f:#?}");
+    }
+    Ok(())
+}

@@ -1,6 +1,7 @@
 //! Directive rules (spec §5.4, §5.6, decision 0023): `unnamed-directive`, `duplicate-id` for two
 //! directives with one name in a file, `directive-contradiction` for a `Contradicts:` mark, and
-//! `broken-reference` for a mark that names no project directive.
+//! `broken-reference` for a mark that names no project directive, and a `broken-reference` note
+//! for text that says `Contradicts:` where it is not read as a mark.
 //!
 //! Names match exactly, case included: a directive is identified by its name (decision 0023).
 //! Both sides are read without markup and trailing full stop.
@@ -112,6 +113,21 @@ fn marks(
         .as_ref()
         .map_or("directives/project.md", |f| f.path.as_str());
     for d in &file.directives {
+        if d.stray_mark {
+            out.push(at(
+                Finding::note(
+                    Rule::BrokenReference,
+                    &file.path,
+                    format!(
+                        "{} says `Contradicts:` where it is not read as a mark; to mark a \
+                         contradiction, write `Contradicts: <name>` on its own line or right \
+                         after the bold name",
+                        label(d)
+                    ),
+                ),
+                d,
+            ));
+        }
         let Some(target) = d.contradicts.as_deref() else {
             continue;
         };

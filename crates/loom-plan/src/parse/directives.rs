@@ -96,13 +96,20 @@ fn contradicts_mark(plain: &str) -> Option<String> {
     None
 }
 
+/// How often the plain text says `Contradicts:`, in any case, wherever it stands.
+fn mentions(plain: &str) -> usize {
+    plain.to_ascii_lowercase().matches("contradicts:").count()
+}
+
 fn directive(item: Item, kind: DirectiveKind) -> Directive {
     let contradicts = contradicts_mark(&item.plain);
+    let stray_mark = mentions(&item.plain) > usize::from(contradicts.is_some());
     Directive {
         name: item.name,
         kind,
         text: item.text,
         contradicts,
+        stray_mark,
         line: item.line,
     }
 }
@@ -289,6 +296,55 @@ mod tests {
             contradicts_of("**Contradicts:** quality over speed")?.as_deref(),
             Some("quality over speed")
         );
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn contradicts_on_the_line_of_the_bold_name_is_read() -> TestResult {
+        let text = "1. **Plain.** Contradicts: Small modules
+";
+        let f = read("d.md", text, Some(DirectiveKind::Design))?;
+        assert_eq!(
+            f.directives[0].contradicts.as_deref(),
+            Some("Small modules")
+        );
+        assert_eq!(f.directives[0].name.as_deref(), Some("Plain"));
+        assert!(!f.directives[0].stray_mark);
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn contradicts_in_a_code_block_is_not_a_mark() -> TestResult {
+        let text = "1. **Plain.** Text.
+
+   ```
+   Contradicts: Nothing here
+   ```
+";
+        let f = read("d.md", text, Some(DirectiveKind::Design))?;
+        assert_eq!(f.directives[0].contradicts, None);
+        assert!(!f.directives[0].stray_mark);
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn contradicts_in_the_middle_of_a_sentence_is_a_stray_mark() -> TestResult {
+        let text = "1. **Plain.** This idea Contradicts: Small modules a bit.
+";
+        let f = read("d.md", text, Some(DirectiveKind::Design))?;
+        assert_eq!(f.directives[0].contradicts, None);
+        assert!(f.directives[0].stray_mark);
+        Ok(())
+    }
+
+    // AC: TU-01.3
+    #[test]
+    fn a_mark_that_was_read_is_not_a_stray_mark() -> TestResult {
+        let f = read("d.md", ENG, Some(DirectiveKind::Design))?;
+        assert!(f.directives.iter().all(|d| !d.stray_mark));
         Ok(())
     }
 

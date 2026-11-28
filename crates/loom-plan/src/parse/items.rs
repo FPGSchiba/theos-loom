@@ -60,6 +60,7 @@ struct Open {
     first: Option<usize>,
     name: NameState,
     plain: String,
+    in_code: bool,
 }
 
 /// Starts a new line in `plain` unless one has just started.
@@ -69,9 +70,21 @@ fn break_line(plain: &mut String) {
     }
 }
 
-/// Adds what one event contributes to the plain text of an item.
-fn push_plain(plain: &mut String, event: &Event<'_>) {
+/// Adds what one event contributes to the plain text of an item. Code blocks add nothing: what
+/// stands in one is an example, not the item's own text. The line after the opening bold span
+/// starts afresh, so text that follows the name on its line is read like a line of its own.
+fn push_plain(item: &mut Open, event: &Event<'_>) {
+    let plain = &mut item.plain;
     match event {
+        Event::Start(Tag::CodeBlock(_)) => {
+            break_line(plain);
+            item.in_code = true;
+        }
+        Event::End(TagEnd::CodeBlock) => item.in_code = false,
+        _ if item.in_code => {}
+        Event::End(TagEnd::Strong) if matches!(item.name, NameState::Collecting(_)) => {
+            break_line(plain);
+        }
         Event::Text(t) | Event::Code(t) => plain.push_str(t),
         Event::SoftBreak | Event::HardBreak => break_line(plain),
         Event::Start(Tag::Item | Tag::Paragraph) | Event::End(TagEnd::Item | TagEnd::Paragraph) => {
@@ -93,7 +106,7 @@ pub(crate) fn walk(text: &str, first_line: u32) -> Walk {
             if item.first.is_none() && !matches!(event, Event::End(TagEnd::Item)) {
                 item.first = Some(range.start);
             }
-            push_plain(&mut item.plain, &event);
+            push_plain(item, &event);
             item.name = advance(
                 std::mem::replace(&mut item.name, NameState::Waiting),
                 &event,
@@ -129,6 +142,7 @@ pub(crate) fn walk(text: &str, first_line: u32) -> Walk {
                     first: None,
                     name: NameState::Waiting,
                     plain: String::new(),
+                    in_code: false,
                 });
                 next_number = number.saturating_add(1);
             }
