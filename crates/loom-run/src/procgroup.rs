@@ -35,15 +35,16 @@ pub(crate) struct GroupKill {
 impl GroupKill {
     /// A guard for `child`'s group; armed only when `child` leads a group of its own (it was
     /// started with [`isolate`]), so it never kills Loom's own group. Make it before `child`
-    /// is waited for: once reaped, its pid may be reused.
+    /// is waited for, so the group id is known while the pid is certainly the child's.
     pub(crate) fn new(child: &Child) -> Self {
         Self {
             group: own_group(child),
         }
     }
 
-    /// Kills the group with `SIGKILL` and disarms the guard. Call it before the child is
-    /// reaped.
+    /// Kills the group with `SIGKILL` and disarms the guard. The child may already be reaped
+    /// while a descendant still lives in the group; that is fine, because Linux does not reuse
+    /// a pid that is still in use as a live process group id.
     pub(crate) fn kill(&mut self) {
         if let Some(group) = self.group.take() {
             kill_group(group);

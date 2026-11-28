@@ -139,7 +139,9 @@ async fn execute(
         .spawn()
         .map_err(spawn_error)?;
     // Made before `child` is waited for, and dropped before it: on a drop of this future, the
-    // group dies while its pid is still git's.
+    // group dies. `collect` may reap git while a grandchild still holds stdout; the kill then
+    // targets a group whose leader is gone, which stays correct: Linux does not reuse a pid
+    // that is still in use as a live process group id.
     let mut group = GroupKill::new(&child);
     let output = match limit {
         Some(limit) => {
