@@ -8,7 +8,6 @@ use loom_run::launcher::PodmanLauncher;
 use loom_run::runner::{RunHandle, Runner};
 use loom_store::PgRawStreamStore;
 use loom_store::testing::TestDb;
-use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::podman::{Leftovers, podman_config};
@@ -83,17 +82,4 @@ pub fn ended(events: &[RunEvent]) -> &StopCause {
         Some(RunEvent::RunEnded { cause }) => cause,
         other => panic!("the last event is not RunEnded: {other:?}"),
     }
-}
-
-/// The fake's first line of type `kind` (`fake_report`, `fake_request`, ...), as JSON.
-pub fn fake_line(events: &[RunEvent], kind: &str) -> Value {
-    events
-        .iter()
-        .find_map(|event| match event {
-            RunEvent::Unknown { raw } => serde_json::from_str::<Value>(raw)
-                .ok()
-                .filter(|value| value["type"] == kind),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no {kind} line in {events:#?}"))
 }

@@ -9,6 +9,8 @@
 
 #[path = "support/fake.rs"]
 mod fake;
+#[path = "support/lines.rs"]
+mod lines;
 #[path = "support/podman.rs"]
 mod podman;
 mod support;
@@ -18,10 +20,11 @@ mod world;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use lines::fake_line;
 use loom_core::run::{RunEvent, RunId, StopCause};
 use loom_run::config::RunConfig;
 use podman::{CONTAINER_TMP, Leftovers, TEST_IMAGE, assert_nothing_left, launcher, podman};
-use world::{World, ended, fake_line};
+use world::{World, ended};
 
 /// The port the test servers listen on.
 const PORT: u16 = 8080;

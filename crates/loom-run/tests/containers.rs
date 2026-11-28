@@ -6,6 +6,8 @@
 
 #[path = "support/fake.rs"]
 mod fake;
+#[path = "support/lines.rs"]
+mod lines;
 #[path = "support/podman.rs"]
 mod podman;
 mod support;
@@ -16,11 +18,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use lines::fake_line;
 use loom_core::run::{RunEvent, RunId, StopCause};
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, PodmanLauncher};
 use podman::{assert_nothing_left, containers, launcher, podman, podman_config};
 use serde_json::Value;
-use world::{World, ended, fake_line};
+use world::{World, ended};
 
 /// Long enough for a first pull of the test image.
 const FIRST_EVENT: Duration = Duration::from_secs(300);
