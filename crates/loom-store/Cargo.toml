@@ -10,7 +10,12 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Named crash points (`fail`), compiled in only for tests.
+failpoints = ["dep:fail", "fail/failpoints"]
+
 [dependencies]
+fail = { workspace = true, optional = true }
 loom-core = { path = "../loom-core" }
 serde.workspace = true
 serde_json.workspace = true

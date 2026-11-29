@@ -3,11 +3,15 @@
 //! This module holds the types; `flush` has one flush, `git_ops` its git commands, `interval`
 //! the wait between commits and `run` the loop that wakes on moves.
 
+#[cfg(feature = "failpoints")]
+mod crash_points;
 mod flush;
 mod git_ops;
 pub mod interval;
 mod run;
 
+#[cfg(feature = "failpoints")]
+pub use crash_points::CRASH_POINTS;
 pub use flush::{PUSH_ATTEMPTS, StateSync};
 
 use std::future::Future;

@@ -1,11 +1,15 @@
 //! The state of epics and stories in PostgreSQL: moves are events, applied in one transaction.
 
 mod apply;
+#[cfg(feature = "failpoints")]
+mod crash_points;
 mod listen;
 mod read;
 mod rows;
 mod verify;
 
+#[cfg(feature = "failpoints")]
+pub use crash_points::CRASH_POINTS;
 pub use listen::StateListener;
 use loom_core::state::{Actor, Cause, EpicState, ItemRef, ItemStatus, StoryState};
 use sqlx::PgPool;

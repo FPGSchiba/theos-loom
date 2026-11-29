@@ -65,11 +65,19 @@ impl StateSync {
             ..
         } = &self.config;
         git_ops::fetch(clone, remote).await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("sync.fetched");
         git_ops::reset_hard(clone, remote, branch).await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("sync.reset");
         if self.wait_interval().await? {
             // The remote may have moved while the sync waited.
             git_ops::fetch(clone, remote).await?;
+            #[cfg(feature = "failpoints")]
+            fail::fail_point!("sync.fetched");
             git_ops::reset_hard(clone, remote, branch).await?;
+            #[cfg(feature = "failpoints")]
+            fail::fail_point!("sync.reset");
         }
 
         let repo = loom_plan::read(clone)?;
@@ -86,8 +94,12 @@ impl StateSync {
         let rendered = render(&items, &repo);
         git_ops::check_only_state(&rendered.keys().cloned().collect::<Vec<_>>())?;
         write_state(clone, &rendered)?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("sync.written");
 
         git_ops::stage_state(clone).await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("sync.staged");
         let staged = git_ops::staged_paths(clone).await?;
         git_ops::check_only_state(&staged)?;
         if staged.is_empty() {
@@ -95,8 +107,12 @@ impl StateSync {
         }
         let files = staged.len();
         let commit = git_ops::commit(clone, files, self.clock.now()).await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("sync.committed");
         match git_ops::push(clone, remote, branch).await {
             Ok(()) => {
+                #[cfg(feature = "failpoints")]
+                fail::fail_point!("sync.pushed");
                 tracing::info!(%commit, files, "mirrored the state");
                 Ok(FlushOutcome::Committed { commit, files })
             }

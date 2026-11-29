@@ -196,6 +196,8 @@ impl StateStore {
             });
         }
         let kind = name_of(&item.kind)?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("store.apply.before");
         let mut tx = self.pool.begin().await?;
 
         // 1. The idempotency key.
@@ -240,12 +242,16 @@ impl StateStore {
             to,
         };
         let event = write.insert_event(&mut tx).await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("store.apply.inserted");
         write.upsert_current(&mut tx).await?;
         sqlx::query("select pg_notify('loom_state', $1)")
             .bind(&item.project)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("store.apply.committed");
         tracing::info!(
             project = %item.project,
             item = %item.key,
