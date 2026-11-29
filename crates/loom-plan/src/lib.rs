@@ -5,6 +5,7 @@ mod directives;
 pub mod finding;
 pub mod graph;
 pub(crate) mod index;
+pub mod keys;
 pub mod model;
 pub(crate) mod parse;
 pub mod paths;
