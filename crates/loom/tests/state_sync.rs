@@ -616,9 +616,27 @@ async fn move_from_another_pool_wakes_the_sync() -> TestResult {
         .max_connections(2)
         .connect_with(options)
         .await?;
-    two_moves(&StateStore::new(other.clone())).await?;
+    let other_store = StateStore::new(other.clone());
+    // The epic first: once its commit is on the remote, the start flush is over, so the story's
+    // commit below can only come from the notification of the other pool's move.
+    let epic = item(ItemKind::Epic, "SH-1", None);
+    other_store
+        .apply(&mv(epic, Target::Epic(EpicState::Intake), "a"))
+        .await?;
+    wait_for("the epic's commit", || {
+        Ok(state_commits(&f.world, &base)? >= 1)
+    })
+    .await?;
+    let commits = state_commits(&f.world, &base)?;
+    let child = item(ItemKind::Story, "SH-2", Some("SH-1"));
+    other_store
+        .apply(&mv(child, Target::Story(StoryState::Queued), "c"))
+        .await?;
 
-    wait_for("the commit", || Ok(state_commits(&f.world, &base)? == 1)).await?;
+    wait_for("the story's commit", || {
+        Ok(state_commits(&f.world, &base)? == commits + 1)
+    })
+    .await?;
     assert!(f.world.show(STATE_FILE)?.contains("SH-2"));
     stop(&token, handle).await?;
     other.close().await;
