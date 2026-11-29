@@ -37,13 +37,16 @@ fn filled(template: Template) -> String {
     let text = fs::read_to_string(template_file(template)).unwrap();
     let mut out = String::new();
     let mut in_block = false;
+    let mut in_prompt = false;
     for line in text.lines() {
         if line == "```" {
             if in_block {
                 break;
             }
             in_block = true;
-        } else if in_block {
+        } else if in_block && !in_prompt {
+            in_prompt = line.trim() == "prompt: |";
+        } else if in_prompt {
             let mut rest = line;
             while let Some(open) = rest.find('[') {
                 let Some(close) = rest[open..].find(']') else {
@@ -77,7 +80,11 @@ fn the_markers_are_distinct_and_fixed_lines() {
     let markers = markers();
     for template in ALL {
         let own = markers.of(template);
-        assert!(!own.is_empty(), "{template:?}");
+        assert_eq!(own.len(), 2, "{template:?}");
+        assert!(
+            own.iter()
+                .all(|m| !m.starts_with("description:") && !m.starts_with('-'))
+        );
         for marker in own {
             assert!(!marker.contains('['), "{marker}");
             for other in ALL.into_iter().filter(|o| *o != template) {
@@ -143,7 +150,8 @@ fn kit_with(body: &str) -> tempfile::TempDir {
 
 #[test]
 fn identical_templates_have_no_distinct_marker() {
-    let dir = kit_with("```\nThis line is long enough to be a marker line.\n```\n");
+    let dir =
+        kit_with("```\n  prompt: |\n    This line is long enough to be a marker line.\n```\n");
     let err = Markers::from_kit(dir.path()).unwrap_err();
     assert!(matches!(err, DispatchError::NoMarker(_)), "{err}");
 }
@@ -189,8 +197,8 @@ fn repo() -> tempfile::TempDir {
 #[test]
 fn append_then_read_round_trips_two_entries() {
     let work = repo();
-    let first = Entry::now(Role::Implementer, Template::TaskReviewer, true);
-    let second = Entry::now(Role::Implementer, Template::FinalReviewer, false);
+    let first = Entry::now(Role::Implementer, Template::TaskReviewer, true).unwrap();
+    let second = Entry::now(Role::Implementer, Template::FinalReviewer, false).unwrap();
     append(work.path(), &first).unwrap();
     append(work.path(), &second).unwrap();
     assert_eq!(read(work.path()).unwrap(), vec![first, second]);
@@ -201,7 +209,7 @@ fn the_log_is_json_lines_with_kebab_case_names_and_an_rfc3339_time() {
     let work = repo();
     append(
         work.path(),
-        &Entry::now(Role::Implementer, Template::FinalReviewer, false),
+        &Entry::now(Role::Implementer, Template::FinalReviewer, false).unwrap(),
     )
     .unwrap();
     let text = fs::read_to_string(work.path().join(".git/loom/dispatches.jsonl")).unwrap();
@@ -237,7 +245,7 @@ fn the_log_goes_to_the_real_git_dir_of_a_linked_worktree() {
         &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
     );
     assert!(path.join(".git").is_file());
-    let entry = Entry::now(Role::Implementer, Template::Other, true);
+    let entry = Entry::now(Role::Implementer, Template::Other, true).unwrap();
     append(&path, &entry).unwrap();
     assert_eq!(read(&path).unwrap(), vec![entry]);
 }

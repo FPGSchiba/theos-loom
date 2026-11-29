@@ -5,9 +5,11 @@
 //! markers of a template, applied to the kit's copy at run time so that a re-copied superpowers
 //! keeps working, or fails loudly:
 //!
-//! 1. Take the lines of that block, trimmed.
-//! 2. Drop a line with a `[`...`]` placeholder (the controller replaces it), and a line shorter
-//!    than `MIN_LEN` (30) characters (headings and YAML keys that other templates share).
+//! 1. Take the lines under that block's `prompt: |` line (the text sent as the tool's `prompt`;
+//!    the `description:`, `model:` and `Subagent (...)` lines above it are never sent), trimmed.
+//! 2. Drop a line with a `[`...`]` placeholder (the controller replaces it), a line shorter
+//!    than `MIN_LEN` (30) characters, and a list item or heading (a line starting with `-`, `*`,
+//!    `#` or a digit): generic text that any controller prompt may repeat.
 //! 3. Drop a line that is also a candidate of another of the four templates.
 //! 4. The first `MARKER_COUNT` (2) lines left are the template's markers.
 //!
@@ -121,15 +123,21 @@ impl Markers {
     }
 }
 
-/// Steps 1 and 2 of the rule; `None` when the file has no fenced block.
+/// Steps 1 and 2 of the rule; `None` when the file has no fenced block with a `prompt: |` line.
 fn candidate_lines(text: &str) -> Option<Vec<String>> {
     let mut lines = text.lines();
     lines.find(|line| line.trim_end() == "```")?;
+    let mut block = lines.take_while(|line| line.trim_end() != "```");
+    block.find(|line| line.trim() == "prompt: |")?;
     Some(
-        lines
-            .take_while(|line| line.trim_end() != "```")
+        block
             .map(str::trim)
-            .filter(|line| line.chars().count() >= MIN_LEN && !has_placeholder(line))
+            .filter(|line| {
+                line.chars().count() >= MIN_LEN
+                    && !has_placeholder(line)
+                    && !line
+                        .starts_with(|c: char| matches!(c, '-' | '*' | '#') || c.is_ascii_digit())
+            })
             .map(str::to_owned)
             .collect(),
     )

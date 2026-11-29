@@ -27,17 +27,20 @@ pub struct Entry {
 
 impl Entry {
     /// An entry stamped with the current time.
-    #[must_use]
-    pub fn now(role: Role, template: Template, allowed: bool) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// When the time cannot be formatted.
+    pub fn now(role: Role, template: Template, allowed: bool) -> io::Result<Self> {
         let at = OffsetDateTime::now_utc()
             .format(&Rfc3339)
-            .unwrap_or_default();
-        Self {
+            .map_err(io::Error::other)?;
+        Ok(Self {
             role,
             template,
             allowed,
             at,
-        }
+        })
     }
 }
 
