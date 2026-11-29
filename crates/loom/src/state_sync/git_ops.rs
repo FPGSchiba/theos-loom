@@ -12,9 +12,23 @@ use super::SyncError;
 /// The directory Loom owns in the planning repo.
 pub(super) const STATE_DIR: &str = "_state";
 
-/// Config every command of the sync runs with, so that the user's `core.autocrlf` or
-/// `core.safecrlf` never changes what the sync stages (the clone is the sync's own, R-o).
-const PINNED: [&str; 4] = ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"];
+/// Config every command of the sync runs with, the local ones included.
+///
+/// `core.autocrlf` and `core.safecrlf` are off, so the user's setting never changes what the sync
+/// stages (the clone is the sync's own, R-o). `gc.autoDetach` and `maintenance.autoDetach` are
+/// off, so the auto maintenance a `git commit` starts runs attached: no git of the sync outlives
+/// its call, and none holds `packed-refs.lock` or a `refs/heads/<b>.lock` when
+/// `locks::remove_stale_locks` runs.
+const PINNED: [&str; 8] = [
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.safecrlf=false",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "maintenance.autoDetach=false",
+];
 
 /// The arguments of one command: the pinned config, then `args`.
 fn pinned<'a>(args: &'a [&'a str]) -> Vec<&'a OsStr> {
@@ -147,6 +161,19 @@ fn is_rejection_stderr(stderr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // AC: TU-02.3
+    #[test]
+    fn every_command_runs_auto_maintenance_attached() {
+        let args = pinned(&["commit"]);
+        for setting in ["gc.autoDetach=false", "maintenance.autoDetach=false"] {
+            assert!(
+                args.windows(2)
+                    .any(|w| w[0] == OsStr::new("-c") && w[1] == OsStr::new(setting)),
+                "missing -c {setting}"
+            );
+        }
+    }
 
     // AC: TU-02.3
     #[test]

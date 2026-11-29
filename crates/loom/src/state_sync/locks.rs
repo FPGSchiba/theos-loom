@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 /// one and is large). Returns the files removed; each is logged.
 ///
 /// Only call this when no git command of the sync runs: the clone is the sync's own (spec R-o),
-/// so every lock found is a leftover of a git command that was killed.
+/// so every lock found is a leftover of a git command that was killed. That holds because every
+/// git command of the sync runs with `gc.autoDetach=false` and `maintenance.autoDetach=false`
+/// (`git_ops::PINNED`): no detached gc outlives its call and holds a lock.
 ///
 /// # Errors
 /// The first I/O error other than a missing file or directory.
