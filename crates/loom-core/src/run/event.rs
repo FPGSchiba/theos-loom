@@ -250,4 +250,11 @@ mod tests {
         let id = RunId::new();
         assert_eq!(id.to_string(), id.0.to_string());
     }
+
+    #[test]
+    fn a_default_run_id_is_a_new_random_one() {
+        let (a, b) = (RunId::default(), RunId::default());
+        assert_ne!(a, b);
+        assert_eq!(a.0.get_version_num(), 4);
+    }
 }
