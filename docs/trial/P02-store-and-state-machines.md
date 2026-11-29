@@ -27,11 +27,17 @@ Questions to the decider (Jann):
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| Plan gaps raised | |
-| Plan changes allowed | |
+| Tokens (in / out) | n/a in-session: the controller can't read `/cost`; Jann takes it from `/cost` at the end of the session |
+| Cost (API-equivalent) | n/a, as above |
+| Wall time | 29 Nov 2026 18:54 to 21:25 (about 2 h 30 min), including waits for Jann to merge PRs #19 and #20 |
+| Plan gaps raised | 2 · (1) `cargo deny` refuses `chrono` (RUSTSEC-2026-0543) → Jann: use `time` (decision 0031, PR #19). (2) The plan's commit scope `loom` isn't an allowed scope (`commit-msg` refused 9 commits in a CI dry run) → Jann allowed rewording the messages and force-pushing the phase branch before the PR |
+| Plan changes allowed | 1 · timestamps with `time` instead of `chrono` (3f7c487 in the plan file) |
+
+Tasks: 11 (Task 1 the gate PR #20, merged by Jann). Implementers on Sonnet, Task 10 on Opus; task reviews on Sonnet,
+Tasks 7, 8 and 10 on Opus. Review findings fixed per task: Task 3 (identity mismatch), Task 4 (verify in one snapshot),
+Task 5 (project filter), Task 7 (git config pinned, 7 minors), Task 8 (2 Important: real sleeps in tests, no retry of
+a failed flush), Task 10 (CI run time measured, stricter abort checks). A CI dry run (workflow_dispatch) before the
+PR found a rustdoc link and a coverage drop in `loom` and `loom-store`, both fixed.
 
 ## Step 3: Review
 
