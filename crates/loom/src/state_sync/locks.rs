@@ -21,11 +21,8 @@ pub(super) async fn remove_stale_locks(clone: &Path) -> std::io::Result<Vec<Path
         };
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
-            if entry.file_type().await?.is_dir() {
-                if !(dir.ends_with(".git") && entry.file_name() == "objects") {
-                    dirs.push(path);
-                }
-            } else if path.extension().is_some_and(|e| e == "lock") {
+            if path.extension().is_some_and(|e| e == "lock") {
+                // A lock that is not a file (a directory) can't be removed here: that is an error.
                 match tokio::fs::remove_file(&path).await {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -33,6 +30,10 @@ pub(super) async fn remove_stale_locks(clone: &Path) -> std::io::Result<Vec<Path
                 }
                 tracing::warn!(lock = %path.display(), "removed a stale git lock");
                 removed.push(path);
+            } else if entry.file_type().await?.is_dir()
+                && !(dir.ends_with(".git") && entry.file_name() == "objects")
+            {
+                dirs.push(path);
             }
         }
     }
