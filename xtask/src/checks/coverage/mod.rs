@@ -37,6 +37,7 @@ use thresholds::THRESHOLDS_FILE;
 pub use thresholds::{CrateClass, Thresholds};
 
 use crate::ci::CiEvent;
+use crate::db;
 use crate::git::Git;
 use crate::process::{
     CargoCommand, capture_cargo, capture_rustc_version, cargo_metadata, run_cargo, workspace_root,
@@ -154,8 +155,10 @@ pub(crate) trait Llvm {
     }
 }
 
-/// `cargo llvm-cov` as it is installed.
-struct CargoLlvm;
+/// `cargo llvm-cov` as it is installed. `env` points the tests it runs at their database.
+struct CargoLlvm {
+    env: Vec<(String, String)>,
+}
 
 impl Llvm for CargoLlvm {
     fn version(&self, root: &Path) -> Result<String> {
@@ -178,7 +181,9 @@ impl Llvm for CargoLlvm {
     }
 
     fn run(&self, dir: &Path, output: &Path, target_dir: Option<&Path>) -> Result<bool> {
-        run_cargo(dir, &llvm_cov_command(output, target_dir))
+        let mut command = llvm_cov_command(output, target_dir);
+        command.env.extend(self.env.iter().cloned());
+        run_cargo(dir, &command)
     }
 
     fn cargo_root(&self, dir: &Path) -> Result<PathBuf> {
@@ -335,7 +340,17 @@ pub(crate) fn evaluate(
 /// `base_rev` is unknown, the baseline's tests fail, or an export is not what cargo-llvm-cov
 /// writes. Failing tests of the head are a failing verdict.
 pub fn check(root: &Path, base_rev: &str) -> Result<Verdict> {
-    evaluate(&CargoLlvm, root, base_rev, false, &workspace_members(root)?)
+    // The guard removes the throwaway database when the measuring is done, also when it fails.
+    let database = db::test_database(root)?;
+    evaluate(
+        &CargoLlvm {
+            env: database.env.clone(),
+        },
+        root,
+        base_rev,
+        false,
+        &workspace_members(root)?,
+    )
 }
 
 /// The revision to compare with: `base` when given, else the base commit of a pull request,
@@ -377,8 +392,11 @@ pub fn run_with_base(
     _out: &mut dyn Write,
 ) -> Result<Verdict> {
     let store = stores_head(ci, std::env::var("GITHUB_REF").ok().as_deref());
+    let database = db::test_database(root)?;
     evaluate(
-        &CargoLlvm,
+        &CargoLlvm {
+            env: database.env.clone(),
+        },
         root,
         &base_rev(ci, base),
         store,

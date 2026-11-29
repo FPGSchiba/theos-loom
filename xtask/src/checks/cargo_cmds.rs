@@ -3,12 +3,14 @@
 //! The commands are `docs/gate.md` §1, with `--locked` where cargo takes it. The same lists run
 //! locally and in CI, which is what makes the verdicts the same (TU-00.3). Cargo and the tools
 //! write their own output to the terminal; a command that exits non-zero is one finding that
-//! names it.
+//! names it. `test` runs against `LOOM_TEST_DATABASE_URL`, or against a throwaway database that
+//! [`crate::db`] starts for the run and removes after it.
 
 use std::io::Write;
 use std::path::Path;
 
 use crate::ci::CiEvent;
+use crate::db;
 use crate::process::{CargoCommand, run_cargo};
 use crate::verdict::{Check, Finding, Verdict};
 use crate::{Error, Result};
@@ -95,8 +97,9 @@ fn commands_for(check: Check, ci: Option<&CiEvent>) -> Option<Vec<CargoCommand>>
 ///
 /// # Errors
 ///
-/// Fails when `check` is not one of `fmt`, `clippy`, `test`, `docs` and `deny`, or when cargo
-/// cannot be started. A command that runs and fails is a finding, not an error.
+/// Fails when `check` is not one of `fmt`, `clippy`, `test`, `docs` and `deny`, when cargo
+/// cannot be started, or when `test` has no database: `LOOM_TEST_DATABASE_URL` is unset and no
+/// container can be started (`test` never skips its tests). A command that runs and fails is a finding, not an error.
 pub fn run(
     check: Check,
     root: &Path,
@@ -106,7 +109,12 @@ pub fn run(
     let cmds = commands_for(check, ci).ok_or_else(|| Error::Missing {
         what: format!("cargo commands for the `{}` check", check.name()),
     })?;
-    run_cargo_check(root, check, &cmds)
+    if check != Check::Test {
+        return run_cargo_check(root, check, &cmds);
+    }
+    // The guard removes the container when the tests are done, also when they fail.
+    let database = db::test_database(root)?;
+    run_cargo_check(root, check, &db::with_env(cmds, &database.env))
 }
 
 /// Runs every command of `cmds` in `root`, even after one has failed, so one run shows all that
