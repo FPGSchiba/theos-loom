@@ -1,5 +1,6 @@
 //! `loom-plan`: the planning repo reader and validation.
 
+pub mod brief;
 mod check;
 mod directives;
 pub mod finding;
