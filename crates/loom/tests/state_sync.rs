@@ -104,7 +104,7 @@ async fn fixture() -> Result<Fixture, TestError> {
     let sync = StateSync::new(
         store.clone(),
         config(&world, PROJECT),
-        Arc::new(SystemClock),
+        ManualClock::new(now_in_seconds(), false),
     );
     Ok(Fixture {
         db,
@@ -368,7 +368,7 @@ async fn another_project_is_refused_and_state_kept() -> TestResult {
     let other = StateSync::new(
         f.store.clone(),
         config(&f.world, "other"),
-        Arc::new(SystemClock),
+        ManualClock::new(now_in_seconds(), false),
     );
     let outcome = other.flush().await;
     assert!(
@@ -525,8 +525,6 @@ async fn many_moves_one_commit() -> TestResult {
     let clock = ManualClock::new(now_in_seconds(), true);
     sync_with(&f, clock.clone()).flush().await?;
     assert_eq!(state_commits(&f.world, &base)?, 1);
-    let first = author_time(&f.world)?;
-
     // The start flush finds a commit from this very second and waits a minute on the clock;
     // all ten moves land while it waits.
     let token = CancellationToken::new();
@@ -539,6 +537,7 @@ async fn many_moves_one_commit() -> TestResult {
         Ok(state_commits(&f.world, &base)? == 2)
     })
     .await?;
+    let first = author_time(&f.world)?;
     let text = f.world.show(STATE_FILE)?;
     assert!(text.contains("SH-3") && text.contains("SH-4"), "{text}");
     assert!(text.contains("in-review"), "{text}");
@@ -651,6 +650,51 @@ async fn shutdown_ends_run() -> TestResult {
     let token = CancellationToken::new();
     let handle = start(sync_with(&f, Arc::new(SystemClock)), &token);
     tokio::time::sleep(Duration::from_millis(500)).await;
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), handle).await;
+    assert!(matches!(result, Ok(Ok(Ok(())))), "{result:?}");
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn failed_flush_is_retried_after_the_interval() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let away = f.world.remote.with_extension("away");
+    fs::rename(&f.world.remote, &away)?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+
+    // The start flush fails (no remote); the sync waits an interval for its retry.
+    wait_for("the retry wait", || Ok(clock.sleeps().len() == 1)).await?;
+    assert_eq!(clock.sleeps(), [Duration::from_secs(60)]);
+    fs::rename(&away, &f.world.remote)?;
+    clock.release();
+
+    wait_for("the retry commit", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn shutdown_interrupts_a_waiting_flush() -> TestResult {
+    let f = fixture().await?;
+    two_moves(&f.store).await?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    sync_with(&f, clock.clone()).flush().await?;
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+    wait_for("the start flush to wait", || Ok(clock.sleeps().len() == 1)).await?;
+
     token.cancel();
     let result = tokio::time::timeout(Duration::from_secs(1), handle).await;
     assert!(matches!(result, Ok(Ok(Ok(())))), "{result:?}");
