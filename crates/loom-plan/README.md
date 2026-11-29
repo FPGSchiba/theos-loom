@@ -64,6 +64,7 @@ A finding has a severity (`error` or `note`), a rule, a path, an optional line a
 | `epic-incomplete` | An epic without goal, scope or requirement line. An epic without stories is valid. |
 | `story-without-acs` | A story, spike or bug without numbered criteria. |
 | `missing-key` | An epic or story without a `key`. |
+| `bad-path-pattern` | A `spec_path` or `plan_path` with an unknown placeholder, an unclosed `{`, or an absolute or `..` result. |
 
 ## Add a rule
 

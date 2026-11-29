@@ -7,6 +7,7 @@ pub mod graph;
 pub(crate) mod index;
 pub mod model;
 pub(crate) mod parse;
+pub mod paths;
 mod read;
 pub mod repo;
 pub mod schema;
