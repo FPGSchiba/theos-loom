@@ -763,6 +763,41 @@ async fn stale_locks_are_removed_before_a_retry() -> TestResult {
 
 // AC: TU-02.3
 #[tokio::test]
+async fn a_lock_that_cannot_be_removed_before_a_retry_does_not_end_run() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let away = f.world.remote.with_extension("away");
+    fs::rename(&f.world.remote, &away)?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+
+    wait_for("the retry wait", || Ok(clock.sleeps().len() == 1)).await?;
+    // A directory, not a file: removing it as a file fails.
+    let bad = f.world.sync.join(".git/refs/heads/x.lock");
+    fs::create_dir(&bad)?;
+    fs::rename(&away, &f.world.remote)?;
+    clock.release();
+
+    // The attempt fails without a flush; the sync waits another interval and keeps running.
+    wait_for("the second retry wait", || Ok(clock.sleeps().len() == 2)).await?;
+    assert!(!handle.is_finished());
+    assert_eq!(state_commits(&f.world, &base)?, 0);
+
+    fs::remove_dir(&bad)?;
+    clock.release();
+    wait_for("the retry commit", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
 async fn shutdown_ends_run() -> TestResult {
     let f = fixture().await?;
     let token = CancellationToken::new();

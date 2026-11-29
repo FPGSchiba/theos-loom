@@ -38,13 +38,14 @@ impl StateSync {
     ///
     /// A failed flush is logged, and the sync flushes again after one interval even when no
     /// move arrives, until a flush succeeds (the interval wait on the clock keeps this from
-    /// being a tight loop); the locks are removed again before such a retry. A listener error other than a closed pool is logged too: the sync
+    /// being a tight loop); the locks are removed again before such a retry, and a lock that can't be removed then
+    /// is logged and fails that attempt only (no flush; the next interval tries again). A listener error other than a closed pool is logged too: the sync
     /// waits one interval, flushes and listens again, so a database restart does not end it.
     /// Cancelling also interrupts a flush or a wait on the clock. The listener is dropped before
     /// this returns, so it frees its pool connection.
     ///
     /// # Errors
-    /// [`SyncError`] when a lock can't be removed or the listener can't start. A pool closed
+    /// [`SyncError`] when a lock can't be removed at start or the listener can't start. A pool closed
     /// during shutdown is a clean end (`Ok`).
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), SyncError> {
         remove_stale_locks(&self.config.clone).await?;
@@ -80,8 +81,12 @@ impl StateSync {
                 Wake::Flush => {}
             }
             if failed {
-                // The failed flush may have been killed mid-command.
-                remove_stale_locks(&self.config.clone).await?;
+                // The failed flush may have been killed mid-command. A lock that can't be
+                // removed fails this attempt only; the next interval tries again.
+                if let Err(error) = remove_stale_locks(&self.config.clone).await {
+                    tracing::warn!(%error, "stale git locks could not be removed; retrying after the interval");
+                    continue;
+                }
             }
             let Some(now_failed) = self.flush_until(&shutdown).await else {
                 return Ok(());
