@@ -80,7 +80,7 @@ const NETWORK_CONFIG: [(&str, &str); 4] = [
 /// stalled HTTPS transfer ends, and killed with [`GitError::TimedOut`] when it has not ended
 /// within `limit`. Every network call of Loom goes through here.
 ///
-/// On Unix, git runs in a process group of its own ([`procgroup`]): a time-out, or a cancel
+/// On Unix, git runs in a process group of its own (`procgroup`): a time-out, or a cancel
 /// that drops the call, kills that whole group, git and every process it started (its helpers
 /// `git-remote-https` and `index-pack`, and attached auto maintenance: `gc`, `repack`,
 /// `pack-objects`), so none of them works on a mirror after its lock is released. On Windows
@@ -128,7 +128,7 @@ fn display(args: &[&OsStr]) -> String {
 }
 
 /// Runs `command` (shown as `line` in errors), killed after `limit` when given. When the child
-/// leads a process group of its own ([`procgroup::isolate`]), a time-out or a drop of this
+/// leads a process group of its own (`procgroup::isolate`), a time-out or a drop of this
 /// future kills the whole group.
 async fn execute(
     mut command: Command,
