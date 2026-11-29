@@ -17,6 +17,17 @@ pub const ENV_BRIEF: &str = "LOOM_BRIEF";
 pub const DECIDER_TOOL: &str = "mcp__loom__ask_decider";
 /// Tools that wait for a human; Loom removes and blocks them for every worker.
 pub const WORKER_DISALLOWED_TOOLS: [&str; 3] = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
+/// The `BMad` skills the kit removes (spec R-c); the pre-tool-use hook denies them in worker mode.
+pub const REMOVED_SKILLS: [&str; 6] = [
+    "bmad-agent-dev",
+    "bmad-build",
+    "bmad-build-auto",
+    "bmad-code-review",
+    "bmad-qa-generate-e2e-tests",
+    "bmad-walkthrough",
+];
+/// What the kit says to any request to build, implement, test or review code (spec R-c).
+pub const LOOM_POINTER: &str = "In this kit, building runs in Loom: mark the epic or story `loom: ready` in the planning repo.";
 /// The version of the brief's format.
 pub const BRIEF_FORMAT: u32 = 1;
 
@@ -41,6 +52,17 @@ mod tests {
             WORKER_DISALLOWED_TOOLS,
             ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
         );
+    }
+
+    #[test]
+    // AC: TU-04.3
+    fn removed_skills_and_pointer_are_the_r_c_values() {
+        assert_eq!(REMOVED_SKILLS.len(), 6);
+        assert!(
+            REMOVED_SKILLS.contains(&"bmad-build") && REMOVED_SKILLS.contains(&"bmad-walkthrough")
+        );
+        assert!(LOOM_POINTER.starts_with("In this kit, building runs in Loom:"));
+        assert!(LOOM_POINTER.ends_with("`loom: ready` in the planning repo."));
     }
 
     #[test]

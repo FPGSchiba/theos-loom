@@ -8,6 +8,7 @@ mod deadline;
 pub mod dispatch;
 pub mod egress;
 mod git;
+pub mod hook;
 mod ident;
 pub mod kit;
 pub mod launcher;

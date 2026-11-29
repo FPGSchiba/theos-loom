@@ -10,6 +10,7 @@ mod markers;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use log::git_dir;
 pub use log::{Entry, append, read};
 pub use markers::{DispatchError, Markers};
 

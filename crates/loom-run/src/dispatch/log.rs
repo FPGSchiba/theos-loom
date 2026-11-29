@@ -44,10 +44,14 @@ impl Entry {
     }
 }
 
-/// `<git dir>/loom/dispatches.jsonl` of the work tree `work`.
+/// The real git directory of the work tree `work`, as an absolute-or-`work`-joined path.
 ///
 /// `<work>/.git` is a file in a linked worktree, so the real git directory comes from git (T5).
-fn log_path(work: &Path) -> io::Result<PathBuf> {
+///
+/// # Errors
+///
+/// When git does not run or `work` is not in a git work tree.
+pub(crate) fn git_dir(work: &Path) -> io::Result<PathBuf> {
     let out = Command::new("git")
         .arg("-C")
         .arg(work)
@@ -61,7 +65,12 @@ fn log_path(work: &Path) -> io::Result<PathBuf> {
         )));
     }
     let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    Ok(work.join(dir).join("loom").join("dispatches.jsonl"))
+    Ok(work.join(dir))
+}
+
+/// `<git dir>/loom/dispatches.jsonl` of the work tree `work`.
+fn log_path(work: &Path) -> io::Result<PathBuf> {
+    Ok(git_dir(work)?.join("loom").join("dispatches.jsonl"))
 }
 
 /// Appends `entry` to the log, creating the log and its directory on the first call.

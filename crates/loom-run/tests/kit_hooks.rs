@@ -1,0 +1,424 @@
+//! The kit's hooks: `loom_run::hook` (spec R-i, R-j, R-u, §5.3).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use loom_core::kit::{
+    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS,
+    Role, WORKER_DISALLOWED_TOOLS,
+};
+use loom_run::dispatch::{self, Markers, Template};
+use loom_run::hook::{self, Event, HookEnv};
+use serde_json::{Value, json};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn kit_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kit-min")
+}
+
+fn hooks_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks")
+}
+
+/// A hook input fixture with its `cwd` set to the work tree.
+fn fixture(name: &str, cwd: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let mut value: Value = serde_json::from_str(&fs::read_to_string(hooks_dir().join(name))?)?;
+    value["cwd"] = json!(cwd.to_string_lossy());
+    Ok(value.to_string())
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into())
+    }
+}
+
+/// A git work tree with a brief file for `role`; a refiner's design file does not exist.
+struct Fixture {
+    dir: tempfile::TempDir,
+    brief: PathBuf,
+}
+
+impl Fixture {
+    fn new(role: Role) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        git(dir.path(), &["init", "-q"])?;
+        let planned = role != Role::Slicer;
+        let brief = Brief {
+            format: BRIEF_FORMAT,
+            role,
+            story: planned.then(|| BriefStory {
+                key: "ED-12".into(),
+                title: "Cart".into(),
+                file: "stories/ED-12.md".into(),
+                criteria: ["ED-12.1", "ED-12.2"]
+                    .iter()
+                    .map(|id| BriefCriterion {
+                        id: (*id).into(),
+                        text: "Given a cart, when x, then y".into(),
+                    })
+                    .collect(),
+            }),
+            design_path: planned.then(|| "docs/design.md".into()),
+            plan_path: planned.then(|| "docs/plan.md".into()),
+            output_dir: None,
+            epic: None,
+            decider_tool: DECIDER_TOOL.into(),
+        };
+        let path = dir.path().join("brief.json");
+        fs::write(&path, serde_json::to_string(&brief)?)?;
+        Ok(Self { dir, brief: path })
+    }
+
+    fn env(&self, role: Option<Role>) -> HookEnv {
+        HookEnv {
+            role,
+            brief: Some(self.brief.clone()),
+            plugin_root: Some(kit_dir()),
+            work: self.dir.path().to_path_buf(),
+        }
+    }
+
+    fn input(&self, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+        fixture(name, self.dir.path())
+    }
+}
+
+fn parse(stdout: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_str(stdout)?)
+}
+
+fn deny_reason(stdout: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let v = parse(stdout)?;
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    Ok(v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .ok_or("no reason")?
+        .to_owned())
+}
+
+fn context(stdout: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let v = parse(stdout)?;
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    Ok(v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .ok_or("no context")?
+        .to_owned())
+}
+
+const ROLES: [Role; 3] = [Role::Slicer, Role::Refiner, Role::Implementer];
+
+#[test]
+fn disallowed_tools_are_denied_for_every_role() -> TestResult {
+    // AC: TU-04.4
+    let files = [
+        ("ask-user-question.json", WORKER_DISALLOWED_TOOLS[0]),
+        ("enter-plan-mode.json", WORKER_DISALLOWED_TOOLS[1]),
+        ("exit-plan-mode.json", WORKER_DISALLOWED_TOOLS[2]),
+    ];
+    for role in ROLES {
+        let fx = Fixture::new(role)?;
+        for (file, tool) in files {
+            let out = hook::handle(Event::PreToolUse, &fx.env(Some(role)), &fx.input(file)?);
+            let reason = deny_reason(&out.stdout)?;
+            assert!(reason.contains(DECIDER_TOOL), "{tool}: {reason}");
+            assert!(reason.contains(tool), "{tool}: {reason}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn without_a_role_every_event_prints_nothing() -> TestResult {
+    // AC: TU-04.4
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = HookEnv {
+        brief: None,
+        plugin_root: None,
+        ..fx.env(None)
+    };
+    for (event, file) in [
+        (Event::SessionStart, "session-start.json"),
+        (Event::PreToolUse, "ask-user-question.json"),
+        (Event::Stop, "stop.json"),
+    ] {
+        assert_eq!(hook::handle(event, &env, &fx.input(file)?).stdout, "");
+    }
+    for event in [Event::SessionStart, Event::PreToolUse, Event::Stop] {
+        assert_eq!(hook::handle(event, &env, "not json").stdout, "");
+    }
+    Ok(())
+}
+
+#[test]
+fn removed_skills_are_denied_with_the_pointer() -> TestResult {
+    // AC: TU-04.3
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = fx.env(Some(Role::Refiner));
+    for file in ["skill-prefixed.json", "skill-bare.json"] {
+        let out = hook::handle(Event::PreToolUse, &env, &fx.input(file)?);
+        assert_eq!(deny_reason(&out.stdout)?, LOOM_POINTER);
+    }
+    for name in REMOVED_SKILLS {
+        for skill in [name.to_owned(), format!("loom-kit:{name}")] {
+            let input = json!({
+                "cwd": fx.dir.path(), "tool_name": "Skill", "tool_input": {"skill": skill}
+            });
+            let out = hook::handle(Event::PreToolUse, &env, &input.to_string());
+            assert_eq!(deny_reason(&out.stdout)?, LOOM_POINTER, "{skill}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn other_tools_and_skills_are_not_decided() -> TestResult {
+    // AC: TU-04.3
+    let fx = Fixture::new(Role::Refiner)?;
+    for file in ["skill-allowed.json", "bash.json"] {
+        let out = hook::handle(
+            Event::PreToolUse,
+            &fx.env(Some(Role::Refiner)),
+            &fx.input(file)?,
+        );
+        assert_eq!(out.stdout, "");
+    }
+    Ok(())
+}
+
+fn agent_input(fx: &Fixture, tool: &str, prompt: &str) -> String {
+    json!({
+        "cwd": fx.dir.path(), "hook_event_name": "PreToolUse", "tool_name": tool,
+        "tool_input": {"description": "d", "prompt": prompt}
+    })
+    .to_string()
+}
+
+fn prompt_of(template: Template) -> Result<String, Box<dyn std::error::Error>> {
+    let markers = Markers::from_kit(&kit_dir())?;
+    Ok(format!(
+        "Intro\n{}\nTail\n",
+        markers.of(template).join("\n")
+    ))
+}
+
+#[test]
+fn implementer_final_review_is_denied_and_task_review_is_logged() -> TestResult {
+    // AC: TU-04.6
+    let fx = Fixture::new(Role::Implementer)?;
+    let env = fx.env(Some(Role::Implementer));
+    for tool in ["Agent", "Task"] {
+        let input = agent_input(&fx, tool, &prompt_of(Template::FinalReviewer)?);
+        let out = hook::handle(Event::PreToolUse, &env, &input);
+        assert_eq!(
+            deny_reason(&out.stdout)?,
+            "the whole-branch review is Loom's review service (P07); finish with the PR"
+        );
+    }
+    let input = agent_input(&fx, "Agent", &prompt_of(Template::TaskReviewer)?);
+    assert_eq!(hook::handle(Event::PreToolUse, &env, &input).stdout, "");
+    let input = agent_input(&fx, "Agent", "something else entirely");
+    assert_eq!(hook::handle(Event::PreToolUse, &env, &input).stdout, "");
+
+    let log = dispatch::read(fx.dir.path())?;
+    let got: Vec<_> = log.iter().map(|e| (e.template, e.allowed)).collect();
+    assert_eq!(
+        got,
+        [
+            (Template::FinalReviewer, false),
+            (Template::FinalReviewer, false),
+            (Template::TaskReviewer, true),
+            (Template::Other, true),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn other_roles_may_start_any_subagent() -> TestResult {
+    // AC: TU-04.6
+    let fx = Fixture::new(Role::Refiner)?;
+    let input = agent_input(&fx, "Agent", &prompt_of(Template::FinalReviewer)?);
+    let out = hook::handle(Event::PreToolUse, &fx.env(Some(Role::Refiner)), &input);
+    assert_eq!(out.stdout, "");
+    assert_eq!(dispatch::read(fx.dir.path())?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn session_start_carries_overlays_criteria_and_version() -> TestResult {
+    // AC: TU-04.4
+    // AC: TU-04.5
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = fx.env(Some(Role::Refiner));
+    let out = hook::handle(Event::SessionStart, &env, &fx.input("session-start.json")?);
+    let text = context(&out.stdout)?;
+    for needle in [
+        "COMMON-OVERLAY-TEXT",
+        "REFINER-OVERLAY-TEXT",
+        "ED-12.1",
+        "ED-12.2",
+        "docs/design.md",
+        "docs/plan.md",
+        "Loom workflow kit 1.0.0",
+    ] {
+        assert!(text.contains(needle), "missing {needle}: {text}");
+    }
+    assert!(text.chars().count() < 10_000);
+    Ok(())
+}
+
+#[test]
+fn session_start_cuts_a_long_overlay_and_says_so() -> TestResult {
+    // AC: TU-04.5
+    let fx = Fixture::new(Role::Refiner)?;
+    let root = tempfile::tempdir()?;
+    fs::create_dir_all(root.path().join("overlay"))?;
+    fs::create_dir_all(root.path().join(".claude-plugin"))?;
+    fs::write(root.path().join("overlay/common.md"), "x".repeat(20_000))?;
+    fs::write(root.path().join("overlay/refiner.md"), "R")?;
+    fs::write(
+        root.path().join(".claude-plugin/plugin.json"),
+        r#"{"name":"loom-kit","version":"9.9.9"}"#,
+    )?;
+    let env = HookEnv {
+        plugin_root: Some(root.path().to_path_buf()),
+        ..fx.env(Some(Role::Refiner))
+    };
+    let out = hook::handle(Event::SessionStart, &env, &fx.input("session-start.json")?);
+    let text = context(&out.stdout)?;
+    assert!(text.chars().count() <= 10_000);
+    assert!(text.contains("cut"));
+    assert!(text.contains("ED-12.1") && text.contains("Loom workflow kit 9.9.9"));
+    Ok(())
+}
+
+#[test]
+fn session_start_reports_what_is_missing() -> TestResult {
+    // AC: TU-04.4
+    let fx = Fixture::new(Role::Refiner)?;
+    let role = Some(Role::Refiner);
+    let cases = [
+        HookEnv {
+            plugin_root: None,
+            ..fx.env(role)
+        },
+        HookEnv {
+            brief: None,
+            ..fx.env(role)
+        },
+        HookEnv {
+            plugin_root: Some(fx.dir.path().join("nope")),
+            ..fx.env(role)
+        },
+    ];
+    for env in cases {
+        let out = hook::handle(Event::SessionStart, &env, &fx.input("session-start.json")?);
+        assert_ne!(context(&out.stdout)?, "");
+    }
+    Ok(())
+}
+
+#[test]
+fn stop_blocks_three_times_then_lets_the_run_end() -> TestResult {
+    // AC: TU-04.6
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = fx.env(Some(Role::Refiner));
+    for _ in 0..3 {
+        let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+        let v = parse(&out.stdout)?;
+        assert_eq!(v["decision"], "block");
+        let reason = v["reason"].as_str().ok_or("no reason")?;
+        assert!(
+            reason.contains("design missing: docs/design.md"),
+            "{reason}"
+        );
+    }
+    // The counter survives between calls, also when the CLI says the hook is active.
+    let active = fx.input("stop-active.json")?;
+    assert_eq!(hook::handle(Event::Stop, &env, &active).stdout, "");
+    assert_eq!(
+        hook::handle(Event::Stop, &env, &fx.input("stop.json")?).stdout,
+        ""
+    );
+    Ok(())
+}
+
+#[test]
+fn stop_passes_when_the_check_passes() -> TestResult {
+    // AC: TU-04.6
+    let fx = Fixture::new(Role::Refiner)?;
+    let root = fx.dir.path();
+    fs::create_dir_all(root.join("docs"))?;
+    fs::write(root.join("docs/design.md"), "# Design\n")?;
+    let line = "Given a cart, when x, then y";
+    fs::write(
+        root.join("docs/plan.md"),
+        format!("# Plan\n- ED-12.1 {line}\n- ED-12.2 {line}\n"),
+    )?;
+    git(root, &["add", "-A"])?;
+    git(
+        root,
+        &[
+            "-c",
+            "user.email=t@e.c",
+            "-c",
+            "user.name=T",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    )?;
+    let out = hook::handle(
+        Event::Stop,
+        &fx.env(Some(Role::Refiner)),
+        &fx.input("stop.json")?,
+    );
+    assert_eq!(out.stdout, "");
+    Ok(())
+}
+
+#[test]
+fn malformed_input_in_worker_mode_denies_and_blocks() -> TestResult {
+    // AC: TU-04.4
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = fx.env(Some(Role::Refiner));
+    let bad = fs::read_to_string(hooks_dir().join("malformed.txt"))?;
+    for stdin in [bad.clone(), String::new(), fx.input("no-tool-name.json")?] {
+        let reason = deny_reason(&hook::handle(Event::PreToolUse, &env, &stdin).stdout)?;
+        assert_ne!(reason, "");
+    }
+    // Stop blocks on malformed input, counting toward the three.
+    for _ in 0..3 {
+        let v = parse(&hook::handle(Event::Stop, &env, &bad).stdout)?;
+        assert_eq!(v["decision"], "block");
+    }
+    assert_eq!(hook::handle(Event::Stop, &env, &bad).stdout, "");
+    let text = context(&hook::handle(Event::SessionStart, &env, &bad).stdout)?;
+    assert_ne!(text, "");
+    Ok(())
+}
+
+#[test]
+fn missing_brief_in_worker_mode_denies_and_blocks() -> TestResult {
+    // AC: TU-04.4
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = HookEnv {
+        brief: None,
+        ..fx.env(Some(Role::Refiner))
+    };
+    let out = hook::handle(Event::PreToolUse, &env, &fx.input("bash.json")?);
+    assert_ne!(deny_reason(&out.stdout)?, "");
+    let v = parse(&hook::handle(Event::Stop, &env, &fx.input("stop.json")?).stdout)?;
+    assert_eq!(v["decision"], "block");
+    Ok(())
+}

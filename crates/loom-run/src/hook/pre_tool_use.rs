@@ -1,0 +1,82 @@
+//! `PreToolUse`: denies the tools that wait for a human, the removed skills (R-c), and in the
+//! implementer role a final reviewer (R-u); every subagent start of the implementer is logged.
+
+use std::path::Path;
+
+use loom_core::kit::{DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS, Role, WORKER_DISALLOWED_TOOLS};
+
+use super::input::{HookInput, read_brief};
+use super::output::deny;
+use super::{HookEnv, HookOutput};
+use crate::dispatch::{self, Entry, Markers, Template};
+
+/// The reason of a denied final review (spec R-u).
+const FINAL_REVIEW_DENIED: &str =
+    "the whole-branch review is Loom's review service (P07); finish with the PR";
+
+pub(super) fn run(
+    role: Role,
+    env: &HookEnv,
+    input: &Result<HookInput, String>,
+    work: &Path,
+) -> HookOutput {
+    match decide(role, env, input, work) {
+        Ok(None) => HookOutput::empty(),
+        Ok(Some(reason)) | Err(reason) => deny(&reason),
+    }
+}
+
+/// `Ok(Some(reason))` denies, `Ok(None)` has no decision, `Err(reason)` is a failure that denies.
+fn decide(
+    role: Role,
+    env: &HookEnv,
+    input: &Result<HookInput, String>,
+    work: &Path,
+) -> Result<Option<String>, String> {
+    let input = input.as_ref().map_err(Clone::clone)?;
+    let tool = input
+        .tool_name
+        .as_deref()
+        .ok_or("malformed hook input: no tool_name")?;
+    // A worker run without its brief is broken; let nothing through unexamined.
+    if env.brief.is_none() {
+        return Err(read_brief(env).err().unwrap_or_default());
+    }
+    if WORKER_DISALLOWED_TOOLS.contains(&tool) {
+        return Ok(Some(format!(
+            "{tool} waits for a human and nobody answers in this run; ask the decider with {DECIDER_TOOL} instead"
+        )));
+    }
+    match tool {
+        "Skill" => Ok(input
+            .skill()
+            .filter(|skill| is_removed(skill))
+            .map(|_| LOOM_POINTER.to_owned())),
+        "Agent" | "Task" if role == Role::Implementer => {
+            let denied = dispatch_denied(env, input, work)?;
+            Ok(denied.then(|| FINAL_REVIEW_DENIED.to_owned()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether `skill` names a removed skill, with or without a `plugin:` prefix.
+fn is_removed(skill: &str) -> bool {
+    let name = skill.rsplit_once(':').map_or(skill, |(_, name)| name);
+    REMOVED_SKILLS.contains(&name)
+}
+
+/// Classifies and logs a subagent start; `true` when it is a final review, which is denied.
+fn dispatch_denied(env: &HookEnv, input: &HookInput, work: &Path) -> Result<bool, String> {
+    let root = env
+        .plugin_root
+        .as_deref()
+        .ok_or("CLAUDE_PLUGIN_ROOT is not set, so subagent prompts cannot be classified")?;
+    let markers = Markers::from_kit(root).map_err(|e| e.to_string())?;
+    let template = dispatch::classify(&input.prompt().unwrap_or_default(), &markers);
+    let denied = template == Template::FinalReviewer;
+    let entry = Entry::now(Role::Implementer, template, !denied)
+        .map_err(|e| format!("dispatch log: {e}"))?;
+    dispatch::append(work, &entry).map_err(|e| format!("dispatch log: {e}"))?;
+    Ok(denied)
+}

@@ -14,22 +14,27 @@ use loom_plan::{Epic, Initiative, Severity, Story};
 
 use super::{CheckError, Failure, Report, git, safe_path};
 
-pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
+/// The brief's output directory: absolute as it is, relative inside `work`.
+pub(crate) fn output_dir(brief: &Brief, work: &Path) -> Result<PathBuf, CheckError> {
     let out = brief
         .output_dir
         .as_deref()
         .ok_or(CheckError::MissingField {
             field: "output_dir",
         })?;
+    if Path::new(out).is_absolute() {
+        Ok(PathBuf::from(out))
+    } else {
+        safe_path::inside(work, out)
+    }
+}
+
+pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
+    let out_dir = output_dir(brief, work)?;
     let epic_path = brief
         .epic
         .as_deref()
         .ok_or(CheckError::MissingField { field: "epic" })?;
-    let out_dir: PathBuf = if Path::new(out).is_absolute() {
-        PathBuf::from(out)
-    } else {
-        safe_path::inside(work, out)?
-    };
 
     let repo = loom_plan::read(&out_dir)?;
     let mut report = Report::default();
