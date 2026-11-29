@@ -65,6 +65,87 @@ The worker image Loom runs (`image`) must provide:
 - the **Claude Code CLI installed by Claude's native installer under that user's home**, on the
   `PATH` as `claude`, so that `claude update` can replace it at the start of every run.
 
+For the workflow kit (phase P04) the worker image of P05 must also provide the tools the kit's
+hooks and checks call: `loom` (the kit's hooks run `loom kit hook` and `loom kit check`), `uv`
+(the PO's `tickets.py` runs under it) and `gh` (the implementer opens its pull request with it,
+and the implementer check asks it for the pull request). P04 does not build that image; its live
+test mounts `loom` and a stub `gh` into a test image instead (see "Running the live test").
+
+## The workflow kit (phase P04)
+
+The kit (`.claude-plugin/plugin.json`, hooks, overlays, vendored skills) is the plugin of every
+worker run. Loom's side of it is in this crate.
+
+### Hooks: `hook::handle(event, &HookEnv, stdin) -> HookOutput`
+
+`loom kit hook <event>` calls it. It always exits 0; the decision is the JSON on stdout. Without
+`LOOM_ROLE` (a planning session) every event prints nothing. In worker mode every failure of the
+hook itself (bad role, bad stdin, no brief, no kit root) becomes a denial, a block or a context
+line carrying the error, never a silent allow. One module per event.
+
+| Event | Does | Prints |
+| --- | --- | --- |
+| `SessionStart` | puts the kit's `overlay/common.md` and `overlay/<role>.md`, the brief's summary and the kit's version in as context (cut to Claude Code's 10 000 character limit, the overlay first) | `hookSpecificOutput.additionalContext` |
+| `PreToolUse` | denies `WORKER_DISALLOWED_TOOLS` (pointing at `ask_decider`), a `Skill` of a removed skill (with `LOOM_POINTER`), and in the implementer role a subagent start built from the final-reviewer template; logs every implementer subagent start | `permissionDecision: deny` with a reason |
+| `Stop` | runs the role's check (below); a failure blocks the end and lists the failures. A slicer's hook first runs `keys::assign` on the output directory | `decision: block` with a reason |
+
+The stop hook must not loop: blocks are counted in `<git dir>/loom/stop-blocks` of the work tree
+(it survives between hook calls, not between runs), and after `MAX_BLOCKS` = 3 blocks the end is
+allowed. When the counter cannot be read or written, the hook blocks once and allows the end when
+the CLI's `stop_hook_active` says it already blocked.
+
+### Checks per role: `check::run(role, &brief, work) -> Report`
+
+A `Report` has `failures` (what is undone, one sentence each; the check passes when empty) and
+`notes`. A `CheckError` means the check itself could not be made (wrong role in the brief, a brief
+path outside the work tree, `git` or `gh` not running). `loom kit check` prints `fail: ...` and
+`note: ...` lines and exits 0 on a pass, 1 on failures and 2 on a `CheckError`.
+
+| Role | Passes when |
+| --- | --- |
+| refiner (R-k) | the design and plan files of the brief exist and are committed, and the plan quotes every criterion `<id> <text>` verbatim (line ends, trailing whitespace and indentation are normalised) |
+| implementer (R-l, R-u) | no uncommitted changes, `@{u}` equals `HEAD`, an open pull request for the branch (`gh pr view --json state,headRefName`), and no allowed final-reviewer start in the dispatch log. The note reads `per-task reviews: <n>, final review: none, <b> blocked, other: <o>` |
+| slicer (R-m) | the output directory (the planning copy) is a valid planning tree, every story of the brief's epic has a `key`, and every new story file says `origin: sliced` |
+
+`run_with` takes the pull request lookup as an argument: the one seam, so tests need no `gh`.
+
+### The dispatch log
+
+The implementer's subagent starts are logged to `<git dir>/loom/dispatches.jsonl` (never
+committed): the role, the template, whether the hook allowed it, and the time. `dispatch::classify`
+tells which of the four superpowers prompt templates (`task-implementer`, `task-reviewer`,
+`re-review`, `final-reviewer`, else `other`) a subagent prompt was built from, by two marker lines
+per template that `Markers` reads from the kit's own copy of the template at run time: the lines
+under `prompt: |` of the first fenced block, trimmed, without `[placeholder]` lines, lines under
+30 characters, list items and headings, and lines another template shares. A template with no
+marker left is an error. Only the final reviewer is denied.
+
+### Provisioning
+
+`provision::provision(dir, kit)` copies `BMad`'s runtime scripts from the pinned kit into a
+planning copy, as `bmad setup` would: the ten shared scripts (`SHARED_SCRIPTS`) to
+`_bmad/scripts/`, and each module's `scripts` declared in the kit's `bmod.toml` files to
+`_bmad/<code>/scripts/`. Config under `_bmad/` is never touched. `loom kit provision` calls it.
+
+### The kit's version
+
+`Kit::prepare` clones each pinned version once (`--depth 1`) and reads
+`.claude-plugin/plugin.json`. A ref `kit-v<x>` must match the manifest's `version`, otherwise the
+run is refused (`KitError::VersionMismatch`); a branch is taken as it is. The run's `Kit` event
+carries the repository, the pinned ref and the manifest's version (`kit_version`).
+
+### `RunSpec.env` and `RunSpec.mounts`
+
+`RunSpec::validate(&config)` refuses a bad spec before the run starts.
+
+- `env`: extra environment variables of the CLI (names and values, never secrets). A name must be
+  a plain variable name (`[A-Za-z_][A-Za-z0-9_]*`) and not reserved: `KIT_DIR`, the proxy variables
+  (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`) and every name in `credentials`. A
+  worker run sets `LOOM_ROLE` and `LOOM_BRIEF` here.
+- `mounts`: `{ host, container }` pairs, mounted read-only (`:ro,z`). `host` is absolute and UTF-8,
+  with no `:` or `,` in it; `container` is an absolute path without `..`, `:`, `,` or `\`. The
+  local launcher ignores them.
+
 ## Configuration
 
 `RunConfig`, from TOML (unknown keys are an error):
@@ -85,7 +166,7 @@ The worker image Loom runs (`image`) must provide:
 `RunSpec` describes one run: the story key, the repository URL, the story and default branches,
 the kit (repository and version), the prompt, the model, extra CLI arguments and the caps
 (`input_tokens`, `output_tokens`, `cache_write_tokens`, `cache_read_tokens`, `spend_usd` and
-`wall_time_secs`, each optional).
+`wall_time_secs`, each optional), and the run's `env` and `mounts` (see "The workflow kit").
 
 ## Tests
 
