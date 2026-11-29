@@ -161,7 +161,14 @@ impl Kit {
 /// Reads the manifest of the checkout at `root`; a ref `kit-v<x>` must match its version.
 fn checked_version(root: &Path, pinned: &str) -> Result<String, KitError> {
     let path = root.join(MANIFEST);
-    let text = std::fs::read_to_string(&path).map_err(|_| KitError::NoManifest(path.clone()))?;
+    let text = std::fs::read_to_string(&path).map_err(|source| match source.kind() {
+        std::io::ErrorKind::NotFound => KitError::NoManifest(path.clone()),
+        _ => KitError::Io {
+            what: "read",
+            path: path.clone(),
+            source,
+        },
+    })?;
     let manifest: Manifest =
         serde_json::from_str(&text).map_err(|source| KitError::BadManifest { path, source })?;
     match pinned.strip_prefix(TAG_PREFIX) {

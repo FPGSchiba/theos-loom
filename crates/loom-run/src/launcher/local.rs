@@ -85,8 +85,8 @@ impl LocalSession {
         command
             .args(args)
             .current_dir(&self.ctx.workspace)
-            .env("KIT_DIR", &self.ctx.kit)
             .envs(&self.ctx.vars)
+            .env("KIT_DIR", &self.ctx.kit)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         let program = self.program.display().to_string();
         self.children.spawn(command, &program, stdin)

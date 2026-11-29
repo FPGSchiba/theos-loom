@@ -147,14 +147,24 @@ pub struct Mount {
     pub container: String,
 }
 
-/// Variables Loom sets itself; a run's `env` may not replace them.
-const RESERVED_ENV: [&str; 5] = [
-    "KIT_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "http_proxy",
-    "https_proxy",
-];
+/// The proxy variables Loom sets in every container.
+pub(crate) const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
+
+/// Whether a run's `env` may not set `name`: Loom sets it itself.
+fn is_reserved_env(name: &str) -> bool {
+    name == "KIT_DIR" || PROXY_VARS.contains(&name)
+}
+
+/// Whether `path` is an absolute host path that `-v host:container:ro,z` reads as one path: UTF-8,
+/// and no `:` or `,` in its components (a Windows drive prefix is not a component, so it passes).
+fn is_host_path(path: &Path) -> bool {
+    path.is_absolute()
+        && path.to_str().is_some()
+        && path.components().all(|c| match c {
+            Component::Normal(part) => !part.to_string_lossy().contains([':', ',']),
+            _ => true,
+        })
+}
 
 /// A [`RunSpec`] that cannot be run.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -204,12 +214,12 @@ impl RunSpec {
             if !is_env_name(name) {
                 return Err(SpecError::BadEnvName(name.clone()));
             }
-            if RESERVED_ENV.contains(&name.as_str()) || config.credentials.contains(name) {
+            if is_reserved_env(name) || config.credentials.contains(name) {
                 return Err(SpecError::ReservedEnvName(name.clone()));
             }
         }
         for mount in &self.mounts {
-            if !mount.host.is_absolute() || !is_container_path(&mount.container) {
+            if !is_host_path(&mount.host) || !is_container_path(&mount.container) {
                 return Err(SpecError::BadMount {
                     host: mount.host.clone(),
                     container: mount.container.clone(),
@@ -320,8 +330,17 @@ mod tests {
                 "{container}"
             );
         }
-        let mut spec = spec();
-        spec.mounts[0].host = "relative".into();
-        assert!(spec.validate(&config).is_err());
+        for host in ["relative", "a:b", "a,b"] {
+            let mut spec = spec();
+            spec.mounts[0].host = if host == "relative" {
+                host.into()
+            } else {
+                std::env::temp_dir().join(host)
+            };
+            assert!(
+                matches!(spec.validate(&config), Err(SpecError::BadMount { .. })),
+                "{host}"
+            );
+        }
     }
 }

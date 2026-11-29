@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::child::Children;
 use super::{BoxFuture, Exec, LaunchContext, LaunchError, Launcher, Session};
-use crate::config::{RunConfig, is_env_name};
+use crate::config::{PROXY_VARS, RunConfig, is_env_name};
 use crate::egress::proxy::{Proxy, ProxySpec, proxy_name, proxy_url};
 use crate::podman::{Podman, PodmanError, within};
 use crate::workspace::run_dir;
@@ -49,9 +49,6 @@ const CLEANUP_LIMIT: Duration = Duration::from_secs(10);
 const ABORT_LIMIT: Duration = STOP_LIMIT;
 // A cancel during the start ends as fast as one after it (checked at build time).
 const _: () = assert!(ABORT_LIMIT.as_millis() <= STOP_LIMIT.as_millis());
-/// The variables that point the run's tools at the proxy; both spellings, as tools differ.
-const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
-
 /// Runs each run in its own rootless Podman container, from the configured image, with the
 /// network of T4: the public web through the run's proxy, nothing else.
 ///
