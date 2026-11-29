@@ -1,4 +1,111 @@
 # loom-run
 
-Loom's library for containers, worktrees and Claude Code runs.
-It is empty until its phase.
+Loom's library for containers, worktrees and Claude Code runs (phase P03).
+
+## What a run does
+
+`Runner::start(spec)` returns a cancel handle and a stream of typed `RunEvent`s
+(`loom_core::run`). One run, step by step:
+
+1. **Check.** Podman must run rootless; otherwise the run is refused.
+2. **Clone.** The story's repository is fetched into a shared mirror under `data_dir`, then
+   cloned with `git clone --local --no-hardlinks` (a run cannot change the mirror) into the run's own directory, `<data_dir>/runs/<run id>/work`.
+   The story branch is checked out, or created from the default branch. No two runs share a
+   clone. Every git call that reaches a remote ends when it stays below 1 KiB/s for 60 s, and
+   is killed when it runs longer than its limit: 5 minutes for a fetch, 30 minutes for a first
+   clone of a mirror or a kit version. When a fetch fails for any reason (a time-out, or lock
+   files a killed git left), the mirror is dropped and cloned afresh in the same run, once.
+3. **Kit.** The workflow kit is checked out once per pinned version, read-only.
+4. **Network.** The run gets its own internal network (no route out) and its own Squid proxy,
+   which is the only way out: public HTTP(S) destinations are allowed, private and configured
+   ranges are blocked, and every destination becomes an `Egress` event.
+5. **Container.** One rootless container from the configured image, labelled `loom.run=<id>`,
+   alive as long as the run. The clone is mounted at `/work`, the kit read-only at `/kit`, the
+   proxy is set in `HTTP_PROXY`/`HTTPS_PROXY`, and credentials pass by name, never by value.
+   `claude update` and `claude --version` run first; then
+   `claude -p --output-format stream-json --verbose --dangerously-skip-permissions --plugin-dir /kit`
+   with the prompt on stdin.
+6. **Read.** Every stdout line is parsed into a typed event and both stdout and stderr are kept
+   byte for byte in the raw stream store (PostgreSQL, through `loom-store`). Usage is counted per
+   model and kind and checked against the run's caps.
+7. **Stop.** The run ends when the CLI exits, on a cap, a rate limit, an authentication failure
+   or a cancel. Everything labelled with the run is removed, and the run ends with
+   `RunEnded { cause }`.
+8. **Clean up.** The run directory is removed unless `keep_run_dirs` is set. A computed spend
+   that differs from the CLI's own by more than 5 % is a `SpendMismatch` event.
+
+The runner talks to a `Launcher`: `PodmanLauncher` (Linux only) runs the above in containers;
+`LocalLauncher` runs the CLI as a local process (every platform; tests and debugging).
+
+### After a crash or restart: `sweep()`
+
+A run's containers and networks are removed through the run's id, which only the Loom process
+that started it knows. When Loom crashes or restarts mid-run, the worker (`sleep infinity`), the
+CLI in it, the run's Squid and its network stay. `PodmanLauncher::sweep()` removes everything
+carrying the label key `loom.run`, of any run; removing a worker also ends the CLI that ran in
+it. **The Loom service must call `sweep()` once at its start, before it starts any run** (the
+service is a later phase): a sweep ends every run that is still going.
+
+The data dir keeps leftovers too: each run's directory under `<data_dir>/runs` (a full copy of
+the repository), dropped (`mirrors/*.dead-*`) and half-made (`mirrors/*.partial`) mirrors, and
+half-made kit checkouts (`kits/*/*.partial`). Only a live run's end removes them.
+`Workspace::sweep(&config)` removes them all on every platform, read-only kit files included,
+and keeps the mirrors and the finished kit versions; with `keep_run_dirs` set it keeps the run
+directories too. **The service calls it once at its start
+too, after `PodmanLauncher::sweep()` (so no container still holds a run's files) and before any
+run**: it deletes the clones of runs that are still going.
+
+## The image contract
+
+The worker image Loom runs (`image`) must provide:
+
+- a **non-root user**: the CLI runs as the user that owns the clone on the host
+  (`--userns=keep-id --user <uid>:<gid>`), never as root;
+- `git` and `sh`, and `sleep` (the container lives as `sleep infinity` under `--init`);
+- the **Claude Code CLI installed by Claude's native installer under that user's home**, on the
+  `PATH` as `claude`, so that `claude update` can replace it at the start of every run.
+
+## Configuration
+
+`RunConfig`, from TOML (unknown keys are an error):
+
+| Key | Meaning | Default |
+|---|---|---|
+| `data_dir` | mirrors, kit checkouts and run directories live under it | required |
+| `podman` | the Podman binary | `podman` |
+| `image` | the worker image (see the contract above) | required |
+| `proxy_image` | the Squid image, by digest | required |
+| `egress_network` | the network the proxy reaches the outside through; created when missing | `loom-egress` |
+| `blocked_ranges` | address ranges (CIDR) blocked on top of the fixed private ones | `[]` |
+| `credentials` | names of environment variables passed into the container; never values | `[]` |
+| `prices.url` | the public price list (LiteLLM's JSON) | LiteLLM on GitHub |
+| `prices.overrides.<model>` | prices per token that replace the list's: `input`, `output`, `cache_write_5m`, `cache_write_1h`, `cache_read` | none |
+| `keep_run_dirs` | keep the run directory after the run | `false` |
+
+`RunSpec` describes one run: the story key, the repository URL, the story and default branches,
+the kit (repository and version), the prompt, the model, extra CLI arguments and the caps
+(`input_tokens`, `output_tokens`, `cache_write_tokens`, `cache_read_tokens`, `spend_usd` and
+`wall_time_secs`, each optional).
+
+## Tests
+
+The tests that need PostgreSQL read `LOOM_TEST_DATABASE_URL`; see `loom-store`'s README for the
+throwaway database. They fail without it; they never skip.
+
+The fake CLI `examples/fake_claude.rs` stands in for Claude Code; Cargo builds it with the tests.
+The local tests run everywhere. The container tests (`tests/containers.rs`, `tests/egress.rs`,
+`tests/full_run.rs`) are Linux only and need rootless Podman; CI runs them on `ubuntu-latest`.
+
+### Container tests on Windows, in WSL
+
+In a WSL distribution (Ubuntu, for example) with Rust and Podman:
+
+```sh
+sudo apt-get install -y podman uidmap slirp4netns
+podman info --format '{{.Host.Security.Rootless}}'   # must print true
+export LOOM_TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres
+cargo test -p loom-run   # every test of the crate, the fake CLI included
+```
+
+Run them as your normal user, never with `sudo`: the runtime refuses a Podman that is not
+rootless. The first run pulls the pinned test images (Debian and Squid), which takes a while.

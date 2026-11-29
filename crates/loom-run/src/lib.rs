@@ -1,1 +1,22 @@
-//! `loom-run`: containers, worktrees and Claude Code runs. Empty until its phase.
+//! `loom-run`: containers, worktrees and Claude Code runs.
+
+pub mod caps;
+pub mod chunks;
+pub mod config;
+mod deadline;
+pub mod egress;
+mod git;
+mod ident;
+pub mod kit;
+pub mod launcher;
+mod locks;
+#[cfg(target_os = "linux")]
+pub mod podman;
+pub mod prices;
+mod procgroup;
+mod pump;
+mod remove;
+pub mod runner;
+pub mod stream;
+pub mod usage;
+pub mod workspace;

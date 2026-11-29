@@ -9,3 +9,26 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+loom-core = { path = "../loom-core" }
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+sha2.workspace = true
+toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+loom-store = { path = "../loom-store" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
