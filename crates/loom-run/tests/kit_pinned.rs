@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use globset::Glob;
+use globset::GlobBuilder;
 use loom_core::kit::{DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS};
 use loom_run::dispatch::{Markers, Template};
 use loom_run::provision::{SHARED_SCRIPTS, provision};
@@ -80,16 +80,29 @@ fn fork_is_based_on_a_stable_upstream_tag_and_every_change_is_listed() -> TestRe
     git(clone, &["merge-base", "--is-ancestor", tag, "HEAD"])
         .map_err(|e| format!("{tag} is not an ancestor of the kit's commit: {e}"))?;
 
-    let changed: Vec<String> = git(clone, &["diff", "--name-only", &format!("{tag}..HEAD")])?
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let changed: Vec<String> = git(
+        clone,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            &format!("{tag}..HEAD"),
+        ],
+    )?
+    .lines()
+    .map(str::to_owned)
+    .collect();
     assert!(!changed.is_empty(), "a fork with no change from {tag}");
     let globs = change_globs(&read(clone, "README.md")?);
     assert!(!globs.is_empty(), "README has no change list");
     let matchers = globs
         .iter()
-        .map(|g| Glob::new(g).map(|g| g.compile_matcher()))
+        .map(|g| {
+            GlobBuilder::new(g)
+                .literal_separator(true)
+                .build()
+                .map(|g| g.compile_matcher())
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let unlisted: Vec<&String> = changed
         .iter()
@@ -390,10 +403,11 @@ fn removed_skills_are_gone_from_the_kit() -> TestResult {
         );
     }
     let manifest: Value = serde_json::from_str(&read(kit, ".claude-plugin/plugin.json")?)?;
-    for path in manifest["skills"]
+    let skill_paths = manifest["skills"]
         .as_array()
-        .ok_or("manifest has no skills")?
-    {
+        .ok_or("manifest has no skills")?;
+    assert!(!skill_paths.is_empty(), "the manifest lists no skills");
+    for path in skill_paths {
         let path = path.as_str().ok_or("skills path is not a string")?;
         for name in REMOVED_SKILLS {
             assert!(!path.contains(name), "manifest path {path} reaches {name}");
@@ -506,6 +520,11 @@ fn shims_are_silent_without_a_role() -> TestResult {
             "{event}: {}",
             String::from_utf8_lossy(&out.stdout)
         );
+        assert!(
+            out.stderr.is_empty(),
+            "{event}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     Ok(())
 }
@@ -529,9 +548,14 @@ fn shims_deny_block_or_say_so_when_loom_is_missing() -> TestResult {
 fn hook_matchers_and_overlay_files_meet_the_overlay_contract() -> TestResult {
     let kit = pinned_kit().path();
     let hooks: Value = serde_json::from_str(&read(kit, "hooks/hooks.json")?)?;
-    let matcher = hooks["hooks"]["PreToolUse"][0]["matcher"]
-        .as_str()
-        .ok_or("no matcher")?;
+    let entries = hooks["hooks"]["PreToolUse"]
+        .as_array()
+        .ok_or("no PreToolUse entries")?;
+    let matcher = entries
+        .iter()
+        .filter_map(|e| e["matcher"].as_str())
+        .collect::<Vec<_>>()
+        .join("|");
     let covered: Vec<&str> = matcher.split('|').collect();
     for tool in [
         "AskUserQuestion",
@@ -566,7 +590,7 @@ fn hook_matchers_and_overlay_files_meet_the_overlay_contract() -> TestResult {
 
 // AC: TU-04.5
 #[test]
-fn manifest_version_is_semver_and_matches_a_release_tag() -> TestResult {
+fn manifest_version_is_semver_and_matches_a_kit_tag_when_pinned_to_one() -> TestResult {
     let kit = pinned_kit();
     let manifest: Value = serde_json::from_str(&read(kit.path(), ".claude-plugin/plugin.json")?)?;
     let version = manifest["version"].as_str().ok_or("no version")?;
