@@ -17,6 +17,7 @@ mod locks;
 pub mod podman;
 pub mod prices;
 mod procgroup;
+pub mod provision;
 mod pump;
 mod remove;
 pub mod runner;

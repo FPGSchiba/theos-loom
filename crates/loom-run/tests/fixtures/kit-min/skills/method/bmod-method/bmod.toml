@@ -1,0 +1,5 @@
+[bmod]
+code = "method"
+version = "7.0.0"
+update_source = "plugin:loom-kit"
+scripts = ["scripts/tickets.py"]
