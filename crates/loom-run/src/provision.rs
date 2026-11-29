@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// The shared runtime scripts, as `setup.py` lists them (`SHARED_SCRIPTS`).
-const SHARED_SCRIPTS: [&str; 10] = [
+pub const SHARED_SCRIPTS: [&str; 10] = [
     "bmod_utils.py",
     "config_utils.py",
     "frontmatter.py",

@@ -1223,6 +1223,7 @@ dependencies = [
 name = "loom-run"
 version = "0.0.0"
 dependencies = [
+ "globset",
  "http",
  "loom-core",
  "loom-plan",

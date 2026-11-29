@@ -33,5 +33,6 @@ rustix.workspace = true
 [dev-dependencies]
 loom-store = { path = "../loom-store" }
 tempfile.workspace = true
+globset.workspace = true
 time = { version = "0.3", features = ["parsing"] }
 tokio = { workspace = true, features = ["test-util"] }
