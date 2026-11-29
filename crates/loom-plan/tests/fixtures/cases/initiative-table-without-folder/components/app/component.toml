@@ -1,0 +1,6 @@
+format = 1
+[component]
+id = "app"
+name = "Web shop"
+repo = "r"
+default_branch = "main"
