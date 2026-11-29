@@ -3,6 +3,7 @@
 use loom_store::StoreError;
 use tokio_util::sync::CancellationToken;
 
+use super::locks::remove_stale_locks;
 use super::{StateSync, SyncError};
 
 /// What the loop does with one result of `recv`.
@@ -31,27 +32,22 @@ fn classify(note: &Result<Option<String>, StoreError>, project: &str) -> Wake {
 impl StateSync {
     /// Runs the sync until `shutdown` is cancelled.
     ///
-    /// It removes a stale `<clone>/.git/index.lock` (the clone is the sync's own, R-o), starts
-    /// listening, flushes once, then flushes on every move of the configured project and after
+    /// It removes every stale `*.lock` file under `<clone>/.git` (a killed git leaves them; the
+    /// clone is the sync's own, R-o), starts listening, flushes once, then flushes on every move of the configured project and after
     /// a reconnect of the listener. Moves of other projects are ignored.
     ///
     /// A failed flush is logged, and the sync flushes again after one interval even when no
     /// move arrives, until a flush succeeds (the interval wait on the clock keeps this from
-    /// being a tight loop). A listener error other than a closed pool is logged too: the sync
+    /// being a tight loop); the locks are removed again before such a retry. A listener error other than a closed pool is logged too: the sync
     /// waits one interval, flushes and listens again, so a database restart does not end it.
     /// Cancelling also interrupts a flush or a wait on the clock. The listener is dropped before
     /// this returns, so it frees its pool connection.
     ///
     /// # Errors
-    /// [`SyncError`] when the lock can't be removed or the listener can't start. A pool closed
+    /// [`SyncError`] when a lock can't be removed or the listener can't start. A pool closed
     /// during shutdown is a clean end (`Ok`).
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), SyncError> {
-        let lock = self.config.clone.join(".git").join("index.lock");
-        match tokio::fs::remove_file(&lock).await {
-            Ok(()) => tracing::warn!(lock = %lock.display(), "removed a stale index.lock"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+        remove_stale_locks(&self.config.clone).await?;
 
         // Listening starts before the first flush, so no move falls between the two.
         let mut listener = self.store.listener().await?;
@@ -82,6 +78,10 @@ impl StateSync {
                     }
                 }
                 Wake::Flush => {}
+            }
+            if failed {
+                // The failed flush may have been killed mid-command.
+                remove_stale_locks(&self.config.clone).await?;
             }
             let Some(now_failed) = self.flush_until(&shutdown).await else {
                 return Ok(());

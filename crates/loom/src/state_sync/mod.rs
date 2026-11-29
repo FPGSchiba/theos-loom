@@ -8,6 +8,7 @@ mod crash_points;
 mod flush;
 mod git_ops;
 pub mod interval;
+mod locks;
 mod run;
 
 #[cfg(feature = "failpoints")]

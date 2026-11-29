@@ -1,0 +1,76 @@
+//! Removing the lock files a killed git leaves in the sync's clone.
+
+use std::path::{Path, PathBuf};
+
+/// Removes every `*.lock` file under `<clone>/.git`, except below `objects/` (it never holds
+/// one and is large). Returns the files removed; each is logged.
+///
+/// Only call this when no git command of the sync runs: the clone is the sync's own (spec R-o),
+/// so every lock found is a leftover of a git command that was killed.
+///
+/// # Errors
+/// The first I/O error other than a missing file or directory.
+pub(super) async fn remove_stale_locks(clone: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut removed = Vec::new();
+    let mut dirs = vec![clone.join(".git")];
+    while let Some(dir) = dirs.pop() {
+        let mut entries = match tokio::fs::read_dir(&dir).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if entry.file_type().await?.is_dir() {
+                if !(dir.ends_with(".git") && entry.file_name() == "objects") {
+                    dirs.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "lock") {
+                match tokio::fs::remove_file(&path).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                }
+                tracing::warn!(lock = %path.display(), "removed a stale git lock");
+                removed.push(path);
+            }
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // AC: TU-02.3
+    #[tokio::test]
+    async fn removes_locks_but_not_below_objects() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let git = tmp.path().join(".git");
+        for dir in ["refs/heads", "refs/remotes/origin", "objects/pack"] {
+            std::fs::create_dir_all(git.join(dir))?;
+        }
+        let stale = [
+            "index.lock",
+            "HEAD.lock",
+            "refs/heads/main.lock",
+            "refs/remotes/origin/main.lock",
+        ];
+        for file in stale
+            .iter()
+            .chain(&["objects/pack/x.lock", "HEAD", "refs/heads/main"])
+        {
+            std::fs::write(git.join(file), "")?;
+        }
+        let removed = remove_stale_locks(tmp.path()).await?;
+        assert_eq!(removed.len(), stale.len());
+        for file in stale {
+            assert!(!git.join(file).exists(), "{file}");
+        }
+        for file in ["objects/pack/x.lock", "HEAD", "refs/heads/main"] {
+            assert!(git.join(file).exists(), "{file}");
+        }
+        Ok(())
+    }
+}

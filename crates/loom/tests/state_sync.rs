@@ -666,6 +666,58 @@ async fn stale_index_lock_is_removed() -> TestResult {
 
 // AC: TU-02.3
 #[tokio::test]
+async fn stale_ref_locks_are_removed() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let git_dir = f.world.sync.join(".git");
+    fs::write(git_dir.join("HEAD.lock"), "")?;
+    fs::write(git_dir.join(format!("refs/heads/{BRANCH}.lock")), "")?;
+    fs::write(git_dir.join("packed-refs.lock"), "")?;
+    let clock = ManualClock::new(now_in_seconds(), false);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock), &token);
+
+    wait_for("the start flush", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn stale_locks_are_removed_before_a_retry() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let away = f.world.remote.with_extension("away");
+    fs::rename(&f.world.remote, &away)?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+
+    wait_for("the retry wait", || Ok(clock.sleeps().len() == 1)).await?;
+    // A killed git left locks behind during the failed flush.
+    let git_dir = f.world.sync.join(".git");
+    fs::write(git_dir.join("HEAD.lock"), "")?;
+    fs::write(git_dir.join(format!("refs/heads/{BRANCH}.lock")), "")?;
+    fs::rename(&away, &f.world.remote)?;
+    clock.release();
+
+    wait_for("the retry commit", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
 async fn shutdown_ends_run() -> TestResult {
     let f = fixture().await?;
     let token = CancellationToken::new();
