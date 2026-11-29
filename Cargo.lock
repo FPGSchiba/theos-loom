@@ -1170,8 +1170,14 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "loom-core",
  "loom-plan",
+ "loom-run",
+ "loom-store",
  "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
