@@ -73,6 +73,26 @@ pub(super) fn check_only_state(paths: &[String]) -> Result<(), SyncError> {
     }
 }
 
+/// The author time (`%at`) of the newest commit on `<remote>/<branch>` that touches `_state/`,
+/// or `None` when there is none (or its time can't be read). Call after a fetch.
+pub(super) async fn last_state_commit(
+    clone: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Option<SystemTime>, GitError> {
+    let target = format!("{remote}/{branch}");
+    let out = run_str(
+        Some(clone),
+        &["log", "-1", "--format=%at", &target, "--", STATE_DIR],
+    )
+    .await?;
+    Ok(out
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|s| UNIX_EPOCH + std::time::Duration::from_secs(s)))
+}
+
 /// Commits the staged state with the author date `at`; returns the commit id.
 ///
 /// Only the author date is set (`%at`), from the sync's clock; the committer date can't be set

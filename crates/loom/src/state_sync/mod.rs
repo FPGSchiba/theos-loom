@@ -1,9 +1,12 @@
 //! The state sync: it mirrors the store's state into the planning repo's `_state/` and back.
 //!
-//! This module holds the types; `flush` has one flush and `git_ops` its git commands.
+//! This module holds the types; `flush` has one flush, `git_ops` its git commands, `interval`
+//! the wait between commits and `run` the loop that wakes on moves.
 
 mod flush;
 mod git_ops;
+pub mod interval;
+mod run;
 
 pub use flush::{PUSH_ATTEMPTS, StateSync};
 

@@ -8,6 +8,7 @@ use loom_plan::mirror::render;
 use loom_store::state::StateStore;
 
 use super::git_ops::{self, STATE_DIR};
+use super::interval::remaining;
 use super::{Clock, FlushOutcome, SyncConfig, SyncError};
 
 /// How many times one flush fetches and pushes after a rejected push, in all.
@@ -16,9 +17,9 @@ pub const PUSH_ATTEMPTS: u32 = 5;
 /// Mirrors the store's state into `_state/` of the planning repo.
 #[derive(Clone)]
 pub struct StateSync {
-    store: StateStore,
-    config: SyncConfig,
-    clock: Arc<dyn Clock>,
+    pub(super) store: StateStore,
+    pub(super) config: SyncConfig,
+    pub(super) clock: Arc<dyn Clock>,
 }
 
 impl StateSync {
@@ -65,7 +66,11 @@ impl StateSync {
         } = &self.config;
         git_ops::fetch(clone, remote).await?;
         git_ops::reset_hard(clone, remote, branch).await?;
-        self.wait_interval();
+        if self.wait_interval().await? {
+            // The remote may have moved while the sync waited.
+            git_ops::fetch(clone, remote).await?;
+            git_ops::reset_hard(clone, remote, branch).await?;
+        }
 
         let repo = loom_plan::read(clone)?;
         // `render` yields nothing for a repo without a readable `loom.toml`; writing that would
@@ -102,10 +107,24 @@ impl StateSync {
         }
     }
 
-    /// Waits until the interval has passed since the last `_state/` commit on the remote.
-    /// A stub here (it does not wait); the batching fills it.
-    fn wait_interval(&self) {
-        tracing::debug!(interval = ?self.config.interval, "not waiting for the interval yet");
+    /// Waits until the interval has passed since the last `_state/` commit on the remote;
+    /// `true` when it waited (R-q: read from git, so a restart keeps the one-a-minute rule).
+    async fn wait_interval(&self) -> Result<bool, SyncError> {
+        let SyncConfig {
+            clone,
+            remote,
+            branch,
+            interval,
+            ..
+        } = &self.config;
+        let last = git_ops::last_state_commit(clone, remote, branch).await?;
+        let wait = remaining(last, self.clock.now(), *interval);
+        if wait.is_zero() {
+            return Ok(false);
+        }
+        tracing::debug!(?wait, "waiting out the interval");
+        self.clock.sleep(wait).await;
+        Ok(true)
     }
 }
 

@@ -8,8 +8,8 @@ mod world;
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{BRANCH, TestError, git, posix};
 use hooks::write_hook;
@@ -20,6 +20,9 @@ use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, StoryState};
 use loom_plan::{Severity, check, read};
 use loom_store::state::{MoveRequest, StateStore, Target};
 use loom_store::testing::TestDb;
+use sqlx::postgres::PgPoolOptions;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use world::World;
 
 const PROJECT: &str = "shop";
@@ -382,6 +385,275 @@ async fn another_project_is_refused_and_state_kept() -> TestResult {
     assert_ne!(head, head_after_jann);
     assert_eq!(f.world.head()?, head_after_jann);
     assert!(f.world.show(STATE_FILE)?.contains("SH-2"));
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+/// The guarded value, also of a poisoned lock (a failed test must not hide its own error).
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A clock moved by hand: `sleep(d)` logs `d`, waits for a permit when `gated`, then moves `now`
+/// by `d`. Without the gate a sleep returns at once.
+struct ManualClock {
+    now: Mutex<SystemTime>,
+    sleeps: Mutex<Vec<Duration>>,
+    gate: Option<Semaphore>,
+}
+
+impl ManualClock {
+    fn new(now: SystemTime, gated: bool) -> Arc<Self> {
+        Arc::new(Self {
+            now: Mutex::new(now),
+            sleeps: Mutex::new(Vec::new()),
+            gate: gated.then(|| Semaphore::new(0)),
+        })
+    }
+
+    fn sleeps(&self) -> Vec<Duration> {
+        locked(&self.sleeps).clone()
+    }
+
+    /// Lets one gated sleep end.
+    fn release(&self) {
+        if let Some(gate) = &self.gate {
+            gate.add_permits(1);
+        }
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> SystemTime {
+        *locked(&self.now)
+    }
+
+    fn sleep(&self, d: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            locked(&self.sleeps).push(d);
+            if let Some(gate) = &self.gate
+                && let Ok(permit) = gate.acquire().await
+            {
+                permit.forget();
+            }
+            *locked(&self.now) += d;
+        })
+    }
+}
+
+/// Whole seconds, so that `%at` reads back exactly.
+fn now_in_seconds() -> SystemTime {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+/// Polls `check` every 50 ms for up to 20 s.
+async fn wait_for(what: &str, mut check: impl FnMut() -> Result<bool, TestError>) -> TestResult {
+    for _ in 0..400 {
+        if check()? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!("timed out waiting for {what}").into())
+}
+
+/// How many commits after `base` on the remote touch `_state/`.
+fn state_commits(world: &World, base: &str) -> Result<usize, TestError> {
+    let range = format!("{base}..{BRANCH}");
+    let n = git(
+        &world.remote,
+        &["rev-list", "--count", &range, "--", "_state"],
+    )?;
+    Ok(n.parse()?)
+}
+
+type RunHandle = tokio::task::JoinHandle<Result<(), SyncError>>;
+
+fn start(sync: StateSync, token: &CancellationToken) -> RunHandle {
+    tokio::spawn(sync.run(token.clone()))
+}
+
+async fn stop(token: &CancellationToken, handle: RunHandle) -> TestResult {
+    token.cancel();
+    handle.await??;
+    Ok(())
+}
+
+fn sync_with(f: &Fixture, clock: Arc<dyn Clock>) -> StateSync {
+    StateSync::new(f.store.clone(), config(&f.world, PROJECT), clock)
+}
+
+fn story(key: &str) -> ItemRef {
+    item(ItemKind::Story, key, Some("SH-1"))
+}
+
+/// Ten legal moves on top of `two_moves`.
+async fn ten_moves(state: &StateStore) -> TestResult {
+    let steps: [(&str, StoryState); 10] = [
+        ("SH-3", StoryState::Queued),
+        ("SH-4", StoryState::Queued),
+        ("SH-2", StoryState::Refining),
+        ("SH-3", StoryState::Refining),
+        ("SH-4", StoryState::Refining),
+        ("SH-2", StoryState::Refined),
+        ("SH-3", StoryState::Refined),
+        ("SH-2", StoryState::Implementing),
+        ("SH-3", StoryState::Implementing),
+        ("SH-2", StoryState::InReview),
+    ];
+    for (n, (key, to)) in steps.into_iter().enumerate() {
+        state
+            .apply(&mv(story(key), Target::Story(to), &format!("ten-{n}")))
+            .await?;
+    }
+    Ok(())
+}
+
+fn author_time(world: &World) -> Result<u64, TestError> {
+    Ok(git(&world.remote, &["log", "-1", "--format=%at", BRANCH])?.parse()?)
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn many_moves_one_commit() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    sync_with(&f, clock.clone()).flush().await?;
+    assert_eq!(state_commits(&f.world, &base)?, 1);
+    let first = author_time(&f.world)?;
+
+    // The start flush finds a commit from this very second and waits a minute on the clock;
+    // all ten moves land while it waits.
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+    wait_for("the start flush to wait", || Ok(clock.sleeps().len() == 1)).await?;
+    ten_moves(&f.store).await?;
+    clock.release();
+
+    wait_for("the batch commit", || {
+        Ok(state_commits(&f.world, &base)? == 2)
+    })
+    .await?;
+    let text = f.world.show(STATE_FILE)?;
+    assert!(text.contains("SH-3") && text.contains("SH-4"), "{text}");
+    assert!(text.contains("in-review"), "{text}");
+
+    // The notifications of the ten moves start further flushes; each waits again. One more
+    // move lands while one waits.
+    wait_for("the next flush to wait", || Ok(clock.sleeps().len() >= 2)).await?;
+    f.store
+        .apply(&mv(
+            story("SH-4"),
+            Target::Story(StoryState::Refined),
+            "late",
+        ))
+        .await?;
+    clock.release();
+    wait_for("the second commit", || {
+        Ok(state_commits(&f.world, &base)? == 3)
+    })
+    .await?;
+    let second = author_time(&f.world)?;
+    assert!(second >= first + 60, "{first} then {second}");
+
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn restart_waits_out_the_last_commit() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    let now = now_in_seconds();
+    let thirty_ago = now.duration_since(UNIX_EPOCH)?.as_secs() - 30;
+    // A state change dated 30 s before the clock's now is already on the remote.
+    let stray = f.world.jann.join("_state/web");
+    fs::create_dir_all(&stray)?;
+    fs::write(stray.join("stray.toml"), "# stray\n")?;
+    git(&f.world.jann, &["add", "-A"])?;
+    let date = format!("@{thirty_ago} +0000");
+    git(
+        &f.world.jann,
+        &["commit", "-q", "-m", "state", "--date", &date],
+    )?;
+    git(
+        &f.world.jann,
+        &["push", "-q", "origin", &format!("HEAD:{BRANCH}")],
+    )?;
+
+    let clock = ManualClock::new(now, false);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+    wait_for("the commit", || Ok(state_commits(&f.world, &base)? == 2)).await?;
+
+    assert_eq!(clock.sleeps().first(), Some(&Duration::from_secs(30)));
+    assert_eq!(author_time(&f.world)?, thirty_ago + 60);
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn move_from_another_pool_wakes_the_sync() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    let token = CancellationToken::new();
+    let clock = ManualClock::new(now_in_seconds(), false);
+    let handle = start(sync_with(&f, clock), &token);
+
+    let options = (*f.db.pool().connect_options()).clone();
+    let other = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await?;
+    two_moves(&StateStore::new(other.clone())).await?;
+
+    wait_for("the commit", || Ok(state_commits(&f.world, &base)? == 1)).await?;
+    assert!(f.world.show(STATE_FILE)?.contains("SH-2"));
+    stop(&token, handle).await?;
+    other.close().await;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn stale_index_lock_is_removed() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    fs::write(f.world.sync.join(".git/index.lock"), "")?;
+    let clock = ManualClock::new(now_in_seconds(), false);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock), &token);
+
+    wait_for("the start flush", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn shutdown_ends_run() -> TestResult {
+    let f = fixture().await?;
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, Arc::new(SystemClock)), &token);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), handle).await;
+    assert!(matches!(result, Ok(Ok(Ok(())))), "{result:?}");
     f.db.drop_db().await?;
     Ok(())
 }

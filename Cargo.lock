@@ -1174,6 +1174,7 @@ dependencies = [
  "loom-plan",
  "loom-run",
  "loom-store",
+ "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
