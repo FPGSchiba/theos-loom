@@ -177,3 +177,28 @@ fn epic_without_key_is_an_error() -> TestResult {
     assert_eq!(files_of(dir.path())?, before, "nothing is written");
     Ok(())
 }
+
+#[test]
+fn highest_number_is_taken_across_the_whole_project() -> TestResult {
+    // AC: TU-04.2
+    // ED-20 sits in another epic, above anything in the slicing epic (ED-4).
+    let dir = work_copy("other-epic-higher")?;
+    let assigned = keys::assign(dir.path())?;
+    let keys: Vec<&str> = assigned.iter().map(|a| a.key.as_str()).collect();
+    assert_eq!(keys, ["ED-21"]);
+    Ok(())
+}
+
+#[test]
+fn epic_key_without_a_countable_number_is_an_error() -> TestResult {
+    // AC: TU-04.2
+    let dir = work_copy("bad-epic-key")?;
+    let before = files_of(dir.path())?;
+    let err = keys::assign(dir.path()).err().ok_or("assign must fail")?;
+    assert!(
+        matches!(&err, KeysError::BadEpicKey { epic, .. } if epic == "epic-cart"),
+        "{err}"
+    );
+    assert_eq!(files_of(dir.path())?, before);
+    Ok(())
+}

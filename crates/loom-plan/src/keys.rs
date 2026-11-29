@@ -32,6 +32,14 @@ pub enum KeysError {
         /// The epic's folder name.
         epic: String,
     },
+    /// An epic's key has a number too large to count from.
+    #[error("the epic {epic} has the key {key}, whose number cannot be counted from")]
+    BadEpicKey {
+        /// The epic's folder name.
+        epic: String,
+        /// Its key.
+        key: String,
+    },
     /// A story file could not be read or written.
     #[error("cannot update {path}: {source}")]
     Io {
@@ -87,7 +95,10 @@ pub fn assign(repo_root: &Path) -> Result<Vec<Assigned>, KeysError> {
             epic: epic.slug.clone(),
         })?;
         let Some((prefix, _)) = split_key(epic_key) else {
-            continue;
+            return Err(KeysError::BadEpicKey {
+                epic: epic.slug.clone(),
+                key: epic_key.to_string(),
+            });
         };
         let top = highest.entry(prefix.clone()).or_insert(0);
         *top += 1;
@@ -96,23 +107,44 @@ pub fn assign(repo_root: &Path) -> Result<Vec<Assigned>, KeysError> {
             key: format!("{prefix}-{top}"),
         });
     }
-    for item in &plan {
-        insert_lines(repo_root, item)?;
-    }
+    apply(repo_root, &plan)?;
     Ok(plan)
 }
 
-/// Inserts the two lines before the closing fence of the file's front matter, in the file's own
-/// line ending.
-fn insert_lines(repo_root: &Path, item: &Assigned) -> Result<(), KeysError> {
-    let path = repo_root.join(&item.path);
-    let io = |source| KeysError::Io {
-        path: path.clone(),
-        source,
-    };
-    let original = fs::read_to_string(&path).map_err(io)?;
+/// Writes every assignment, or none: all new contents are computed (and the files validated)
+/// before the first write, and a failing write puts the earlier files back.
+fn apply(repo_root: &Path, plan: &[Assigned]) -> Result<(), KeysError> {
+    let mut edits = Vec::with_capacity(plan.len());
+    for item in plan {
+        let path = repo_root.join(&item.path);
+        let original = fs::read_to_string(&path).map_err(|source| KeysError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let updated = with_key_lines(&original, item)?;
+        edits.push((path, original, updated));
+    }
+    for (done, (path, _, updated)) in edits.iter().enumerate() {
+        if let Err(source) = fs::write(path, updated) {
+            for (path, original, _) in &edits[..done] {
+                if let Err(err) = fs::write(path, original) {
+                    tracing::error!(path = %path.display(), %err, "cannot restore after a failed write");
+                }
+            }
+            return Err(KeysError::Io {
+                path: path.clone(),
+                source,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The file's text with the two lines before the closing fence of its front matter, in the
+/// file's own line ending.
+fn with_key_lines(original: &str, item: &Assigned) -> Result<String, KeysError> {
     // The split looks past a BOM; so do the offsets below.
-    let text = original.strip_prefix('\u{feff}').unwrap_or(&original);
+    let text = original.strip_prefix('\u{feff}').unwrap_or(original);
     let bom = &original[..original.len() - text.len()];
     let split = split_front_matter(text);
     if split.front.is_none() {
@@ -128,6 +160,31 @@ fn insert_lines(repo_root: &Path, item: &Assigned) -> Result<(), KeysError> {
         "\n"
     };
     let lines = format!("key: {}{eol}origin: sliced{eol}", item.key);
-    let out = [bom, &text[..fence_start], &lines, &text[fence_start..]].concat();
-    fs::write(&path, out).map_err(io)
+    Ok([bom, &text[..fence_start], &lines, &text[fence_start..]].concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_failing_file_leaves_the_earlier_ones_unchanged() -> TestResult {
+        // AC: TU-04.2
+        let dir = tempfile::tempdir()?;
+        let good = "---\nid: 1\n---\n\nbody\n";
+        fs::write(dir.path().join("a.md"), good)?;
+        fs::write(dir.path().join("b.md"), "no front matter\n")?;
+        let item = |path: &str, key: &str| Assigned {
+            path: path.to_owned(),
+            key: key.to_owned(),
+        };
+        let err = apply(dir.path(), &[item("a.md", "ED-1"), item("b.md", "ED-2")])
+            .err()
+            .ok_or("apply must fail")?;
+        assert!(matches!(err, KeysError::NoFrontMatter(p) if p == "b.md"));
+        assert_eq!(fs::read_to_string(dir.path().join("a.md"))?, good);
+        Ok(())
+    }
 }
