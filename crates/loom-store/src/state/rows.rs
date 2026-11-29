@@ -115,6 +115,11 @@ impl CurrentRow {
         (self.component.clone(), self.epic_key.clone())
     }
 
+    /// The plain name of the state the row says the item was blocked from.
+    pub(super) fn blocked_from(&self) -> Option<&str> {
+        self.blocked_from.as_deref()
+    }
+
     /// The status of the row.
     pub(super) fn status(&self) -> Result<ItemStatus, StoreError> {
         let kind = kind_from(&self.project, &self.kind, &self.key)?;

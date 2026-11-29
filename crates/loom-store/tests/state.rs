@@ -466,6 +466,77 @@ async fn verify_finds_a_tampered_row() {
 
 // AC: TU-02.2
 #[tokio::test]
+async fn verify_finds_a_tampered_identity() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    run_mixed(&store).await.unwrap();
+    sqlx::query("update current_state set epic_key = 'ED-9' where key = 'ED-2'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Diverged { item, detail }
+            if item.contains("ED-2") && detail.contains("identity")),
+        "{err:?}"
+    );
+    sqlx::query(
+        "update current_state set epic_key = 'ED-1', component = 'other' where key = 'ED-2'",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(matches!(&err, StoreError::Diverged { .. }), "{err:?}");
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn verify_finds_a_tampered_blocked_from() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    store
+        .apply(&story_move("ED-7", None, StoryState::Queued, "b1"))
+        .await
+        .unwrap();
+    store
+        .apply(&story_move("ED-7", None, StoryState::Refining, "b2"))
+        .await
+        .unwrap();
+    store
+        .apply(&story_move("ED-7", None, StoryState::Blocked, "b3"))
+        .await
+        .unwrap();
+    store.verify().await.unwrap();
+    sqlx::query("update current_state set blocked_from = 'queued' where key = 'ED-7'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Diverged { item, .. } if item.contains("ED-7")),
+        "{err:?}"
+    );
+    sqlx::query(
+        "update current_state set blocked_from = 'refining', state = 'queued' where key = 'ED-7'",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            StoreError::Diverged { .. } | StoreError::Corrupt { .. }
+        ),
+        "{err:?}"
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
 async fn corrupt_state_name() {
     let db = TestDb::create().await.unwrap();
     let store = StateStore::new(db.pool().clone());
