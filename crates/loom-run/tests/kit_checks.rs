@@ -1,0 +1,464 @@
+//! The end-of-run checks per role (spec §4.2 R-k, R-l, R-m, R-u).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use loom_core::kit::{BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, Role};
+use loom_run::check::{self, CheckError, PrView};
+use loom_run::dispatch::{self, Entry, Template};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn git(dir: &Path, args: &[&str]) -> TestResult {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into())
+    }
+}
+
+fn init_repo(dir: &Path) -> TestResult {
+    git(dir, &["init", "-q"])?;
+    git(dir, &["config", "user.email", "t@example.com"])?;
+    git(dir, &["config", "user.name", "T"])?;
+    git(dir, &["config", "commit.gpgsign", "false"])?;
+    git(dir, &["config", "core.autocrlf", "false"])?;
+    Ok(())
+}
+
+fn commit_all(dir: &Path) -> TestResult {
+    git(dir, &["add", "-A"])?;
+    git(dir, &["commit", "-q", "-m", "x"])
+}
+
+fn write(dir: &Path, rel: &str, text: &str) -> TestResult {
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, text)?;
+    Ok(())
+}
+
+const CRITERIA: [(&str, &str); 2] = [
+    (
+        "ED-12.1",
+        "Given a cart, when an item is added, then the total grows",
+    ),
+    (
+        "ED-12.2",
+        "Given an empty cart,\nwhen it is checked out,\nthen it is refused",
+    ),
+];
+
+fn refiner_brief(design: &str, plan: &str) -> Brief {
+    Brief {
+        format: BRIEF_FORMAT,
+        role: Role::Refiner,
+        story: Some(BriefStory {
+            key: "ED-12".into(),
+            title: "Cart".into(),
+            file: "stories/ED-12.md".into(),
+            criteria: CRITERIA
+                .iter()
+                .map(|(id, text)| BriefCriterion {
+                    id: (*id).into(),
+                    text: (*text).into(),
+                })
+                .collect(),
+        }),
+        design_path: Some(design.into()),
+        plan_path: Some(plan.into()),
+        output_dir: None,
+        epic: None,
+        decider_tool: DECIDER_TOOL.into(),
+    }
+}
+
+/// A plan quoting every criterion, the multi-line one indented as a list item would be.
+fn plan_text(eol: &str) -> String {
+    let mut lines = vec!["# Plan".to_owned()];
+    for (id, text) in CRITERIA {
+        lines.push(format!("- {id} {}", text.replace('\n', "\n    ")));
+    }
+    lines.join("\n").replace('\n', eol)
+}
+
+/// A repo with a committed design and plan at the given paths.
+fn refined(design: &str, plan: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path())?;
+    write(dir.path(), design, "# Design\n")?;
+    write(dir.path(), plan, &plan_text("\n"))?;
+    commit_all(dir.path())?;
+    Ok(dir)
+}
+
+fn failures(brief: &Brief, dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let report = check::run(brief.role, brief, dir)?;
+    Ok(report.failures.into_iter().map(|f| f.what).collect())
+}
+
+#[test]
+fn refiner_passes_at_default_and_custom_paths() -> TestResult {
+    // AC: TU-04.6
+    for (design, plan) in [
+        (
+            "docs/specs/stories/ED-12-cart.md",
+            "docs/plans/ED-12-cart.md",
+        ),
+        ("d/design.md", "p/plan.md"),
+    ] {
+        let dir = refined(design, plan)?;
+        let got = failures(&refiner_brief(design, plan), dir.path())?;
+        assert_eq!(got, Vec::<String>::new());
+    }
+    Ok(())
+}
+
+#[test]
+fn refiner_fails_for_a_missing_design() -> TestResult {
+    // AC: TU-04.6
+    let dir = refined("d.md", "p.md")?;
+    let got = failures(&refiner_brief("nope.md", "p.md"), dir.path())?;
+    assert_eq!(got, ["design missing: nope.md"]);
+    Ok(())
+}
+
+#[test]
+fn refiner_fails_for_an_uncommitted_plan() -> TestResult {
+    // AC: TU-04.6
+    let dir = refined("d.md", "p.md")?;
+    write(dir.path(), "p.md", &format!("{}\nmore\n", plan_text("\n")))?;
+    let got = failures(&refiner_brief("d.md", "p.md"), dir.path())?;
+    assert_eq!(got, ["plan not committed: p.md"]);
+    // An untracked one as well.
+    write(dir.path(), "q.md", &plan_text("\n"))?;
+    let got = failures(&refiner_brief("d.md", "q.md"), dir.path())?;
+    assert_eq!(got, ["plan not committed: q.md"]);
+    Ok(())
+}
+
+#[test]
+fn refiner_fails_for_a_missing_or_paraphrased_criterion() -> TestResult {
+    // AC: TU-04.6
+    let dir = refined("d.md", "p.md")?;
+    let paraphrased = plan_text("\n").replace("grows", "increases");
+    write(dir.path(), "p.md", &paraphrased)?;
+    commit_all(dir.path())?;
+    let got = failures(&refiner_brief("d.md", "p.md"), dir.path())?;
+    assert_eq!(got, ["plan lacks ED-12.1 verbatim"]);
+    write(dir.path(), "p.md", "# Plan\n")?;
+    commit_all(dir.path())?;
+    let got = failures(&refiner_brief("d.md", "p.md"), dir.path())?;
+    assert_eq!(
+        got,
+        ["plan lacks ED-12.1 verbatim", "plan lacks ED-12.2 verbatim"]
+    );
+    Ok(())
+}
+
+#[test]
+fn refiner_passes_for_a_crlf_plan() -> TestResult {
+    // AC: TU-04.6
+    let dir = refined("d.md", "p.md")?;
+    write(dir.path(), "p.md", &plan_text("\r\n"))?;
+    commit_all(dir.path())?;
+    let got = failures(&refiner_brief("d.md", "p.md"), dir.path())?;
+    assert_eq!(got, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn refiner_refuses_paths_outside_the_work_tree() -> TestResult {
+    // AC: TU-04.6
+    let dir = refined("d.md", "p.md")?;
+    for bad in ["../x.md", "a/../../x.md", "/etc/passwd", "C:/x.md"] {
+        let err = check::run(Role::Refiner, &refiner_brief(bad, "p.md"), dir.path())
+            .err()
+            .ok_or("must fail")?;
+        assert!(
+            matches!(err, CheckError::OutsideWork { .. }),
+            "{bad}: {err}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_brief_of_another_role_is_a_mismatch() -> TestResult {
+    // AC: TU-04.6
+    let dir = refined("d.md", "p.md")?;
+    let mut brief = refiner_brief("d.md", "p.md");
+    brief.role = Role::Slicer;
+    let err = check::run(Role::Refiner, &brief, dir.path())
+        .err()
+        .ok_or("must fail")?;
+    assert!(matches!(err, CheckError::RoleMismatch { .. }), "{err}");
+    Ok(())
+}
+
+// --- implementer ---
+
+fn implementer_brief() -> Brief {
+    Brief {
+        story: None,
+        design_path: None,
+        plan_path: None,
+        role: Role::Implementer,
+        ..refiner_brief("d.md", "p.md")
+    }
+}
+
+type Remote = tempfile::TempDir;
+
+/// A clean repo whose branch is pushed to a bare remote.
+fn pushed() -> Result<(tempfile::TempDir, Remote), Box<dyn std::error::Error>> {
+    let remote = tempfile::tempdir()?;
+    git(remote.path(), &["init", "-q", "--bare"])?;
+    let dir = refined("d.md", "p.md")?;
+    let url = remote.path().display().to_string();
+    git(dir.path(), &["remote", "add", "origin", &url])?;
+    git(dir.path(), &["push", "-q", "-u", "origin", "HEAD"])?;
+    Ok((dir, remote))
+}
+
+fn log(dir: &Path, template: Template, allowed: bool) -> TestResult {
+    dispatch::append(
+        dir,
+        &Entry {
+            role: Role::Implementer,
+            template,
+            allowed,
+            at: "2026-01-01T00:00:00Z".into(),
+        },
+    )?;
+    Ok(())
+}
+
+fn pr(state: &str) -> impl Fn(&Path) -> Result<Option<PrView>, CheckError> {
+    let state = state.to_owned();
+    move |_| {
+        Ok(Some(PrView {
+            state: state.clone(),
+            head_ref_name: "phase/x".into(),
+        }))
+    }
+}
+
+fn implement(
+    dir: &Path,
+    pr: impl Fn(&Path) -> Result<Option<PrView>, CheckError>,
+) -> Result<check::Report, CheckError> {
+    check::run_with(Role::Implementer, &implementer_brief(), dir, &pr)
+}
+
+#[test]
+fn implementer_passes_and_notes_the_dispatches() -> TestResult {
+    // AC: TU-04.6
+    let (dir, _remote) = pushed()?;
+    log(dir.path(), Template::TaskReviewer, true)?;
+    log(dir.path(), Template::TaskReviewer, true)?;
+    log(dir.path(), Template::TaskImplementer, true)?;
+    log(dir.path(), Template::FinalReviewer, false)?;
+    log(dir.path(), Template::Other, true)?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(
+        report.notes,
+        ["per-task reviews: 2, final review: none, 1 blocked, other: 1"]
+    );
+    Ok(())
+}
+
+#[test]
+fn implementer_fails_without_an_upstream() -> TestResult {
+    // AC: TU-04.6
+    let dir = refined("d.md", "p.md")?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert_eq!(report.failures.len(), 1);
+    assert!(
+        report.failures[0].what.contains("not pushed"),
+        "{:?}",
+        report.failures
+    );
+    Ok(())
+}
+
+#[test]
+fn implementer_fails_for_a_dirty_tree_and_an_unpushed_commit() -> TestResult {
+    // AC: TU-04.6
+    let (dir, _remote) = pushed()?;
+    write(dir.path(), "new.txt", "x")?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert_eq!(report.failures.len(), 1);
+    assert!(
+        report.failures[0].what.contains("uncommitted"),
+        "{:?}",
+        report.failures
+    );
+    commit_all(dir.path())?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert_eq!(report.failures.len(), 1);
+    assert!(
+        report.failures[0].what.contains("not pushed"),
+        "{:?}",
+        report.failures
+    );
+    Ok(())
+}
+
+#[test]
+fn implementer_fails_for_a_closed_or_missing_pr() -> TestResult {
+    // AC: TU-04.6
+    let (dir, _remote) = pushed()?;
+    let report = implement(dir.path(), pr("CLOSED"))?;
+    assert_eq!(report.failures.len(), 1);
+    assert!(
+        report.failures[0].what.contains("CLOSED"),
+        "{:?}",
+        report.failures
+    );
+    let report = implement(dir.path(), |_: &Path| Ok(None))?;
+    assert!(
+        report.failures[0].what.contains("no pull request"),
+        "{:?}",
+        report.failures
+    );
+    Ok(())
+}
+
+#[test]
+fn implementer_fails_with_an_allowed_final_reviewer() -> TestResult {
+    // AC: TU-04.6
+    let (dir, _remote) = pushed()?;
+    log(dir.path(), Template::FinalReviewer, true)?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert_eq!(report.failures.len(), 1);
+    assert!(
+        report.failures[0].what.contains("final review"),
+        "{:?}",
+        report.failures
+    );
+    assert!(
+        report.notes[0].contains("final review: 1"),
+        "{:?}",
+        report.notes
+    );
+    Ok(())
+}
+
+// --- slicer ---
+
+const FIXTURE: &str = "../loom-plan/tests/fixtures/keys/new-stories";
+const EPIC: &str = "components/app/initiative-shop/tickets/epic-cart";
+const NEW_A: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-a.md";
+const NEW_Z: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-z.md";
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The planning copy, committed without the two new stories, which are then added as files.
+fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+    let dir = tempfile::tempdir()?;
+    copy_tree(&fixture, dir.path())?;
+    let new_a = fs::read_to_string(dir.path().join(NEW_A))?;
+    let new_z = fs::read_to_string(dir.path().join(NEW_Z))?;
+    fs::remove_file(dir.path().join(NEW_A))?;
+    fs::remove_file(dir.path().join(NEW_Z))?;
+    init_repo(dir.path())?;
+    commit_all(dir.path())?;
+    write(dir.path(), NEW_A, &new_a)?;
+    write(dir.path(), NEW_Z, &new_z)?;
+    Ok(dir)
+}
+
+fn slicer_brief(dir: &Path) -> Brief {
+    Brief {
+        story: None,
+        design_path: None,
+        plan_path: None,
+        role: Role::Slicer,
+        output_dir: Some(dir.display().to_string()),
+        epic: Some(EPIC.into()),
+        ..refiner_brief("d.md", "p.md")
+    }
+}
+
+#[test]
+fn slicer_passes_on_a_sliced_output() -> TestResult {
+    // AC: TU-04.2
+    let dir = planning_copy()?;
+    loom_plan::keys::assign(dir.path())?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert_eq!(got, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn slicer_fails_for_stories_without_key_and_origin() -> TestResult {
+    // AC: TU-04.2
+    let dir = planning_copy()?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert!(
+        got.iter()
+            .any(|f| f.contains("story-new-a.md") && f.contains("no key")),
+        "{got:?}"
+    );
+    assert!(
+        got.iter()
+            .any(|f| f.contains("story-new-z.md") && f.contains("origin: sliced")),
+        "{got:?}"
+    );
+    // A key without the origin line is still a failure for the new file.
+    let a = fs::read_to_string(dir.path().join(NEW_A))?.replace("covers:", "key: ED-20\ncovers:");
+    write(dir.path(), NEW_A, &a)?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert!(
+        got.iter()
+            .any(|f| f.contains("story-new-a.md") && f.contains("origin: sliced")),
+        "{got:?}"
+    );
+    assert!(
+        !got.iter()
+            .any(|f| f.contains("story-new-a.md") && f.contains("no key")),
+        "{got:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn slicer_fails_for_a_story_without_criteria() -> TestResult {
+    // AC: TU-04.2
+    let dir = planning_copy()?;
+    loom_plan::keys::assign(dir.path())?;
+    // The criteria are an error only once the story is ready for Loom.
+    let a = fs::read_to_string(dir.path().join(NEW_A))?.replace(
+        "covers:",
+        "loom: ready
+covers:",
+    );
+    let cut = a.find("## Requirements").ok_or("no section")?;
+    write(dir.path(), NEW_A, &a[..cut])?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert!(
+        got.iter()
+            .any(|f| f.contains("story-without-acs") && f.contains("story-new-a.md")),
+        "{got:?}"
+    );
+    Ok(())
+}

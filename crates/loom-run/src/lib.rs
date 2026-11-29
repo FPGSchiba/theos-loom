@@ -1,6 +1,7 @@
 //! `loom-run`: containers, worktrees and Claude Code runs.
 
 pub mod caps;
+pub mod check;
 pub mod chunks;
 pub mod config;
 mod deadline;
