@@ -5,8 +5,9 @@ Date: 28 Nov 2026 · Decided by: Jann · Surfaced by: P03 refinement
 ## Decision
 
 A run's "fresh git worktree" (TU-03.1) is a local clone of a shared mirror of the component repo,
-made with `git clone --local` (objects hard-linked, so it is fast and small). It holds the story
-branch and pushes to GitHub. Each container sees only its own clone.
+made with `git clone --local` (fast and small; since [0026](0026-clone-without-hard-links.md)
+with `--no-hardlinks`, so it shares no object file with the mirror). It holds the story branch
+and pushes to GitHub. Each container sees only its own clone.
 
 ## Options considered
 

@@ -35,3 +35,4 @@ its precedents the same way (umbrella §5.4).
 | 2026-11-28 | Directives are named; a marked contradiction is an error: [0023](0023-directive-names-and-contradiction-marks.md). |
 | 2026-11-28 | Every epic and story has a project-unique key; criteria ids are key plus number; `needs` holds cross-component prerequisites: [0024](0024-keys-criteria-ids-and-cross-component-needs.md). |
 | 2026-11-28 | A board move edits the one field it changes; TU-20.3 reworded: [0025](0025-board-moves-edit-one-field.md). |
+| 2026-11-28 | A run's clone copies the mirror's objects instead of hard-linking them (amends 0012): [0026](0026-clone-without-hard-links.md). |
