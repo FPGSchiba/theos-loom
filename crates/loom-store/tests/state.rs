@@ -796,3 +796,75 @@ async fn other_insert_errors_are_database_errors() {
     );
     db.drop_db().await.unwrap();
 }
+
+/// Waits until some backend of the test database waits on a lock.
+async fn wait_for_lock_waiter(db: &TestDb) {
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity \
+             where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no backend waited on a lock");
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn a_key_that_raced_on_an_existing_item_returns_the_stored_event() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    store
+        .apply(&epic_move("ED-1", EpicState::Intake, "first"))
+        .await
+        .unwrap();
+
+    // The "winner": holds the item's row lock, stores the move under the key, commits later.
+    let mut holder = db.pool().begin().await.unwrap();
+    sqlx::query("select 1 from current_state where key = 'ED-1' for update")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let request = epic_move("ED-1", EpicState::Active, "raced");
+    let loser = tokio::spawn({
+        let store = store.clone();
+        let request = request.clone();
+        async move { store.apply(&request).await }
+    });
+    wait_for_lock_waiter(&db).await;
+
+    sqlx::query(
+        "insert into state_events (project, kind, key, seq, component, epic_key, from_state, \
+         to_state, actor, cause, idempotency_key) \
+         values ($1, 'epic', 'ED-1', 2, 'core', null, 'intake', 'active', 'loom', $2, 'raced')",
+    )
+    .bind(PROJECT)
+    .bind(sqlx::types::Json(&request.cause))
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    sqlx::query("update current_state set state = 'active', seq = 2 where key = 'ED-1'")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+
+    let event = loser.await.unwrap().unwrap();
+    assert_eq!((event.seq, event.idempotency_key.as_str()), (2, "raced"));
+    assert_eq!(
+        store
+            .events(PROJECT, ItemKind::Epic, "ED-1")
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    db.drop_db().await.unwrap();
+}

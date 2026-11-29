@@ -200,7 +200,7 @@ impl StateStore {
         fail::fail_point!("store.apply.before");
         let mut tx = self.pool.begin().await?;
 
-        // 1. The idempotency key.
+        // 1. The idempotency key (checked again once the lock is held, step 2).
         if let Some(event) = replay(&mut tx, request).await? {
             return Ok(event);
         }
@@ -215,6 +215,13 @@ impl StateStore {
         .bind(&item.key)
         .fetch_optional(&mut *tx)
         .await?;
+        // The same key may have won the lock before us. A statement after the lock sees its
+        // committed event (READ COMMITTED), which the first check could not.
+        if row.is_some()
+            && let Some(event) = replay(&mut tx, request).await?
+        {
+            return Ok(event);
+        }
         let from = row.as_ref().map(CurrentRow::status).transpose()?;
         // The identity of an item is fixed by its first event (R-f).
         match &row {
