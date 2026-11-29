@@ -27,6 +27,12 @@ pub enum StoreError {
         /// The idempotency key.
         key: String,
     },
+    /// The request names another component or epic than the item's first event did.
+    #[error("the component or epic of {key} differs from its first event")]
+    IdentityMismatch {
+        /// The item's key.
+        key: String,
+    },
     /// Another move of the same item won the race; ask again.
     #[error("another move of {key} was applied at the same time")]
     Conflict {

@@ -51,7 +51,7 @@ pub struct StoredEvent {
     pub cause: Cause,
     /// The request's idempotency key.
     pub idempotency_key: String,
-    /// When the move was stored.
+    /// When the move was stored: the transaction's time (`now()`).
     pub at: OffsetDateTime,
 }
 

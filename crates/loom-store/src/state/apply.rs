@@ -215,13 +215,16 @@ impl StateStore {
         .await?;
         let from = row.as_ref().map(CurrentRow::status).transpose()?;
         // The identity of an item is fixed by its first event (R-f).
-        if row.is_none() {
-            require_epic(&mut tx, item).await?;
+        match &row {
+            None => require_epic(&mut tx, item).await?,
+            Some(r) if r.identity() != (item.component.clone(), item.epic.clone()) => {
+                return Err(StoreError::IdentityMismatch {
+                    key: item.key.clone(),
+                });
+            }
+            Some(_) => {}
         }
-        let (component, epic) = row.as_ref().map_or_else(
-            || (item.component.clone(), item.epic.clone()),
-            CurrentRow::identity,
-        );
+        let (component, epic) = (item.component.clone(), item.epic.clone());
 
         // 3. The transition rule.
         let to = request.to.next(from)?;

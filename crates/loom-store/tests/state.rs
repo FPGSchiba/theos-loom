@@ -338,3 +338,37 @@ async fn notify_on_commit_only() {
     assert!(quiet.is_err(), "a refused move notified");
     db.drop_db().await.unwrap();
 }
+
+// AC: TU-02.2
+#[tokio::test]
+async fn identity_is_fixed_by_the_first_event() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    store
+        .apply(&epic_move("ED-1", EpicState::Intake, "a"))
+        .await
+        .unwrap();
+    store
+        .apply(&story_move("ED-2", Some("ED-1"), StoryState::Queued, "b"))
+        .await
+        .unwrap();
+    let mut other_component = story_move("ED-2", Some("ED-1"), StoryState::Refining, "c");
+    other_component.item.component = "web".into();
+    let err = store.apply(&other_component).await.unwrap_err();
+    assert!(
+        matches!(err, StoreError::IdentityMismatch { .. }),
+        "{err:?}"
+    );
+    let other_epic = story_move("ED-2", None, StoryState::Refining, "d");
+    let err = store.apply(&other_epic).await.unwrap_err();
+    assert!(
+        matches!(err, StoreError::IdentityMismatch { .. }),
+        "{err:?}"
+    );
+    let events = store
+        .events(PROJECT, ItemKind::Story, "ED-2")
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    db.drop_db().await.unwrap();
+}
