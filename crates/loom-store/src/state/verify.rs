@@ -2,8 +2,10 @@
 
 use loom_core::state::{ItemKind, ItemStatus};
 
-use super::rows::{CURRENT_COLUMNS, CurrentRow, kind_from};
-use super::{StateStore, Target};
+use sqlx::{Postgres, Transaction};
+
+use super::rows::{CURRENT_COLUMNS, CurrentRow, EVENT_COLUMNS, EventRow, kind_from};
+use super::{StateStore, StoredEvent, Target};
 use crate::StoreError;
 
 /// The move that leads to `status`.
@@ -26,64 +28,87 @@ impl StateStore {
         kind: ItemKind,
         key: &str,
     ) -> Result<Option<ItemStatus>, StoreError> {
-        let mut status = None;
-        for event in self.events(project, kind, key).await? {
-            status = Some(target_of(event.to).next(status)?);
-        }
-        Ok(status)
+        fold(&self.events(project, kind, key).await?)
     }
 
     /// Checks every item of every project: its current state and `seq` must equal the fold of
-    /// its events.
+    /// its events. Everything is read in one read-only `REPEATABLE READ` transaction, so a
+    /// concurrent move cannot show up as a difference.
     ///
     /// # Errors
     /// [`StoreError::Diverged`] for the first difference, [`StoreError::Corrupt`] for an
     /// unreadable row; database errors.
     pub async fn verify(&self) -> Result<(), StoreError> {
-        let items: Vec<(String, String, String)> = sqlx::query_as(
-            "select project, kind, key from state_events \
-             union select project, kind, key from current_state order by 1, 2, 3",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for (project, kind_name, key) in items {
-            let item = format!("{project}/{kind_name}/{key}");
-            let diverged = |detail: String| StoreError::Diverged {
-                item: item.clone(),
-                detail,
-            };
-            let kind = kind_from(&project, &kind_name, &key)?;
-            let row: Option<CurrentRow> = sqlx::query_as(&format!(
-                "select {CURRENT_COLUMNS} from current_state \
-                 where project = $1 and kind = $2 and key = $3"
-            ))
-            .bind(&project)
-            .bind(&kind_name)
-            .bind(&key)
-            .fetch_optional(&self.pool)
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("set transaction isolation level repeatable read read only")
+            .execute(&mut *tx)
             .await?;
-            let events = self.events(&project, kind, &key).await?;
-            let rebuilt = self
-                .rebuild(&project, kind, &key)
-                .await
-                .map_err(|e| match e {
-                    StoreError::Illegal(i) => diverged(format!("events break the rules: {i}")),
-                    other => other,
-                })?;
-            let (stored, seq) = match &row {
-                Some(r) => (Some(r.status()?), Some(r.seq)),
-                None => (None, None),
-            };
-            let expected_seq = i32::try_from(events.len()).ok();
-            if stored != rebuilt {
-                return Err(diverged(format!(
-                    "current {stored:?}, events give {rebuilt:?}"
-                )));
-            }
-            if seq != expected_seq {
-                return Err(diverged(format!("seq {seq:?}, {} events", events.len())));
-            }
+        let result = verify_all(&mut tx).await;
+        if let Err(e @ (StoreError::Diverged { .. } | StoreError::Corrupt { .. })) = &result {
+            tracing::error!(error = %e, "state verification failed");
         }
-        Ok(())
+        result
     }
+}
+
+/// Folds events through the transition rules, starting from nothing.
+fn fold(events: &[StoredEvent]) -> Result<Option<ItemStatus>, StoreError> {
+    let mut status = None;
+    for event in events {
+        status = Some(target_of(event.to).next(status)?);
+    }
+    Ok(status)
+}
+
+async fn verify_all(tx: &mut Transaction<'_, Postgres>) -> Result<(), StoreError> {
+    let items: Vec<(String, String, String)> = sqlx::query_as(
+        "select project, kind, key from state_events          union select project, kind, key from current_state order by 1, 2, 3",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for (project, kind_name, key) in items {
+        let item = format!("{project}/{kind_name}/{key}");
+        let diverged = |detail: String| StoreError::Diverged {
+            item: item.clone(),
+            detail,
+        };
+        kind_from(&project, &kind_name, &key)?;
+        let row: Option<CurrentRow> = sqlx::query_as(&format!(
+            "select {CURRENT_COLUMNS} from current_state              where project = $1 and kind = $2 and key = $3"
+        ))
+        .bind(&project)
+        .bind(&kind_name)
+        .bind(&key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let rows: Vec<EventRow> = sqlx::query_as(&format!(
+            "select {EVENT_COLUMNS} from state_events              where project = $1 and kind = $2 and key = $3 order by seq"
+        ))
+        .bind(&project)
+        .bind(&kind_name)
+        .bind(&key)
+        .fetch_all(&mut **tx)
+        .await?;
+        let events = rows
+            .into_iter()
+            .map(EventRow::into_event)
+            .collect::<Result<Vec<_>, _>>()?;
+        let rebuilt = fold(&events).map_err(|e| match e {
+            StoreError::Illegal(i) => diverged(format!("events break the rules: {i}")),
+            other => other,
+        })?;
+        let (stored, seq) = match &row {
+            Some(r) => (Some(r.status()?), Some(r.seq)),
+            None => (None, None),
+        };
+        if stored != rebuilt {
+            return Err(diverged(format!(
+                "current {stored:?}, events give {rebuilt:?}"
+            )));
+        }
+        if seq != i32::try_from(events.len()).ok() {
+            return Err(diverged(format!("seq {seq:?}, {} events", events.len())));
+        }
+    }
+    Ok(())
 }
