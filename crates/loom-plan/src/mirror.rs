@@ -65,13 +65,21 @@ struct Pending {
 /// epic key (outside any epic when that is `None`). The files are
 /// `_state/<component>/<epic key>.toml` and `_state/<component>/backlog.toml`. A story in an epic
 /// is rendered only with its epic's state, so a story whose epic is not in `items` is left out.
-/// The output depends on the set of items only, not on their order.
+/// Items of another project than the repo's are ignored; a repo without readable `loom.toml`
+/// renders nothing. The output depends on the set of items only, not on their order.
 #[must_use]
 pub fn render(items: &[ItemSnapshot], repo: &PlanningRepo) -> BTreeMap<String, String> {
+    let Some(settings) = &repo.settings else {
+        return BTreeMap::new();
+    };
     let keys = RepoKeys::of(repo);
+    let items: Vec<&ItemSnapshot> = items
+        .iter()
+        .filter(|snapshot| snapshot.item.project == settings.project.id)
+        .collect();
     let mut files: BTreeMap<String, Pending> = BTreeMap::new();
 
-    for snapshot in items {
+    for snapshot in &items {
         let item = &snapshot.item;
         if let (ItemKind::Epic, ItemStatus::Epic(status)) = (item.kind, snapshot.status)
             && keys
@@ -84,7 +92,7 @@ pub fn render(items: &[ItemSnapshot], repo: &PlanningRepo) -> BTreeMap<String, S
                 .epic = Some(status.state());
         }
     }
-    for snapshot in items {
+    for snapshot in &items {
         let item = &snapshot.item;
         let ItemStatus::Story(status) = snapshot.status else {
             continue;

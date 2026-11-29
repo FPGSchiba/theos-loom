@@ -134,14 +134,25 @@ fn leaves_out_items_gone_from_the_repo() -> TestResult {
     items.push(story("SH-98", Some("SH-1"), StoryStatus::Queued));
     items.push(story("SH-97", None, StoryStatus::Queued));
     // SH-3 is under SH-1 in the repo, not under SH-9.
-    items.retain(|i| i.item.key != "SH-3");
     items.push(story("SH-3", Some("SH-9"), StoryStatus::Queued));
+    // The epic rule alone: right key, wrong epic.
+    items.push(story("SH-5", Some("SH-1"), StoryStatus::Merged));
+    items.push(story("SH-2", None, StoryStatus::Merged));
+    // Another project's items.
+    let mut other = story("SH-7", None, StoryStatus::Queued);
+    other.item.project = "other".to_owned();
+    items.push(other);
+    let mut other_epic = epic("SH-1", EpicStatus::Done);
+    other_epic.item.project = "other".to_owned();
+    items.push(other_epic);
     let files = render(&items, &repo()?);
     let all: String = files.values().cloned().collect();
-    for gone in ["SH-99", "SH-98", "SH-97", "SH-3"] {
+    for gone in ["SH-99", "SH-98", "SH-97", "SH-7", "merged", "done"] {
         assert!(!all.contains(gone), "{gone} was rendered:\n{all}");
     }
     assert!(!files.contains_key("_state/web/SH-9.toml"));
+    // Everything left over is what the plain snapshot renders.
+    assert_eq!(files, render(&snapshot(), &repo()?));
     assert!(all.contains("SH-2") && all.contains("SH-5"));
     Ok(())
 }
