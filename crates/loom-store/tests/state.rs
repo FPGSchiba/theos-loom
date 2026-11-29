@@ -797,22 +797,20 @@ async fn other_insert_errors_are_database_errors() {
     db.drop_db().await.unwrap();
 }
 
-/// Waits until some backend of the test database waits on a lock.
-async fn wait_for_lock_waiter(db: &TestDb) {
+/// Waits until some backend of the test database waits on a lock; `false` after five seconds.
+async fn wait_for_lock_waiter(db: &TestDb) -> Result<bool, sqlx::Error> {
     for _ in 0..500 {
         let waiting: i64 = sqlx::query_scalar(
-            "select count(*) from pg_stat_activity \
-             where datname = current_database() and wait_event_type = 'Lock'",
+            "select count(*) from pg_stat_activity              where datname = current_database() and wait_event_type = 'Lock'",
         )
         .fetch_one(db.pool())
-        .await
-        .unwrap();
+        .await?;
         if waiting > 0 {
-            return;
+            return Ok(true);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("no backend waited on a lock");
+    Ok(false)
 }
 
 // AC: TU-02.2
@@ -838,7 +836,10 @@ async fn a_key_that_raced_on_an_existing_item_returns_the_stored_event() {
         let request = request.clone();
         async move { store.apply(&request).await }
     });
-    wait_for_lock_waiter(&db).await;
+    assert!(
+        wait_for_lock_waiter(&db).await.unwrap(),
+        "no backend waited on a lock"
+    );
 
     sqlx::query(
         "insert into state_events (project, kind, key, seq, component, epic_key, from_state, \
