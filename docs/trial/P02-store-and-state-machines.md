@@ -41,16 +41,26 @@ PR found a rustdoc link and a coverage drop in `loom` and `loom-store`, both fix
 
 ## Step 3: Review
 
+PR #22 was merged at 29 Nov 2026 20:32, before this step ran. The review loop ran on the squash commit
+96fb894; its fixes are in the follow-up PR from `fix/P02-review`. Reviewers on Opus, fix subagents on Sonnet.
+
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | 0 | 2 | 2 | 3 fixed, 1 ruled. Fixed: a same-key request racing on an existing item got `Illegal` (replay now re-runs after the row lock); a git killed mid-command left ref locks that failed every later flush (every stale `*.lock` removed at start and before a retry); `verify` ignored identity and `blocked_from` of the row. Ruled: one fetch per queued notification (performance only) |
+| 2 | 0 | 0 | 2 | 1 fixed, 1 ruled. Fixed: a detached auto-gc could hold a lock the removal deletes (local git commands now run with `gc`/`maintenance.autoDetach=false`). Ruled: spaces inside SQL literals (cosmetic) |
+| 3 | 0 | 1 | 1 | 1 fixed, 1 ruled. Fixed: a flush with nothing to mirror failed on `git add -- _state` (pathspec error) and retried for ever, e.g. on every new project's first start. Ruled: an attached gc orphaned by a cancelled call can lose its lock on a fast restart (rare, own clone only, self-repairing); doc comments narrowed |
+| 4 | 0 | 0 | 2 | 2 fixed. A lock-removal error on the retry path ended the sync (a regression of round 1; now logged and retried); the round-1 `blocked_from` test didn't reach the new check (test added) |
+| 5 | 0 | 0 | 2 | Nothing worth fixing; the loop stopped. Ruled: `.git` as a file is unsupported (P05 makes a plain clone, R-i/R-o); doc-comment width and a partly redundant check (cosmetic) |
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| CI green on first push | yes / no |
+| Tokens (in / out) | n/a in-session: the controller can't read `/cost`; Jann takes it from `/cost` at the end of the session. Subagent totals: reviewers 131k + 114k + 137k + 130k + 115k, fixers 124k + 55k + 81k + 74k tokens |
+| Cost (API-equivalent) | n/a, as above |
+| Wall time | 29 Nov 2026 ~22:45 to 30 Nov 2026, including a stop of about 1 h at the usage limit during the round-1 fix |
+| CI green on first push | see the follow-up PR |
+
+Notes: a throwaway PostgreSQL started with `cargo xtask db up` kept disappearing after a few minutes mid-crash-test;
+the fix subagents used an existing throwaway container instead. Worth a look at `xtask db`.
 
 ## Verdict
 
