@@ -23,6 +23,7 @@ use loom_plan::{Severity, check, read};
 use loom_store::state::{MoveRequest, StateStore, Target};
 use loom_store::testing::TestDb;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{Connection, PgConnection};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use world::World;
@@ -700,6 +701,176 @@ async fn shutdown_interrupts_a_waiting_flush() -> TestResult {
     token.cancel();
     let result = tokio::time::timeout(Duration::from_secs(1), handle).await;
     assert!(matches!(result, Ok(Ok(Ok(())))), "{result:?}");
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn a_push_that_fails_for_another_reason_is_a_git_error() -> TestResult {
+    let f = fixture().await?;
+    two_moves(&f.store).await?;
+    // Fetching works, pushing goes nowhere: not a rejection, so no new attempt.
+    let nowhere = f.world.remote.with_extension("nowhere");
+    git(
+        &f.world.sync,
+        &["config", "remote.origin.pushurl", &posix(&nowhere)],
+    )?;
+    let outcome = f.sync.flush().await;
+    assert!(matches!(outcome, Err(SyncError::Git(_))), "{outcome:?}");
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn a_file_named_state_is_an_io_error() -> TestResult {
+    let f = fixture().await?;
+    two_moves(&f.store).await?;
+    f.world
+        .jann_pushes(&[("_state", Some("not a directory"))])?;
+    let head = f.world.head()?;
+    let outcome = f.sync.flush().await;
+    assert!(matches!(outcome, Err(SyncError::Io(_))), "{outcome:?}");
+    assert_eq!(f.world.head()?, head);
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn an_index_lock_that_cannot_be_removed_ends_run() -> TestResult {
+    let f = fixture().await?;
+    // A directory, not a file: removing it as a file fails.
+    fs::create_dir(f.world.sync.join(".git/index.lock"))?;
+    let token = CancellationToken::new();
+    let clock = ManualClock::new(now_in_seconds(), false);
+    let result = start(sync_with(&f, clock), &token).await?;
+    assert!(matches!(result, Err(SyncError::Io(_))), "{result:?}");
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn moves_of_other_projects_are_ignored() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let token = CancellationToken::new();
+    let clock = ManualClock::new(now_in_seconds(), false);
+    let handle = start(sync_with(&f, clock), &token);
+    wait_for("the start flush", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+
+    let mut elsewhere = mv(
+        item(ItemKind::Story, "XX-1", None),
+        Target::Story(StoryState::Queued),
+        "x",
+    );
+    elsewhere.item.project = "other".into();
+    f.store.apply(&elsewhere).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state_commits(&f.world, &base)?, 1);
+
+    // A move of the sync's project still wakes it.
+    f.store
+        .apply(&mv(
+            item(ItemKind::Story, "SH-3", Some("SH-1")),
+            Target::Story(StoryState::Queued),
+            "y",
+        ))
+        .await?;
+    wait_for("the second commit", || {
+        Ok(state_commits(&f.world, &base)? == 2)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn a_closed_pool_ends_run_cleanly() -> TestResult {
+    let f = fixture().await?;
+    let token = CancellationToken::new();
+    let clock = ManualClock::new(now_in_seconds(), false);
+    let handle = start(sync_with(&f, clock), &token);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let pool = f.db.pool().clone();
+    let closing = tokio::spawn(async move { pool.close().await });
+    let result = tokio::time::timeout(Duration::from_secs(10), handle).await;
+    assert!(matches!(result, Ok(Ok(Ok(())))), "{result:?}");
+    closing.await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+/// Lets the throwaway database accept connections or not (set from the server's own database,
+/// as PostgreSQL does not allow it from the database itself).
+async fn allow_connections(db: &TestDb, allow: bool) -> TestResult {
+    let options = (*db.pool().connect_options()).clone().database("postgres");
+    let mut admin = PgConnection::connect_with(&options).await?;
+    sqlx::query(&format!(
+        "alter database {} allow_connections {allow}",
+        db.name()
+    ))
+    .execute(&mut admin)
+    .await?;
+    admin.close().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn a_listener_that_cannot_reconnect_is_retried_after_the_interval() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    // The sync has a pool of its own, so that the test can cut it off from the database.
+    let options = (*f.db.pool().connect_options()).clone();
+    let own = PgPoolOptions::new()
+        .max_connections(3)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_with(options)
+        .await?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    let sync = StateSync::new(
+        StateStore::new(own.clone()),
+        config(&f.world, PROJECT),
+        clock.clone(),
+    );
+    let token = CancellationToken::new();
+    let handle = start(sync, &token);
+    wait_for("the start flush", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+
+    // No new connections, and the ones of the sync are gone: the listener loses its
+    // connection, and cannot get another one.
+    allow_connections(&f.db, false).await?;
+    sqlx::query(
+        "select count(pg_terminate_backend(pid)) from pg_stat_activity \
+         where datname = current_database() and pid <> pg_backend_pid()",
+    )
+    .fetch_one(f.db.pool())
+    .await?;
+    // The flush after the lost connection waits out the interval first, fails at the store, and
+    // is retried after one interval; the listener, which cannot reconnect, waits one as well.
+    wait_for("the flush to wait", || Ok(!clock.sleeps().is_empty())).await?;
+    clock.release();
+    wait_for("the retry waits", || Ok(clock.sleeps().len() >= 3)).await?;
+    assert!(clock.sleeps().iter().all(|d| *d == Duration::from_secs(60)));
+
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(5), handle).await;
+    assert!(matches!(result, Ok(Ok(Ok(())))), "{result:?}");
+    allow_connections(&f.db, true).await?;
+    own.close().await;
     f.db.drop_db().await?;
     Ok(())
 }

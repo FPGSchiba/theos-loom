@@ -177,9 +177,11 @@ mod tests {
             "components/web/x.md".to_owned(),
             "_statefile".to_owned(),
         ];
-        let Err(SyncError::OutsideState { paths }) = check_only_state(&paths) else {
-            panic!("expected OutsideState");
-        };
-        assert_eq!(paths, ["components/web/x.md", "_statefile"]);
+        let err = check_only_state(&paths).unwrap_err();
+        assert!(
+            matches!(&err, SyncError::OutsideState { paths }
+                if paths == &["components/web/x.md", "_statefile"]),
+            "{err:?}"
+        );
     }
 }

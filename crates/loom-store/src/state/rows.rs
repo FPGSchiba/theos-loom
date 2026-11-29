@@ -172,3 +172,19 @@ impl EventRow {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // AC: TU-02.2
+    #[test]
+    fn a_value_without_a_plain_name_is_corrupt() {
+        assert_eq!(name_of(&ItemKind::Epic).unwrap(), "epic");
+        let err = name_of(&5).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Corrupt { detail, .. } if detail.contains("no plain name")),
+            "{err:?}"
+        );
+    }
+}

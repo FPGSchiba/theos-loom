@@ -1,6 +1,6 @@
 //! Rebuilding an item from its events and checking the current state against it.
 
-use loom_core::state::{ItemKind, ItemStatus};
+use loom_core::state::{IllegalTransition, ItemKind, ItemStatus};
 
 use sqlx::{Postgres, Transaction};
 
@@ -28,7 +28,7 @@ impl StateStore {
         kind: ItemKind,
         key: &str,
     ) -> Result<Option<ItemStatus>, StoreError> {
-        fold(&self.events(project, kind, key).await?)
+        Ok(fold(&self.events(project, kind, key).await?)?)
     }
 
     /// Checks every item of every project: its current state and `seq` must equal the fold of
@@ -52,7 +52,7 @@ impl StateStore {
 }
 
 /// Folds events through the transition rules, starting from nothing.
-fn fold(events: &[StoredEvent]) -> Result<Option<ItemStatus>, StoreError> {
+fn fold(events: &[StoredEvent]) -> Result<Option<ItemStatus>, IllegalTransition> {
     let mut status = None;
     for event in events {
         status = Some(target_of(event.to).next(status)?);
@@ -93,10 +93,8 @@ async fn verify_all(tx: &mut Transaction<'_, Postgres>) -> Result<(), StoreError
             .into_iter()
             .map(EventRow::into_event)
             .collect::<Result<Vec<_>, _>>()?;
-        let rebuilt = fold(&events).map_err(|e| match e {
-            StoreError::Illegal(i) => diverged(format!("events break the rules: {i}")),
-            other => other,
-        })?;
+        let rebuilt =
+            fold(&events).map_err(|e| diverged(format!("events break the rules: {e}")))?;
         let (stored, seq) = match &row {
             Some(r) => (Some(r.status()?), Some(r.seq)),
             None => (None, None),

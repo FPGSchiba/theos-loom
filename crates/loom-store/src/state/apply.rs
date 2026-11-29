@@ -1,6 +1,6 @@
 //! Applying one move in one transaction (spec P02 §5.4).
 
-use loom_core::state::{EpicStatus, ItemKind, ItemRef, ItemStatus, StoryStatus};
+use loom_core::state::{EpicStatus, IllegalTransition, ItemKind, ItemRef, ItemStatus, StoryStatus};
 use sqlx::{Postgres, Transaction};
 
 use super::rows::{CURRENT_COLUMNS, CurrentRow, EVENT_COLUMNS, EventRow, name_of};
@@ -49,7 +49,7 @@ impl Target {
     }
 
     /// The status after the move, from the current one.
-    pub(super) fn next(self, current: Option<ItemStatus>) -> Result<ItemStatus, StoreError> {
+    pub(super) fn next(self, current: Option<ItemStatus>) -> Result<ItemStatus, IllegalTransition> {
         Ok(match self {
             Self::Epic(to) => {
                 let from = match current {

@@ -153,9 +153,7 @@ fn write_state(clone: &Path, files: &BTreeMap<String, String>) -> Result<(), Syn
     }
     for (path, text) in files {
         let target = clone.join(path);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        std::fs::create_dir_all(target.parent().unwrap_or(clone))?;
         std::fs::write(target, text)?;
     }
     Ok(())

@@ -119,3 +119,17 @@ impl Clock for SystemClock {
         Box::pin(tokio::time::sleep(d))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // AC: TU-02.3
+    #[tokio::test]
+    async fn the_system_clock_tells_the_time_and_sleeps() {
+        let before = SystemTime::now();
+        let clock = SystemClock;
+        clock.sleep(Duration::ZERO).await;
+        assert!(clock.now() >= before);
+    }
+}

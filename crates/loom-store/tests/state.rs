@@ -555,3 +555,115 @@ async fn listener_reports_reconnect() {
     drop(listener);
     db.drop_db().await.unwrap();
 }
+
+const INSERT_EVENT: &str = "insert into state_events (project, kind, key, seq, component, \
+    to_state, actor, cause, idempotency_key) \
+    values ('theos', 'story', $1, 1, 'core', 'queued', 'loom', '{}'::jsonb, $2)";
+
+// AC: TU-02.2
+#[tokio::test]
+async fn a_taken_seq_is_a_conflict() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    // An event 1 of the item without a current state: the next first move collides with it.
+    sqlx::query(INSERT_EVENT)
+        .bind("ED-2")
+        .bind("other")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = store
+        .apply(&story_move("ED-2", None, StoryState::Queued, "mine"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Conflict { key } if key == "ED-2"),
+        "{err:?}"
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn a_racing_idempotency_key_is_a_conflict() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    // Another transaction holds the key uncommitted, so `apply` does not see it and waits at the
+    // insert until the key is committed.
+    let mut holder = db.pool().begin().await.unwrap();
+    sqlx::query(INSERT_EVENT)
+        .bind("ED-9")
+        .bind("shared")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let request = story_move("ED-2", None, StoryState::Queued, "shared");
+    let task = tokio::spawn({
+        let store = store.clone();
+        async move { store.apply(&request).await }
+    });
+    for _ in 0..400 {
+        let waiting: (i64,) = sqlx::query_as(
+            "select count(*) from pg_stat_activity \
+             where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        if waiting.0 == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    holder.commit().await.unwrap();
+    let err = task.await.unwrap().unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Conflict { key } if key == "shared"),
+        "{err:?}"
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn verify_finds_events_that_break_the_rules() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    run_mixed(&store).await.unwrap();
+    // ED-4 would start in `merged`, which no first move may reach.
+    sqlx::query("update state_events set to_state = 'merged' where key = 'ED-4' and seq = 1")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Diverged { item, detail }
+            if item.contains("ED-4") && detail.contains("break the rules")),
+        "{err:?}"
+    );
+    let rebuilt = store.rebuild(PROJECT, ItemKind::Story, "ED-4").await;
+    assert!(
+        matches!(rebuilt, Err(StoreError::Illegal(_))),
+        "{rebuilt:?}"
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn verify_finds_a_wrong_seq() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    run_mixed(&store).await.unwrap();
+    sqlx::query("update current_state set seq = seq + 1 where key = 'ED-3'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Diverged { item, detail }
+            if item.contains("ED-3") && detail.contains("seq")),
+        "{err:?}"
+    );
+    db.drop_db().await.unwrap();
+}
