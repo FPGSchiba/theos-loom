@@ -18,13 +18,17 @@ points (`fail` crate, tests only) mark every lasting step; the crash test aborts
 at each one.
 
 **Tech Stack:** Rust 1.99.1 (edition 2024); `sqlx` 0.8 (PostgreSQL, runtime queries, `PgListener`;
-adds the `json` and `chrono` features), `chrono` (timestamps), `serde`/`serde_json`, `toml`,
+adds the `json` and `time` features), `time` (timestamps; plan change below), `serde`/`serde_json`, `toml`,
 `tokio`, `tokio-util` (`CancellationToken`), `fail` 0.5 (feature `failpoints`, tests only),
 `thiserror`, `tracing`; the `git` CLI through `loom_run::git` (T5); dev: `tempfile`.
 
 **Spec:** `docs/specs/phases/P02-store-and-state-machines.md` (approved by Jann, 29 Nov 2026).
 Read it whole before Task 1; its §5 is the design and its rulings R-a to R-s bind every task.
 Decisions 0027–0030. P01's spec R-p fixes the `_state/` file layout.
+
+**Plan change (Jann, 29 Nov 2026, implementation session):** `cargo deny` refuses `chrono`
+(RUSTSEC-2026-0543, unmaintained). Timestamps use the `time` crate and sqlx's `time` feature
+instead (`StoredEvent.at: time::OffsetDateTime`). Decision 0031.
 
 **Before Task 1:**
 1. P03 (PR #15) has merged, and the P02 phase spec has reached `main` through its own spec PR
@@ -183,7 +187,7 @@ pub enum Target { Epic(EpicState), Story(StoryState) }
 pub struct StoredEvent { pub id: i64, pub item: ItemRef, pub seq: i32,
                          pub from: Option<ItemStatus>, pub to: ItemStatus, pub actor: Actor,
                          pub cause: Cause, pub idempotency_key: String,
-                         pub at: chrono::DateTime<chrono::Utc> }
+                         pub at: time::OffsetDateTime }
 pub struct StateStore { /* PgPool */ }
 pub struct StateListener { /* PgListener */ }
 ```
@@ -249,8 +253,8 @@ go on with Task 2 in the phase worktree without waiting (R-s).
 **Files:**
 - Modify: `crates/loom-core/src/state.rs` (becomes the module root: keeps P01's enums and their
   test, declares the submodules), `crates/loom-core/Cargo.toml` (`thiserror`), `Cargo.toml`
-  (workspace deps for later tasks: `chrono = { version = "0.4", default-features = false, features
-  = ["std", "clock", "serde"] }`, `fail = "0.5"`, sqlx features `json` and `chrono`)
+  (workspace deps for later tasks: `time = "0.3"` (with the features the store needs), `fail = "0.5"`,
+  sqlx features `json` and `time`)
 - Create: `crates/loom-core/src/state/{item.rs,cause.rs,epic.rs,story.rs,illegal.rs}`
 
 **Interfaces:**
@@ -294,7 +298,7 @@ go on with Task 2 in the phase worktree without waiting (R-s).
   already serve it; it does, so none), `crates/loom-store/src/state/{mod.rs,apply.rs,rows.rs}`,
   `crates/loom-store/tests/state.rs`
 - Modify: `crates/loom-store/src/{lib.rs,error.rs}`, `crates/loom-store/Cargo.toml` (`serde_json`
-  and `chrono` to dependencies)
+  and `time` to dependencies)
 
 **Interfaces:**
 - Consumes: Task 2's types; P03's `TestDb`.
