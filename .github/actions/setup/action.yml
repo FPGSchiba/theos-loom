@@ -81,3 +81,17 @@ runs:
         mkdir -p "$HOME/.local/bin"
         install -m 0755 gitleaks "$HOME/.local/bin/gitleaks"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    # The kit tests start BMad scripts with `uv run`. The version is the pin of gate/tools.toml.
+    - name: Read the pinned uv
+      id: uv
+      if: contains(inputs.parts, 'test') || contains(inputs.parts, 'coverage')
+      shell: bash
+      run: echo "version=$(cargo xtask tools --print-pin uv)" >> "$GITHUB_OUTPUT"
+
+    - name: Install uv
+      if: contains(inputs.parts, 'test') || contains(inputs.parts, 'coverage')
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: ${{ steps.uv.outputs.version }}
+        enable-cache: false

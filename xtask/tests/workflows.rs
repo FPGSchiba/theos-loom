@@ -1068,7 +1068,7 @@ fn setup_action_installs_the_toolchain_the_cache_and_the_pinned_tools() -> TestR
     let action = parse(SETUP_ACTION)?;
     assert_eq!(action["runs"]["using"].as_str(), Some("composite"));
     let steps = action_steps(SETUP_ACTION)?;
-    assert_eq!(steps.len(), 5);
+    assert_eq!(steps.len(), 7);
 
     // Every command step names its shell: a composite action has no default.
     for step in steps.iter().filter(|step| step["run"].as_str().is_some()) {
