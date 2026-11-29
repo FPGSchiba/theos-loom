@@ -52,14 +52,26 @@ Final local gate on Windows: every part passes (`ui` skipped, no web change); CI
 
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | 0 | 1 | 5 | 5 fixed, 1 ruled. Fixed: a hard-linked clone let a run rewrite the shared mirror (to Jann: `--no-hardlinks`, decision 0026, PR #16); abort during start not held to the 7 s stop budget; mirror fetch without a time limit; a `rate_limit_event` without a status stopped the run; `price_lists` grew without limit. Ruled: `loom_store::testing` is public (no behaviour change). |
+| 2 | 0 | 3 | 4 | 6 fixed, 1 handled outside the code. Fixed: first mirror clone and kit clone had no time limit (one helper for every network git call); a mirror broken by a killed git never recovered (drop atomically, clone again); containers left behind after a Loom restart (`PodmanLauncher::sweep`); a build-time assert that can never fail carried an AC tag (replaced by a test of a cancel during start); 401/429 `api_retry` events not stopped early (R-o); image id read by tag instead of from the container. Outside the code: stale PR text, and #15 depends on #16. |
+| 3 | 0 | 0 | 3 | 3 fixed: limits set through `GIT_CONFIG_*` replaced config the environment passes (now `-c`); a detached auto-gc repacked the mirror after the lock was released; the data dir leaked after a crash (`Workspace::sweep`). |
+| 4 | 0 | 0 | 3 | 3 fixed: a killed git left its maintenance children running (a process group per network git, killed as a whole, `rustix`); the sweep ignored `keep_run_dirs`; run trees with read-only directories made by the agent couldn't be removed (`remove_tree`). |
+| 5 | 0 | 0 | 2 | 2 fixed in the last wave: no permission pass while a container that failed to stop may still run (symlink race); two comments reworded. Ends the loop as best effort (decision 0008). |
+| Targeted | 0 | 0 | 2 | 1 fixed (an invalid byte in the plan). 1 left open, listed in the PR: an abort that fails during start still allows the permission pass; no agent code ran in that container. |
+
+Process notes: the round-1 fix wave edited the protected phase spec (my brief asked for it,
+against hard rule 3); `approval` caught it, the change was reverted in #15 and moved to #16. One
+fix commit had a 154-character body line; Jann allowed a reword and `--force-with-lease`. A
+scripting error in that reword dropped the 2 later commits from the remote; Jann pushed them back
+(the files are exactly as before). The local gate couldn't finish after round 2 (the host ran out
+of memory); from then on targeted local checks and CI.
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| CI green on first push | yes / no |
+| Tokens (in / out) | n/a: interactive session, to be filled from `/cost` |
+| Cost (API-equivalent) | n/a, same reason |
+| Wall time | 28 Nov 2026, 19:51 to about 22:15 (the loop), then 29 Nov 2026 until 11:55 to wrap up (session clock); the overnight pause is not work |
+| CI green on first push | no: round 1's spec edit failed `approval`; c721d91 failed `commit-msg` |
 
 ## Verdict
 
