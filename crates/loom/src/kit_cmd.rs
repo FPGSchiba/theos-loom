@@ -24,7 +24,7 @@ pub fn run(
     err: &mut impl Write,
 ) -> Result<u8> {
     match command {
-        KitCommand::Hook { event } => hook_cmd(event, stdin, out),
+        KitCommand::Hook { event } => Ok(hook_cmd(event, stdin, out)),
         KitCommand::Check { role, brief, work } => check(role, &brief, &work, out, err),
         KitCommand::Keys { dir } => keys(&dir, out, err),
         KitCommand::Provision { dir, kit } => provision(&dir, &kit, out, err),
@@ -40,51 +40,60 @@ fn event_of(event: HookEvent) -> Event {
     }
 }
 
-/// The hook: always exit 0, the decision is in the JSON on stdout.
-fn hook_cmd(event: HookEvent, stdin: &mut impl Read, out: &mut impl Write) -> Result<u8> {
+/// The hook: always exit 0, the decision is in the JSON on stdout. In worker mode a failure of
+/// the hook itself becomes a denial or block; without a role the hook prints nothing.
+fn hook_cmd(event: HookEvent, stdin: &mut impl Read, out: &mut impl Write) -> u8 {
+    let event = event_of(event);
+    let text = hook_text(event, role_from_env(env::var(ENV_ROLE)), stdin);
+    if let Err(e) = write!(out, "{text}") {
+        tracing::warn!("cannot write the hook output: {e}");
+    }
+    OK
+}
+
+/// The role in `LOOM_ROLE`: `None` when unset or empty (a planning session), an error text when
+/// it is set to something unusable.
+fn role_from_env(var: Result<String, env::VarError>) -> Result<Option<Role>, String> {
+    match var {
+        Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) => Role::from_str(&value)
+            .map(Some)
+            .map_err(|e| format!("{ENV_ROLE}: {e}")),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(e @ env::VarError::NotUnicode(_)) => Err(format!("{ENV_ROLE}: {e}")),
+    }
+}
+
+/// What the hook prints. Every failure of the hook's own plumbing is a denial or block in worker
+/// mode and silence otherwise.
+fn hook_text(event: Event, role: Result<Option<Role>, String>, stdin: &mut impl Read) -> String {
+    let role = match role {
+        Ok(role) => role,
+        Err(reason) => return hook::unusable(event, &reason).stdout,
+    };
+    let fail = |reason: String| {
+        tracing::warn!("{reason}");
+        if role.is_some() {
+            hook::unusable(event, &reason).stdout
+        } else {
+            String::new()
+        }
+    };
     let mut input = Vec::new();
-    stdin.read_to_end(&mut input).context("cannot read stdin")?;
-    let input = String::from_utf8_lossy(&input);
-    let role = match env::var(ENV_ROLE) {
-        Ok(value) if !value.is_empty() => match Role::from_str(&value) {
-            Ok(role) => Some(role),
-            Err(e) => {
-                // A worker run with a role we can't read must not pass as a planning session.
-                write!(out, "{}", unknown_role(event, &format!("{ENV_ROLE}: {e}")))?;
-                return Ok(OK);
-            }
-        },
-        _ => None,
+    if let Err(e) = stdin.read_to_end(&mut input) {
+        return fail(format!("cannot read stdin: {e}"));
+    }
+    let work = match env::current_dir() {
+        Ok(work) => work,
+        Err(e) => return fail(format!("cannot read the working directory: {e}")),
     };
     let hook_env = HookEnv {
         role,
         brief: env::var_os(ENV_BRIEF).map(PathBuf::from),
         plugin_root: env::var_os("CLAUDE_PLUGIN_ROOT").map(PathBuf::from),
-        work: env::current_dir().context("cannot read the working directory")?,
+        work,
     };
-    write!(
-        out,
-        "{}",
-        hook::handle(event_of(event), &hook_env, &input).stdout
-    )?;
-    Ok(OK)
-}
-
-/// The deny, block or context line for a role that names no role.
-fn unknown_role(event: HookEvent, reason: &str) -> String {
-    let value = match event {
-        HookEvent::PreToolUse => serde_json::json!({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }}),
-        HookEvent::Stop => serde_json::json!({"decision": "block", "reason": reason}),
-        HookEvent::SessionStart => serde_json::json!({"hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": format!("Loom workflow kit error: {reason}"),
-        }}),
-    };
-    value.to_string()
+    hook::handle(event, &hook_env, &String::from_utf8_lossy(&input)).stdout
 }
 
 fn check(
@@ -175,13 +184,47 @@ fn schemas(dir: &Path, out: &mut impl Write, err: &mut impl Write) -> Result<u8>
 
 /// Writes `<name>.json` for every schema of the kit's contract into `dir`.
 fn write_schemas(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut written = Vec::new();
-    for (name, schema) in loom_core::kit::schemas() {
-        let mut text = serde_json::to_string_pretty(&schema).map_err(std::io::Error::other)?;
-        text.push('\n');
-        let path = dir.join(format!("{name}.json"));
-        fs::write(&path, text)?;
-        written.push(path);
+    loom_core::schema_files::write_schemas(dir, &loom_core::kit::schemas(), ".json")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+
+    #[test]
+    fn role_from_env_tells_unset_from_unusable() {
+        let not_present = Err(env::VarError::NotPresent);
+        assert_eq!(role_from_env(not_present), Ok(None));
+        assert_eq!(role_from_env(Ok(String::new())), Ok(None));
+        assert_eq!(role_from_env(Ok("slicer".into())), Ok(Some(Role::Slicer)));
+        assert!(role_from_env(Ok("boss".into())).is_err());
+        let not_unicode = Err(env::VarError::NotUnicode(OsString::from("x")));
+        assert!(role_from_env(not_unicode).is_err());
     }
-    Ok(written)
+
+    #[test]
+    fn an_unusable_role_denies_on_every_event() {
+        for event in [Event::SessionStart, Event::PreToolUse, Event::Stop] {
+            let text = hook_text(event, Err("bad".into()), &mut std::io::empty());
+            assert!(text.contains("bad"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_failing_stdin_denies_in_worker_mode_and_is_silent_without_a_role() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken"))
+            }
+        }
+        let text = hook_text(Event::PreToolUse, Ok(Some(Role::Refiner)), &mut Broken);
+        assert!(
+            text.contains("deny") && text.contains("cannot read stdin"),
+            "{text}"
+        );
+        assert_eq!(hook_text(Event::Stop, Ok(None), &mut Broken), "");
+    }
 }

@@ -6,4 +6,5 @@
 
 pub mod kit;
 pub mod run;
+pub mod schema_files;
 pub mod state;

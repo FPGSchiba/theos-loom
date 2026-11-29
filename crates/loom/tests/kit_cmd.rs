@@ -178,3 +178,83 @@ fn schemas_writes_the_contract_schemas() -> TestResult {
     }
     Ok(())
 }
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+// AC: TU-04.4
+#[test]
+fn an_unusable_role_is_a_decision_on_every_event() -> TestResult {
+    for (event, needle) in [
+        ("session-start", "Loom workflow kit error"),
+        ("pre-tool-use", "\"deny\""),
+        ("stop", "\"block\""),
+    ] {
+        let out = hook(event, Some("boss"), "{}")?;
+        assert_eq!(out.status.code(), Some(0), "{event}");
+        let text = String::from_utf8(out.stdout)?;
+        assert!(
+            text.contains(needle) && text.contains("unknown role"),
+            "{event}: {text}"
+        );
+    }
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn keys_prints_key_and_path_per_new_story() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let from =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../loom-plan/tests/fixtures/keys/new-stories");
+    copy_tree(&from, dir.path())?;
+    let out = loom().args(["kit", "keys"]).arg(dir.path()).output()?;
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = String::from_utf8(out.stdout)?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].starts_with("ED-8 ") && lines[0].ends_with("story-new-z.md"));
+    assert!(lines[1].starts_with("ED-9 "));
+    let missing = loom()
+        .args(["kit", "keys"])
+        .arg(dir.path().join("nope"))
+        .output()?;
+    assert_eq!(missing.status.code(), Some(2));
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn provision_prints_the_written_paths() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    fs::create_dir_all(dir.path().join("_bmad"))?;
+    fs::write(dir.path().join("_bmad/config.toml"), "[core]\nx = 1\n")?;
+    let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../loom-run/tests/fixtures/kit-min");
+    let out = loom()
+        .args(["kit", "provision"])
+        .arg(dir.path())
+        .arg("--kit")
+        .arg(&kit)
+        .output()?;
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = String::from_utf8(out.stdout)?;
+    assert!(
+        text.lines().count() > 0 && text.contains("tickets.py"),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(Path::new(line).is_file(), "{line}");
+    }
+    Ok(())
+}

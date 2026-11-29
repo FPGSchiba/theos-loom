@@ -56,6 +56,18 @@ impl HookOutput {
     }
 }
 
+/// What a hook prints when it is in worker mode but cannot work (an unreadable role, stdin or
+/// working directory): a denial, a block or a context line carrying `reason`, so the failure never
+/// passes as a silent allow.
+#[must_use]
+pub fn unusable(event: Event, reason: &str) -> HookOutput {
+    match event {
+        Event::SessionStart => output::context(&format!("Loom workflow kit error: {reason}")),
+        Event::PreToolUse => output::deny(reason),
+        Event::Stop => output::block(reason),
+    }
+}
+
 /// Handles one hook call: `stdin` is the hook JSON the CLI sent.
 #[must_use]
 pub fn handle(event: Event, env: &HookEnv, stdin: &str) -> HookOutput {
@@ -68,5 +80,20 @@ pub fn handle(event: Event, env: &HookEnv, stdin: &str) -> HookOutput {
         Event::SessionStart => session_start::run(role, env, &input),
         Event::PreToolUse => pre_tool_use::run(role, env, &input, &work),
         Event::Stop => stop::run(role, env, &input, &work),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unusable_denies_blocks_or_adds_context_with_the_reason() {
+        let deny = unusable(Event::PreToolUse, "why").stdout;
+        assert!(deny.contains(r#""permissionDecision":"deny""#) && deny.contains("why"));
+        let block = unusable(Event::Stop, "why").stdout;
+        assert!(block.contains(r#""decision":"block""#) && block.contains("why"));
+        let context = unusable(Event::SessionStart, "why").stdout;
+        assert!(context.contains("Loom workflow kit error: why"));
     }
 }

@@ -505,8 +505,8 @@ mod tests {
         assert!(text.ends_with("img sleep infinity"));
     }
 
-    #[test]
     // AC: TU-04.5
+    #[test]
     fn a_runs_env_and_mounts_are_passed() {
         let mut ctx = ctx(&["GH_TOKEN"]);
         ctx.vars.insert("LOOM_ROLE".into(), "refiner".into());
