@@ -48,8 +48,24 @@ Questions to the decider (Jann):
 | Tokens (in / out) | |
 | Cost (API-equivalent) | |
 | Wall time | |
-| Plan gaps raised | |
-| Plan changes allowed | |
+| Plan gaps raised | 2 (questions 13 and 14 below) |
+| Plan changes allowed | none to the plan text; Jann decided two fork changes the plan did not foresee (13) |
+
+Started 29 Nov 2026, session B. Fork PR: https://github.com/FPGSchiba/bmad-method/pull/1 (waits for
+Jann, decision 0030). Companion PR: #21 (`uv` in the gate), merged by Jann during this step.
+
+Questions to the decider (Jann) during implementation:
+
+| # | Question | Answer | Decision record |
+|---|---|---|---|
+| 13 | The fork's CI runs pre-commit formatters on every file, which would rewrite the verbatim superpowers copy; upstream's `docs/` and `docs-site/` document the six removed skills (about 290 mentions) and the docs build validates links. Exclude `vendor/superpowers/` from pre-commit? What to do with the docs trees? | Exclude `vendor/superpowers/`. Delete `docs/` and `docs-site/` and their CI job; `CHANGELOG.md` stays. | to record (protected path, own PR) |
+| 14 | The permission system denied a subagent's edits for 13 as check-weakening. How to apply them? | Claude applies them in its own session, so each permission prompt reaches Jann. | – |
+
+Notes:
+- The fork's pytest has 14 tests that fail on Windows only (`WinError 1314`, symlinks need a
+  privilege); they pass on the fork's `windows-latest` and `ubuntu-latest` CI.
+- `main` carried duplicate decision numbers 0027–0030 (P02's and P04's refinements both used them).
+  Not fixed here (protected path); for Jann.
 
 ## Step 3: Review
 
