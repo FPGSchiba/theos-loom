@@ -48,10 +48,7 @@ fn decide(
         )));
     }
     match tool {
-        "Skill" => Ok(input
-            .skill()
-            .filter(|skill| is_removed(skill))
-            .map(|_| LOOM_POINTER.to_owned())),
+        "Skill" => Ok(is_removed(&input.skill()?).then(|| LOOM_POINTER.to_owned())),
         "Agent" | "Task" if role == Role::Implementer => {
             let denied = dispatch_denied(env, input, work)?;
             Ok(denied.then(|| FINAL_REVIEW_DENIED.to_owned()))
@@ -60,8 +57,10 @@ fn decide(
     }
 }
 
-/// Whether `skill` names a removed skill, with or without a `plugin:` prefix.
+/// Whether `skill` names a removed skill, however the model wrote it: with surrounding
+/// whitespace, a leading `/` or a `plugin:` prefix.
 fn is_removed(skill: &str) -> bool {
+    let skill = skill.trim().trim_start_matches('/').trim();
     let name = skill.rsplit_once(':').map_or(skill, |(_, name)| name);
     REMOVED_SKILLS.contains(&name)
 }
@@ -73,7 +72,7 @@ fn dispatch_denied(env: &HookEnv, input: &HookInput, work: &Path) -> Result<bool
         .as_deref()
         .ok_or("CLAUDE_PLUGIN_ROOT is not set, so subagent prompts cannot be classified")?;
     let markers = Markers::from_kit(root).map_err(|e| e.to_string())?;
-    let template = dispatch::classify(&input.prompt().unwrap_or_default(), &markers);
+    let template = dispatch::classify(&input.prompt()?, &markers);
     let denied = template == Template::FinalReviewer;
     let entry = Entry::now(Role::Implementer, template, !denied)
         .map_err(|e| format!("dispatch log: {e}"))?;

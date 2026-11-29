@@ -294,7 +294,13 @@ fn session_start_cuts_a_long_overlay_and_says_so() -> TestResult {
     let out = hook::handle(Event::SessionStart, &env, &fx.input("session-start.json")?);
     let text = context(&out.stdout)?;
     assert!(text.chars().count() <= 10_000);
-    assert!(text.contains("cut"));
+    // The overlay is "x" * 20000, a blank line and "R": 20003 characters, cut after `kept` of them.
+    let kept = text.chars().take_while(|c| *c == 'x').count();
+    assert!(kept > 0 && kept < 10_000);
+    let notice = format!(
+        "[The kit overlay was cut to {kept} of 20003 characters to fit the 10000 character limit.]"
+    );
+    assert!(text.contains(&notice), "{}", &text[kept..]);
     assert!(text.contains("ED-12.1") && text.contains("Loom workflow kit 9.9.9"));
     Ok(())
 }
@@ -420,5 +426,228 @@ fn missing_brief_in_worker_mode_denies_and_blocks() -> TestResult {
     assert_ne!(deny_reason(&out.stdout)?, "");
     let v = parse(&hook::handle(Event::Stop, &env, &fx.input("stop.json")?).stdout)?;
     assert_eq!(v["decision"], "block");
+    Ok(())
+}
+
+#[test]
+fn skill_names_are_normalised_and_odd_skill_input_is_denied() -> TestResult {
+    // AC: TU-04.3
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = fx.env(Some(Role::Refiner));
+    let call = |tool_input: Value| {
+        let input = json!({"cwd": fx.dir.path(), "tool_name": "Skill", "tool_input": tool_input});
+        hook::handle(Event::PreToolUse, &env, &input.to_string())
+    };
+    for skill in [
+        "/bmad-build",
+        " loom-kit:bmad-build ",
+        "/loom-kit:bmad-code-review",
+    ] {
+        let out = call(json!({"skill": skill}));
+        assert_eq!(deny_reason(&out.stdout)?, LOOM_POINTER, "{skill}");
+    }
+    for odd in [
+        json!("bmad-build"),
+        json!({}),
+        json!({"skill": 7}),
+        Value::Null,
+    ] {
+        let reason = deny_reason(&call(odd.clone()).stdout)?;
+        assert!(
+            reason.starts_with("malformed hook input"),
+            "{odd}: {reason}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn implementer_without_a_plugin_root_cannot_start_subagents() -> TestResult {
+    // AC: TU-04.6
+    let fx = Fixture::new(Role::Implementer)?;
+    let env = HookEnv {
+        plugin_root: None,
+        ..fx.env(Some(Role::Implementer))
+    };
+    let input = agent_input(&fx, "Agent", &prompt_of(Template::TaskReviewer)?);
+    let reason = deny_reason(&hook::handle(Event::PreToolUse, &env, &input).stdout)?;
+    assert!(reason.contains("CLAUDE_PLUGIN_ROOT"), "{reason}");
+    let no_prompt = json!({"cwd": fx.dir.path(), "tool_name": "Agent", "tool_input": {}});
+    let out = hook::handle(
+        Event::PreToolUse,
+        &fx.env(Some(Role::Implementer)),
+        &no_prompt.to_string(),
+    );
+    assert!(deny_reason(&out.stdout)?.starts_with("malformed hook input"));
+    Ok(())
+}
+
+#[test]
+fn stop_uses_the_top_level_of_the_clone_when_cwd_is_a_subdirectory() -> TestResult {
+    // AC: TU-04.6
+    let fx = Fixture::new(Role::Refiner)?;
+    let root = fx.dir.path();
+    fs::create_dir_all(root.join("docs"))?;
+    fs::write(
+        root.join("docs/design.md"),
+        "# Design
+",
+    )?;
+    let line = "Given a cart, when x, then y";
+    fs::write(
+        root.join("docs/plan.md"),
+        format!(
+            "# Plan
+- ED-12.1 {line}
+- ED-12.2 {line}
+"
+        ),
+    )?;
+    git(root, &["add", "-A"])?;
+    git(
+        root,
+        &[
+            "-c",
+            "user.email=t@e.c",
+            "-c",
+            "user.name=T",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    )?;
+    let input = fixture("stop.json", &root.join("docs"))?;
+    assert_eq!(
+        hook::handle(Event::Stop, &fx.env(Some(Role::Refiner)), &input).stdout,
+        ""
+    );
+    Ok(())
+}
+
+#[test]
+fn stop_without_a_usable_counter_blocks_once_then_follows_the_cli_flag() -> TestResult {
+    // AC: TU-04.6
+    let fx = Fixture::new(Role::Refiner)?;
+    let not_a_repo = tempfile::tempdir()?;
+    let env = fx.env(Some(Role::Refiner));
+    let first = fixture("stop.json", not_a_repo.path())?;
+    let v = parse(&hook::handle(Event::Stop, &env, &first).stdout)?;
+    assert_eq!(v["decision"], "block");
+    // The CLI says the hook already blocked: allow, nothing is counted.
+    let again = fixture("stop-active.json", not_a_repo.path())?;
+    assert_eq!(hook::handle(Event::Stop, &env, &again).stdout, "");
+    // And it is not sticky: a fresh stop blocks again.
+    let v = parse(&hook::handle(Event::Stop, &env, &first).stdout)?;
+    assert_eq!(v["decision"], "block");
+    Ok(())
+}
+
+const FIXTURE: &str = "../loom-plan/tests/fixtures/keys/new-stories";
+const EPIC: &str = "components/app/initiative-shop/tickets/epic-cart";
+const EPIC_FILE: &str = "components/app/initiative-shop/tickets/epic-cart/epic-cart.md";
+const NEW_A: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-a.md";
+const NEW_Z: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-z.md";
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// A planning copy whose two new stories are untracked files, as a slicer leaves it.
+fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
+        dir.path(),
+    )?;
+    let new_a = fs::read_to_string(dir.path().join(NEW_A))?;
+    let new_z = fs::read_to_string(dir.path().join(NEW_Z))?;
+    fs::remove_file(dir.path().join(NEW_A))?;
+    fs::remove_file(dir.path().join(NEW_Z))?;
+    git(dir.path(), &["init", "-q"])?;
+    git(dir.path(), &["add", "-A"])?;
+    git(
+        dir.path(),
+        &[
+            "-c",
+            "user.email=t@e.c",
+            "-c",
+            "user.name=T",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    )?;
+    fs::write(dir.path().join(NEW_A), new_a)?;
+    fs::write(dir.path().join(NEW_Z), new_z)?;
+    Ok(dir)
+}
+
+fn slicer_env(fx: &Fixture, plan: &Path) -> Result<HookEnv, Box<dyn std::error::Error>> {
+    let brief = Brief {
+        format: BRIEF_FORMAT,
+        role: Role::Slicer,
+        story: None,
+        design_path: None,
+        plan_path: None,
+        output_dir: Some(plan.display().to_string()),
+        epic: Some(EPIC.into()),
+        decider_tool: DECIDER_TOOL.into(),
+    };
+    fs::write(&fx.brief, serde_json::to_string(&brief)?)?;
+    Ok(fx.env(Some(Role::Slicer)))
+}
+
+#[test]
+fn slicer_stop_gives_the_new_stories_keys_before_the_check() -> TestResult {
+    // AC: TU-04.2
+    let fx = Fixture::new(Role::Slicer)?;
+    let plan = planning_copy()?;
+    let env = slicer_env(&fx, plan.path())?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    assert_eq!(out.stdout, "");
+    let story = fs::read_to_string(plan.path().join(NEW_A))?;
+    assert!(
+        story.contains("key: ED-") && story.contains("origin: sliced"),
+        "{story}"
+    );
+    Ok(())
+}
+
+#[test]
+fn slicer_stop_blocks_when_the_keys_cannot_be_assigned() -> TestResult {
+    // AC: TU-04.2
+    let fx = Fixture::new(Role::Slicer)?;
+    let plan = planning_copy()?;
+    let epic = fs::read_to_string(plan.path().join(EPIC_FILE))?.replace(
+        "key: ED-4
+",
+        "",
+    );
+    fs::write(plan.path().join(EPIC_FILE), epic)?;
+    let env = slicer_env(&fx, plan.path())?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    let v = parse(&out.stdout)?;
+    assert_eq!(v["decision"], "block");
+    let reason = v["reason"].as_str().ok_or("no reason")?;
+    assert!(
+        reason.starts_with("cannot give the new stories their keys:"),
+        "{reason}"
+    );
     Ok(())
 }

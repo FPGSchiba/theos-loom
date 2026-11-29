@@ -10,8 +10,8 @@ mod markers;
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use log::git_dir;
 pub use log::{Entry, append, read};
+pub(crate) use log::{git_dir, top_level};
 pub use markers::{DispatchError, Markers};
 
 /// The template a subagent prompt was built from. The wire name is the kebab-case variant name.

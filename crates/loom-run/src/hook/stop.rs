@@ -2,7 +2,9 @@
 //!
 //! The Stop hook keeps the agent working, so it must not loop forever: blocks are counted in
 //! `<git dir>/loom/stop-blocks` of the work tree, and after [`MAX_BLOCKS`] the end is allowed. The
-//! counter lives in the clone, so it survives between hook calls but not between runs.
+//! counter lives in the clone, so it survives between hook calls but not between runs. When the
+//! counter cannot be used, the hook falls back to the CLI's own `stop_hook_active` flag: it blocks
+//! once, and allows the end when the CLI says it already blocked.
 
 use std::fs;
 use std::io;
@@ -25,23 +27,30 @@ pub(super) fn run(
     input: &Result<HookInput, String>,
     work: &Path,
 ) -> HookOutput {
-    let counter = match git_dir(work) {
-        Ok(dir) => dir.join("loom").join("stop-blocks"),
-        Err(e) => {
-            tracing::warn!("stop hook cannot count its blocks, letting the run end: {e}");
-            return HookOutput::empty();
-        }
+    let active = input.as_ref().is_ok_and(HookInput::stop_hook_active);
+    let counter = git_dir(work).map(|dir| dir.join("loom").join("stop-blocks"));
+    let blocks = match &counter {
+        Ok(path) => read_count(path),
+        Err(_) => 0,
     };
-    let blocks = read_count(&counter);
     if blocks >= MAX_BLOCKS {
         return HookOutput::empty();
     }
     let Some(reason) = failures(role, env, input, work) else {
         return HookOutput::empty();
     };
-    if let Err(e) = write_count(&counter, blocks + 1) {
-        tracing::warn!("stop hook cannot count its blocks, letting the run end: {e}");
-        return HookOutput::empty();
+    let saved = counter
+        .map_err(|e| e.to_string())
+        .and_then(|path| write_count(&path, blocks + 1).map_err(|e| e.to_string()));
+    if let Err(e) = saved {
+        tracing::warn!("stop hook cannot count its blocks: {e}");
+        return if active {
+            HookOutput::empty()
+        } else {
+            block(&format!(
+                "{reason}\n(the stop hook cannot count its blocks: {e})"
+            ))
+        };
     }
     block(&reason)
 }
@@ -53,25 +62,24 @@ fn failures(
     input: &Result<HookInput, String>,
     work: &Path,
 ) -> Option<String> {
-    let reason = |text: String| Some(text);
     if let Err(e) = input {
-        return reason(e.clone());
+        return Some(e.clone());
     }
     let brief = match read_brief(env) {
         Ok(brief) => brief,
-        Err(e) => return reason(e),
+        Err(e) => return Some(e),
     };
     if role == Role::Slicer {
         let assigned = check::output_dir(&brief, work)
             .map_err(|e| e.to_string())
             .and_then(|dir| loom_plan::keys::assign(&dir).map_err(|e| e.to_string()));
         if let Err(e) = assigned {
-            return reason(format!("cannot give the new stories their keys: {e}"));
+            return Some(format!("cannot give the new stories their keys: {e}"));
         }
     }
     match check::run(role, &brief, work) {
         Ok(report) if report.failures.is_empty() => None,
-        Ok(report) => reason(
+        Ok(report) => Some(
             report
                 .failures
                 .into_iter()
@@ -79,7 +87,7 @@ fn failures(
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
-        Err(e) => reason(e.to_string()),
+        Err(e) => Some(e.to_string()),
     }
 }
 

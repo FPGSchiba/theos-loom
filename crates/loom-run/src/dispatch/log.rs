@@ -68,6 +68,27 @@ pub(crate) fn git_dir(work: &Path) -> io::Result<PathBuf> {
     Ok(work.join(dir))
 }
 
+/// The top level of the work tree that holds `dir` (`git rev-parse --show-toplevel`).
+///
+/// # Errors
+///
+/// When git does not run or `dir` is not in a git work tree.
+pub(crate) fn top_level(dir: &Path) -> io::Result<PathBuf> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "git rev-parse --show-toplevel in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
 /// `<git dir>/loom/dispatches.jsonl` of the work tree `work`.
 fn log_path(work: &Path) -> io::Result<PathBuf> {
     Ok(git_dir(work)?.join("loom").join("dispatches.jsonl"))
