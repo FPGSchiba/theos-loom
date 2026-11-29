@@ -16,9 +16,11 @@ pub(super) const STATE_DIR: &str = "_state";
 ///
 /// `core.autocrlf` and `core.safecrlf` are off, so the user's setting never changes what the sync
 /// stages (the clone is the sync's own, R-o). `gc.autoDetach` and `maintenance.autoDetach` are
-/// off, so the auto maintenance a `git commit` starts runs attached: no git of the sync outlives
-/// its call, and none holds `packed-refs.lock` or a `refs/heads/<b>.lock` when
-/// `locks::remove_stale_locks` runs.
+/// off, so the auto maintenance a `git commit` starts runs attached: when a call runs to its end,
+/// no git of the sync outlives it. A cancelled call or a killed Loom kills only the direct git
+/// child (`kill_on_drop`, no process group for local commands), so an attached auto-gc it
+/// started can be orphaned and hold a lock. Ruled: rare, the harm stays inside the sync's own
+/// clone, and the next fetch plus `reset --hard` repairs it.
 const PINNED: [&str; 8] = [
     "-c",
     "core.autocrlf=false",
@@ -54,8 +56,28 @@ pub(super) async fn reset_hard(clone: &Path, remote: &str, branch: &str) -> Resu
 }
 
 /// Stages every change under `_state/`, additions, edits and deletions.
+///
+/// When `_state/` is gone from the worktree (render gave no files), `git add` would fail on a
+/// pathspec that matches nothing, so the deletions are staged with `git rm --cached`, which
+/// accepts that (`--ignore-unmatch`). Either way nothing outside `_state/` is staged.
 pub(super) async fn stage_state(clone: &Path) -> Result<(), GitError> {
-    run_str(Some(clone), &["add", "-A", "--", STATE_DIR]).await?;
+    if clone.join(STATE_DIR).exists() {
+        run_str(Some(clone), &["add", "-A", "--", STATE_DIR]).await?;
+    } else {
+        run_str(
+            Some(clone),
+            &[
+                "rm",
+                "-r",
+                "--cached",
+                "--ignore-unmatch",
+                "-q",
+                "--",
+                STATE_DIR,
+            ],
+        )
+        .await?;
+    }
     Ok(())
 }
 

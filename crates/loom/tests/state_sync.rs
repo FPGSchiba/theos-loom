@@ -207,6 +207,51 @@ async fn nothing_changed_no_commit() -> TestResult {
     Ok(())
 }
 
+// AC: TU-02.3
+#[tokio::test]
+async fn no_state_at_all_is_unchanged() -> TestResult {
+    let f = fixture().await?;
+    let head = f.world.head()?;
+
+    let outcome = f.sync.flush().await?;
+
+    assert_eq!(outcome, FlushOutcome::Unchanged);
+    assert_eq!(f.world.head()?, head);
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn the_last_item_leaving_the_repo_empties_state_then_stays_unchanged() -> TestResult {
+    let f = fixture().await?;
+    two_moves(&f.store).await?;
+    f.sync.flush().await?;
+    assert!(f.world.show(STATE_FILE).is_ok());
+
+    let story = "components/web/initiative-shop/tickets/epic-cart";
+    f.world.jann_pushes(&[
+        (&format!("{story}/epic-cart.md"), None),
+        (&format!("{story}/tickets/story-add.md"), None),
+        (&format!("{story}/tickets/story-clear.md"), None),
+        (&format!("{story}/tickets/story-remove.md"), None),
+    ])?;
+    let emptied = f.sync.flush().await?;
+    assert!(
+        matches!(emptied, FlushOutcome::Committed { .. }),
+        "{emptied:?}"
+    );
+    assert!(f.world.show(STATE_FILE).is_err());
+    let head = f.world.head()?;
+
+    let outcome = f.sync.flush().await?;
+
+    assert_eq!(outcome, FlushOutcome::Unchanged);
+    assert_eq!(f.world.head()?, head);
+    f.db.drop_db().await?;
+    Ok(())
+}
+
 /// A `pre-push` hook for the sync's clone that, on its first run only, pushes a commit by
 /// "jann" to `ENGINEERING`, so that Loom's push is a non-fast-forward.
 fn jann_pushes_first_time(world: &World) -> TestResult {

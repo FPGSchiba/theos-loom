@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 /// Only call this when no git command of the sync runs: the clone is the sync's own (spec R-o),
 /// so every lock found is a leftover of a git command that was killed. That holds because every
 /// git command of the sync runs with `gc.autoDetach=false` and `maintenance.autoDetach=false`
-/// (`git_ops::PINNED`): no detached gc outlives its call and holds a lock.
+/// (`git_ops::PINNED`): no detached gc holds a lock once a call has run to its end. A cancelled
+/// call or a killed Loom can orphan an attached auto-gc (only the direct git child is killed).
+/// Ruled: rare, the harm stays inside the sync's own clone, and the next fetch plus
+/// `reset --hard` repairs it.
 ///
 /// # Errors
 /// The first I/O error other than a missing file or directory.
