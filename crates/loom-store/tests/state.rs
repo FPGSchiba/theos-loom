@@ -667,3 +667,61 @@ async fn verify_finds_a_wrong_seq() {
     );
     db.drop_db().await.unwrap();
 }
+
+// AC: TU-02.2
+#[tokio::test]
+async fn verify_finds_a_missing_current_state() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    run_mixed(&store).await.unwrap();
+    sqlx::query("delete from current_state where key = 'ED-3'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Diverged { item, detail }
+            if item.contains("ED-3") && detail.contains("current None")),
+        "{err:?}"
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn other_insert_errors_are_database_errors() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    // A unique violation of a constraint `apply` does not know, and a plain failure.
+    for (code, constraint) in [("23505", "some_other_key"), ("P0001", "")] {
+        sqlx::query(&format!(
+            "create or replace function refuse() returns trigger language plpgsql as $$              begin raise exception 'refused' using errcode = '{code}', constraint = '{constraint}';              end $$"
+        ))
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("drop trigger if exists refuse on state_events")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "create trigger refuse before insert on state_events              for each row execute function refuse()",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let err = store
+            .apply(&story_move("ED-2", None, StoryState::Queued, "one"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Database(_)), "{err:?}");
+    }
+    assert!(
+        store
+            .current(PROJECT, ItemKind::Story, "ED-2")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.drop_db().await.unwrap();
+}

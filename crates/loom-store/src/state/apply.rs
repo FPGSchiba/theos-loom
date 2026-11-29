@@ -252,14 +252,10 @@ impl StateStore {
         tx.commit().await?;
         #[cfg(feature = "failpoints")]
         fail::fail_point!("store.apply.committed");
-        tracing::info!(
-            project = %item.project,
-            item = %item.key,
-            from = from.map(ItemStatus::name),
-            to = to.name(),
-            actor = ?request.actor,
-            "state move applied"
-        );
+        let (project, key) = (&item.project, &item.key);
+        let (from, to) = (from.map(ItemStatus::name), to.name());
+        let actor = request.actor;
+        tracing::info!(%project, item = %key, from, to, ?actor, "state move applied");
         Ok(event)
     }
 }
