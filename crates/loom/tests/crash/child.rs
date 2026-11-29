@@ -29,7 +29,9 @@ const JANN: &str = "LOOM_CRASH_JANN";
 /// The server's URL; the child inherits it from the parent.
 const SERVER: &str = "LOOM_TEST_DATABASE_URL";
 /// The prefix of the line the counting child prints per crash point hit.
-pub const HIT: &str = "HIT ";
+const HIT: &str = "HIT ";
+/// The prefix of the line the aborting child prints just before it aborts.
+const ABORT: &str = "ABORT ";
 /// How long one child may run before the parent kills it.
 const CHILD_LIMIT: Duration = Duration::from_secs(300);
 
@@ -79,13 +81,35 @@ pub async fn spawn(role: Role, place: &Place<'_>) -> anyhow::Result<Output> {
         .map_err(Into::into)
 }
 
-/// The crash point names a counting child printed, in order.
-pub fn hits(output: &Output) -> Vec<String> {
+/// The rest of every line of the child's stdout that starts with `prefix`, in order.
+fn lines(output: &Output, prefix: &str) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(|l| l.strip_prefix(HIT))
+        .filter_map(|l| l.strip_prefix(prefix))
         .map(str::to_owned)
         .collect()
+}
+
+/// The crash point names a counting child printed, in order.
+pub fn hits(output: &Output) -> Vec<String> {
+    lines(output, HIT)
+}
+
+/// The crash point names an aborting child said it died at (one, when it aborted as told).
+pub fn aborted_at(output: &Output) -> Vec<String> {
+    lines(output, ABORT)
+}
+
+/// Writes `<prefix><name>` to stdout and flushes it. The child's stdout is the protocol with the
+/// parent; a lost line would make the test wrong, so the child dies instead.
+fn say(prefix: &str, name: &str) {
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{prefix}{name}")
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        std::process::abort();
+    }
 }
 
 /// The role in the environment; `None` when this process is not a child.
@@ -109,14 +133,11 @@ fn set_callbacks(role: Role) -> anyhow::Result<()> {
         fail::cfg_callback(*name, move || {
             let n = count.fetch_add(1, Ordering::SeqCst) + 1;
             match role {
-                // The child's stdout is the protocol with the parent; a lost line would make the
-                // reference wrong, so the child dies instead.
-                Role::Count => {
-                    if writeln!(std::io::stdout().lock(), "{HIT}{name}").is_err() {
-                        std::process::abort();
-                    }
+                Role::Count => say(HIT, name),
+                Role::Abort(at) if n == at => {
+                    say(ABORT, name);
+                    std::process::abort();
                 }
-                Role::Abort(at) if n == at => std::process::abort(),
                 Role::Abort(_) | Role::Plain => {}
             }
         })

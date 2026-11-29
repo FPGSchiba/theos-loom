@@ -36,6 +36,9 @@ async fn crash_child() -> anyhow::Result<()> {
     child::main().await
 }
 
+/// The connections of the parent's pool per database: it reads one query at a time.
+const POOL_SIZE: u32 = 2;
+
 /// A fresh database and planning repo for one run.
 struct Fresh {
     db: TestDb,
@@ -46,7 +49,7 @@ impl Fresh {
     async fn new() -> anyhow::Result<Fresh> {
         // The repo first: a failure there leaves no database behind.
         let world = World::new().map_err(|e| anyhow!("{e}"))?;
-        let db = TestDb::create().await?;
+        let db = TestDb::create_with_pool_size(POOL_SIZE).await?;
         Ok(Fresh { db, world })
     }
 
@@ -99,23 +102,24 @@ async fn count(fresh: &Fresh) -> anyhow::Result<(Vec<String>, State)> {
     Ok((child::hits(&output), fresh.state().await?))
 }
 
-/// Whether the child died by `abort()`, not by an ordinary exit.
+/// Whether the child died by `abort()`: SIGABRT on unix; on Windows std's `abort` is
+/// `__fastfail`, which ends the process with `STATUS_STACK_BUFFER_OVERRUN` (0xC0000409).
 fn aborted(output: &Output) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
         output.status.signal() == Some(6)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        !output.status.success()
+        output.status.code().map(i32::cast_unsigned) == Some(0xC000_0409)
     }
 }
 
 /// One case: kill at hit `n`, restart, compare with the reference.
-async fn case(n: usize, point: String, expected: Arc<State>) -> anyhow::Result<()> {
+async fn case(n: usize, hit: Hit, expected: Arc<State>) -> anyhow::Result<()> {
     let fresh = Fresh::new().await?;
-    let result = kill_and_restart(&fresh, n, &point, &expected).await;
+    let result = kill_and_restart(&fresh, n, &hit, &expected).await;
     fresh.finish(result).await
 }
 
@@ -123,13 +127,19 @@ async fn case(n: usize, point: String, expected: Arc<State>) -> anyhow::Result<(
 async fn kill_and_restart(
     fresh: &Fresh,
     n: usize,
-    point: &str,
+    hit: &Hit,
     expected: &State,
 ) -> anyhow::Result<()> {
+    let point = &hit.label;
     let killed = fresh.spawn(Role::Abort(n)).await?;
     ensure!(
         aborted(&killed),
         "hit {n} ({point}): the child was not killed: {}",
+        describe(&killed)
+    );
+    ensure!(
+        child::aborted_at(&killed) == [hit.name.as_str()],
+        "hit {n} ({point}): the child died elsewhere: {}",
         describe(&killed)
     );
     let restart = fresh.spawn(Role::Plain).await?;
@@ -147,14 +157,25 @@ async fn kill_and_restart(
     Ok(())
 }
 
-/// `name#occurrence` for every hit, as the spec names them.
-fn named(hits: &[String]) -> Vec<String> {
+/// One crash point hit of the reference.
+struct Hit {
+    /// The crash point.
+    name: String,
+    /// `name#occurrence`, as the spec names a hit.
+    label: String,
+}
+
+/// Every hit of the reference, with its label.
+fn named(hits: &[String]) -> Vec<Hit> {
     let mut seen = std::collections::BTreeMap::<&str, usize>::new();
     hits.iter()
         .map(|h| {
             let k = seen.entry(h).or_default();
             *k += 1;
-            format!("{h}#{k}")
+            Hit {
+                name: h.clone(),
+                label: format!("{h}#{k}"),
+            }
         })
         .collect()
 }
@@ -191,19 +212,22 @@ async fn killed_at_every_point_ends_like_the_reference() -> anyhow::Result<()> {
     let parallel = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
     let limit = Arc::new(Semaphore::new(parallel));
     let mut cases = JoinSet::new();
-    for (i, point) in named(&hits).into_iter().enumerate() {
+    for (i, hit) in named(&hits).into_iter().enumerate() {
         let (limit, expected) = (Arc::clone(&limit), Arc::clone(&expected));
         cases.spawn(async move {
             let _permit = limit.acquire_owned().await?;
-            case(i + 1, point, expected).await
+            case(i + 1, hit, expected).await
         });
     }
+    // Every case runs to its end (and drops its database), whatever the others do.
     let mut failures = Vec::new();
     let mut done = 0;
     while let Some(joined) = cases.join_next().await {
         done += 1;
-        if let Err(e) = joined? {
-            failures.push(format!("{e:#}"));
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => failures.push(format!("{e:#}")),
+            Err(e) => failures.push(format!("a case did not finish: {e}")),
         }
     }
     ensure!(done == hits.len(), "{done} cases for {} hits", hits.len());
