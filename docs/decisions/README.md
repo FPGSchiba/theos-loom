@@ -36,7 +36,12 @@ its precedents the same way (umbrella §5.4).
 | 2026-11-28 | Every epic and story has a project-unique key; criteria ids are key plus number; `needs` holds cross-component prerequisites: [0024](0024-keys-criteria-ids-and-cross-component-needs.md). |
 | 2026-11-28 | A board move edits the one field it changes; TU-20.3 reworded: [0025](0025-board-moves-edit-one-field.md). |
 | 2026-11-28 | A run's clone copies the mirror's objects instead of hard-linking them (amends 0012): [0026](0026-clone-without-hard-links.md). |
+| 2026-11-29 | The epic and story transitions; a blocked item remembers where it was: [0027](0027-epic-and-story-transitions.md). |
+| 2026-11-29 | `cargo xtask db` starts a throwaway PostgreSQL for the local gate: [0028](0028-xtask-db-helper.md). |
+| 2026-11-29 | Run records and run events go to PostgreSQL in P05: [0029](0029-run-records-in-p05.md). |
+| 2026-11-29 | Events are the truth; crash points prove restarts; the mirror is regenerated: [0030](0030-state-store-design.md). |
 | 2026-11-29 | The kit's behaviour is enforced in code and tested without a model, plus one live test Jann runs by hand: [0027](0027-kit-behaviour-enforced-in-code-and-a-live-test.md). |
 | 2026-11-29 | superpowers is copied into the kit at a configured tag, its references renamed to the kit: [0028](0028-superpowers-copied-into-the-kit.md). |
 | 2026-11-29 | The overlay is injected per role; its logic lives in Loom's binary; the implementer's final review is blocked and logged: [0029](0029-the-overlay-is-injected-and-its-logic-lives-in-loom.md). |
 | 2026-11-29 | The fork is a standalone repo from v7.0.0, and every change to it waits for Jann: [0030](0030-the-fork-is-a-standalone-repo-and-jann-merges-it.md). |
+| 2026-11-29 | Timestamps use the `time` crate; `chrono` is unmaintained and refused by `cargo deny`: [0031](0031-timestamps-with-time.md). |
