@@ -1,6 +1,11 @@
 //! The state sync: it mirrors the store's state into the planning repo's `_state/` and back.
 //!
-//! This module holds the types; the flush and the batching build on them.
+//! This module holds the types; `flush` has one flush and `git_ops` its git commands.
+
+mod flush;
+mod git_ops;
+
+pub use flush::{PUSH_ATTEMPTS, StateSync};
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -50,6 +55,15 @@ pub enum SyncError {
     OutsideState {
         /// The paths, relative to the clone.
         paths: Vec<String>,
+    },
+    /// The planning repo is not the configured project's: its `loom.toml` is missing or names
+    /// another project. Nothing is committed, so `_state/` is never wiped by a misread repo.
+    #[error("the planning repo is project {found:?}, expected {expected:?}")]
+    ProjectMismatch {
+        /// The configured project.
+        expected: String,
+        /// The project id in the repo's `loom.toml`, when it has one.
+        found: Option<String>,
     },
     /// The remote rejected the push on every attempt.
     #[error("the push was rejected {attempts} times")]

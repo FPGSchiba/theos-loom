@@ -1,0 +1,125 @@
+//! One flush of the state mirror to the planning repo (spec §5.6, steps 2 to 6).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use loom_plan::mirror::render;
+use loom_store::state::StateStore;
+
+use super::git_ops::{self, STATE_DIR};
+use super::{Clock, FlushOutcome, SyncConfig, SyncError};
+
+/// How many times one flush fetches and pushes after a rejected push, in all.
+pub const PUSH_ATTEMPTS: u32 = 5;
+
+/// Mirrors the store's state into `_state/` of the planning repo.
+#[derive(Clone)]
+pub struct StateSync {
+    store: StateStore,
+    config: SyncConfig,
+    clock: Arc<dyn Clock>,
+}
+
+impl StateSync {
+    /// A sync of `store` as `config` says, reading time from `clock`.
+    #[must_use]
+    pub fn new(store: StateStore, config: SyncConfig, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            store,
+            config,
+            clock,
+        }
+    }
+
+    /// Flushes once: fetch, reset, wait out the interval, render, commit, push.
+    ///
+    /// A rejected push (Jann pushed meanwhile) starts again at the fetch, up to
+    /// [`PUSH_ATTEMPTS`] attempts. Never merges, rebases or forces.
+    ///
+    /// # Errors
+    /// [`SyncError`]: a git failure (also an unreachable remote), an unreadable planning repo, a
+    /// repo of another project than the configured one (nothing is committed then), a staged
+    /// path outside `_state/`, or [`SyncError::PushRejected`].
+    pub async fn flush(&self) -> Result<FlushOutcome, SyncError> {
+        for attempt in 1..=PUSH_ATTEMPTS {
+            match self.attempt().await {
+                Err(SyncError::PushRejected { .. }) => {
+                    tracing::warn!(attempt, "the push was rejected; fetching again");
+                }
+                other => return other,
+            }
+        }
+        Err(SyncError::PushRejected {
+            attempts: PUSH_ATTEMPTS,
+        })
+    }
+
+    /// One pass; `PushRejected` when the remote refused the push.
+    async fn attempt(&self) -> Result<FlushOutcome, SyncError> {
+        let SyncConfig {
+            clone,
+            remote,
+            branch,
+            ..
+        } = &self.config;
+        git_ops::fetch(clone, remote).await?;
+        git_ops::reset_hard(clone, remote, branch).await?;
+        self.wait_interval();
+
+        let repo = loom_plan::read(clone)?;
+        // `render` yields nothing for a repo without a readable `loom.toml`; writing that would
+        // wipe `_state/`, so a repo that is not this project's is an error, not an empty state.
+        let found = repo.settings.as_ref().map(|s| s.project.id.clone());
+        if found.as_deref() != Some(self.config.project.as_str()) {
+            return Err(SyncError::ProjectMismatch {
+                expected: self.config.project.clone(),
+                found,
+            });
+        }
+        let items = self.store.snapshot(&self.config.project).await?;
+        write_state(clone, &render(&items, &repo))?;
+
+        git_ops::stage_state(clone).await?;
+        let staged = git_ops::staged_paths(clone).await?;
+        git_ops::check_only_state(&staged)?;
+        if staged.is_empty() {
+            return Ok(FlushOutcome::Unchanged);
+        }
+        let files = staged.len();
+        let commit = git_ops::commit(clone, files, self.clock.now()).await?;
+        match git_ops::push(clone, remote, branch).await {
+            Ok(()) => {
+                tracing::info!(%commit, files, "mirrored the state");
+                Ok(FlushOutcome::Committed { commit, files })
+            }
+            Err(error) if git_ops::is_rejection(&error) => {
+                Err(SyncError::PushRejected { attempts: 1 })
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Waits until the interval has passed since the last `_state/` commit on the remote.
+    /// A stub here (it does not wait); the batching fills it.
+    fn wait_interval(&self) {
+        tracing::debug!(interval = ?self.config.interval, "not waiting for the interval yet");
+    }
+}
+
+/// Replaces `_state/` of the clone with `files` (repo-relative `/` paths to text).
+fn write_state(clone: &Path, files: &BTreeMap<String, String>) -> Result<(), SyncError> {
+    match std::fs::remove_dir_all(clone.join(STATE_DIR)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    for (path, text) in files {
+        let target = clone.join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, text)?;
+    }
+    Ok(())
+}
