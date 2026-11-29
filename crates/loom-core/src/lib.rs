@@ -2,6 +2,8 @@
 //!
 //! It holds the lifecycle states ([`state`]) and the [`run`] module: the typed events, stop
 //! causes and usage of a Claude Code run, and the storage traits the run runtime writes through.
+//! The [`kit`] module is the contract of the workflow kit: roles, the run brief, the decider tool.
 
+pub mod kit;
 pub mod run;
 pub mod state;
