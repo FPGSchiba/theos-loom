@@ -16,6 +16,8 @@
 //!   files in `gate/` and compares them with the live repository.
 //! - [`changes`], [`code_paths`] and [`need`]: the paths a run or a pull request changes, the
 //!   lists of `gate/code-paths.toml`, and from both which parts of the gate are needed.
+//! - [`db`]: the throwaway PostgreSQL that `cargo xtask db` starts, and that the `test` and
+//!   `coverage` parts start when `LOOM_TEST_DATABASE_URL` is not set.
 //! - [`error`]: the one error type of the library.
 //!
 //! And the checks built on it:
@@ -40,6 +42,7 @@ pub mod checks;
 pub mod ci;
 pub mod code_paths;
 pub mod conventional;
+pub mod db;
 pub mod error;
 pub mod files;
 pub mod gate;

@@ -20,6 +20,7 @@ use xtask::branch::Phase;
 use xtask::checks::{
     ac_trace, approval, cargo_cmds, commit_msg, coverage, lints, pr_body, pr_title, secrets, ui,
 };
+use xtask::db;
 use xtask::gate;
 use xtask::git::Git;
 use xtask::github::settings;
@@ -78,6 +79,11 @@ enum Command {
         /// GitHub Actions, else `origin/main`.
         #[arg(long, value_name = "REV")]
         base: Option<String>,
+    },
+    /// Start or remove the throwaway PostgreSQL that the tests use (decision 0028).
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
     },
     /// Check the lint list, the tool configuration and the attributes in the sources.
     Lints,
@@ -199,6 +205,15 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum DbAction {
+    /// Start `postgres:18` in Docker or Podman on a free loopback port, wait until it accepts
+    /// connections and print `LOOM_TEST_DATABASE_URL=<url>`; it keeps running until `db down`.
+    Up,
+    /// Remove every container that `db up` started.
+    Down,
+}
+
+#[derive(Subcommand)]
 enum GithubAction {
     /// Compare the repository on GitHub with `gate/ruleset-*.json` and `gate/repo-settings.toml`
     /// and report every difference.
@@ -266,6 +281,7 @@ fn run(cli: &Cli) -> anyhow::Result<bool> {
         Command::Coverage { base } => {
             coverage::run_with_base(&root, ci.as_ref(), base.as_deref(), &mut out)?
         }
+        Command::Db { action } => return db_command(&root, action, &mut out),
         Command::Lints => lints::run(&root, ci.as_ref(), &shared, &mut out)?,
         Command::AcTrace { phase: None } => ac_trace::run(&root, ci.as_ref(), &shared, &mut out)?,
         Command::AcTrace { phase } => {
@@ -352,6 +368,23 @@ fn tools_verdict(
         return tools::run(root, ci, out);
     }
     tools::run_for(root, &part_checks(parts)?, out)
+}
+
+/// `db up` and `db down`. `up` prints only the `LOOM_TEST_DATABASE_URL=` line to stdout.
+fn db_command(root: &Path, action: &DbAction, out: &mut dyn Write) -> anyhow::Result<bool> {
+    let runtime = db::Runtime::detect()?;
+    match action {
+        DbAction::Up => {
+            let image = tools::load_image(root, "postgres")?;
+            let url = db::up(runtime, &image)?.into_url();
+            writeln!(out, "{}={url}", db::URL_VARIABLE)?;
+        }
+        DbAction::Down => {
+            let removed = db::down(runtime)?;
+            writeln!(out, "removed {removed} container(s)")?;
+        }
+    }
+    Ok(true)
 }
 
 /// Prints the spec line of the cargo tools to install, for the parts or (without any) for all.
