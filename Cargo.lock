@@ -1167,7 +1167,10 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "loom-core",
  "loom-plan",
+ "loom-run",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",
