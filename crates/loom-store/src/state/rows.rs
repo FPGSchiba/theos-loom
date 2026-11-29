@@ -105,7 +105,7 @@ fn status_from(
     }
 }
 
-fn kind_from(project: &str, kind: &str, key: &str) -> Result<ItemKind, StoreError> {
+pub(super) fn kind_from(project: &str, kind: &str, key: &str) -> Result<ItemKind, StoreError> {
     parse_name(kind).ok_or_else(|| corrupt(project, kind, key, format!("unknown kind {kind:?}")))
 }
 

@@ -49,7 +49,7 @@ impl Target {
     }
 
     /// The status after the move, from the current one.
-    fn next(self, current: Option<ItemStatus>) -> Result<ItemStatus, StoreError> {
+    pub(super) fn next(self, current: Option<ItemStatus>) -> Result<ItemStatus, StoreError> {
         Ok(match self {
             Self::Epic(to) => {
                 let from = match current {

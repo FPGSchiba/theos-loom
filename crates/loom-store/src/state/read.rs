@@ -50,4 +50,18 @@ impl StateStore {
         .await?;
         rows.into_iter().map(EventRow::into_event).collect()
     }
+
+    /// Every item of a project, ordered by kind, then key.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
+    pub async fn snapshot(&self, project: &str) -> Result<Vec<ItemSnapshot>, StoreError> {
+        let rows: Vec<CurrentRow> = sqlx::query_as(&format!(
+            "select {CURRENT_COLUMNS} from current_state where project = $1 order by kind, key"
+        ))
+        .bind(project)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(CurrentRow::into_snapshot).collect()
+    }
 }

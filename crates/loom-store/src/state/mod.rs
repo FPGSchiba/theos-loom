@@ -1,9 +1,12 @@
 //! The state of epics and stories in PostgreSQL: moves are events, applied in one transaction.
 
 mod apply;
+mod listen;
 mod read;
 mod rows;
+mod verify;
 
+pub use listen::StateListener;
 use loom_core::state::{Actor, Cause, EpicState, ItemRef, ItemStatus, StoryState};
 use sqlx::PgPool;
 use time::OffsetDateTime;

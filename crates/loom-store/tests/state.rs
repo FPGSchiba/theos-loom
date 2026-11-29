@@ -372,3 +372,186 @@ async fn identity_is_fixed_by_the_first_event() {
     assert_eq!(events.len(), 1);
     db.drop_db().await.unwrap();
 }
+
+async fn run_mixed(store: &StateStore) -> Result<(), StoreError> {
+    use StoryState::{Blocked, Implementing, InReview, Merged, Queued, Refined, Refining};
+    let mut n = 0;
+    let mut key = || {
+        n += 1;
+        format!("m{n}")
+    };
+    for to in [
+        EpicState::Intake,
+        EpicState::Active,
+        EpicState::Blocked,
+        EpicState::Active,
+        EpicState::Done,
+        EpicState::Intake,
+        EpicState::Active,
+    ] {
+        store.apply(&epic_move("ED-1", to, &key())).await?;
+    }
+    let paths: [(&str, &[StoryState]); 3] = [
+        (
+            "ED-2",
+            &[
+                Queued,
+                Refining,
+                Refined,
+                Implementing,
+                Blocked,
+                Implementing,
+            ],
+        ),
+        ("ED-3", &[Queued, Refining, Queued, Refining]),
+        (
+            "ED-4",
+            &[Queued, Refining, Refined, Implementing, InReview, Merged],
+        ),
+    ];
+    for (story, path) in paths {
+        for to in path {
+            store
+                .apply(&story_move(story, Some("ED-1"), *to, &key()))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn rebuild_equals_current_after_a_mixed_run() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    run_mixed(&store).await.unwrap();
+    for (kind, key) in [
+        (ItemKind::Epic, "ED-1"),
+        (ItemKind::Story, "ED-2"),
+        (ItemKind::Story, "ED-3"),
+        (ItemKind::Story, "ED-4"),
+    ] {
+        let current = store.current(PROJECT, kind, key).await.unwrap().unwrap();
+        let rebuilt = store.rebuild(PROJECT, kind, key).await.unwrap();
+        assert_eq!(rebuilt, Some(current.status), "{key}");
+    }
+    assert_eq!(
+        store
+            .rebuild(PROJECT, ItemKind::Story, "nope")
+            .await
+            .unwrap(),
+        None
+    );
+    store.verify().await.unwrap();
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn verify_finds_a_tampered_row() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    run_mixed(&store).await.unwrap();
+    sqlx::query("update current_state set state = 'refined' where key = 'ED-3'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = store.verify().await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Diverged { item, .. } if item.contains("ED-3")),
+        "{err:?}"
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn corrupt_state_name() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    run_mixed(&store).await.unwrap();
+    sqlx::query("update current_state set state = 'archived' where key = 'ED-3'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let check = |err: StoreError| {
+        assert!(
+            matches!(&err, StoreError::Corrupt { item, detail }
+                if item.contains("ED-3") && detail.contains("archived")),
+            "{err:?}"
+        );
+    };
+    check(
+        store
+            .current(PROJECT, ItemKind::Story, "ED-3")
+            .await
+            .unwrap_err(),
+    );
+    check(store.verify().await.unwrap_err());
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn snapshot_is_per_project() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    for project in ["a", "b"] {
+        for (key, to) in [("S-2", StoryState::Queued), ("S-1", StoryState::Queued)] {
+            let mut request = story_move(key, None, to, &format!("{project}-{key}"));
+            request.item.project = project.into();
+            store.apply(&request).await.unwrap();
+        }
+    }
+    let mut epic = epic_move("E-1", EpicState::Intake, "ae");
+    epic.item.project = "a".into();
+    store.apply(&epic).await.unwrap();
+    let snapshot = store.snapshot("a").await.unwrap();
+    assert!(snapshot.iter().all(|s| s.item.project == "a"));
+    let keys: Vec<_> = snapshot.iter().map(|s| s.item.key.as_str()).collect();
+    assert_eq!(keys, ["E-1", "S-1", "S-2"]);
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-02.2
+#[tokio::test]
+async fn listener_reports_reconnect() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    let mut listener = store.listener().await.unwrap();
+    let mut request = story_move("S-1", None, StoryState::Queued, "one");
+    request.item.project = "a".into();
+    store.apply(&request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.as_deref(), Some("a"));
+
+    let killed: (i64,) = sqlx::query_as(
+        "select count(pg_terminate_backend(pid)) from pg_stat_activity \
+         where datname = current_database() and pid <> pg_backend_pid() \
+         and query ilike 'listen%'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(killed.0, 1);
+    let lost = tokio::time::timeout(Duration::from_secs(10), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lost, None);
+
+    let mut again = story_move("S-2", None, StoryState::Queued, "two");
+    again.item.project = "a".into();
+    store.apply(&again).await.unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.as_deref(), Some("a"));
+    // The pool waits for the listener's connection when it closes.
+    drop(listener);
+    db.drop_db().await.unwrap();
+}
