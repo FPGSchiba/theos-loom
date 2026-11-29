@@ -6,6 +6,7 @@ mod error;
 mod migrate;
 mod price_list;
 mod raw_stream;
+pub mod state;
 pub mod testing;
 
 pub use error::StoreError;
