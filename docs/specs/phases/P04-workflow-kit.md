@@ -66,7 +66,7 @@ a real model is built in P04 and run once after its review.
   against the pinned kit; the live test (ignored by default) and its stub decider; READMEs.
 - **A protected companion PR** in theos-loom: `uv` pinned in `gate/tools.toml` and installed in CI,
   because the TU-04.2 test runs the PO's own `tickets.py` (§5.7).
-- **Decisions 0027–0031** (protected, in their own PR).
+- **Decisions 0027–0030** (protected, in their own PR).
 
 **Out:**
 - Serving `ask_decider`, the stand-in decider, building the worker image with the `loom` binary

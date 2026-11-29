@@ -38,6 +38,8 @@ Questions to the decider (Jann):
 | 8 | Where does the kit's checking logic live (hook decisions, end-of-run checks, keys for sliced stories): in Loom's binary behind one-line kit shims, or in Python scripts in the fork? | In Loom's binary (`loom kit hook <event>`); P05's worker image carries `loom`. | 0029 |
 | 9 | (builder check) superpowers' skills call each other as `superpowers:<skill>`, but inside the kit they are `loom-kit:<skill>`. Rename the references mechanically in the copy, map them in the overlay, or ship superpowers as a second plugin? | The copy script renames `superpowers:` → `loom-kit:` and nothing else; the check compares with the tag plus that rename. | 0028 |
 | 10 | (spec review, raised by Jann) R-l: nothing in code saw whether the implementer skipped the final whole-branch review. Can it present evidence? | Yes: the hook denies a subagent start built from superpowers' final-review template and logs every subagent start; the implementer check reports from the log (R-u). Jann rates the risk low. | 0029 |
+| 11 | Approve the phase spec. | Approved (after question 10). | – |
+| 12 | Approve the plan, and the creation of `FPGSchiba/bmad-method` on GitHub in Task A1. | Both approved. | 0030 |
 
 ## Step 2: Implement
 
