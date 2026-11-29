@@ -42,6 +42,10 @@ Unknown front-matter and settings keys are errors that name the file and the key
   `Layer`. A directive marked `Contradicts:` is still returned (with `contradicts` set).
 - `DependencyGraph::of(&PlanningRepo)`: the graph of epics and stories (`nodes`, `waits_for`,
   `path_of`, `cycles`).
+- `mirror::render(items, repo) -> BTreeMap<String, String>`: renders the `_state/` mirror files
+  (path to content) from a snapshot of item states. It renders only items still in the repo, and
+  only the repo's project. It is deterministic: the same input gives the same files.
+  `loom`'s state sync writes them.
 - `schema::schemas()` and `schema::write_schemas(dir)`: the schemas, see below.
 
 ## Check rules
