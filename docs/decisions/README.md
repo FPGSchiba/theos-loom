@@ -36,3 +36,7 @@ its precedents the same way (umbrella §5.4).
 | 2026-11-28 | Every epic and story has a project-unique key; criteria ids are key plus number; `needs` holds cross-component prerequisites: [0024](0024-keys-criteria-ids-and-cross-component-needs.md). |
 | 2026-11-28 | A board move edits the one field it changes; TU-20.3 reworded: [0025](0025-board-moves-edit-one-field.md). |
 | 2026-11-28 | A run's clone copies the mirror's objects instead of hard-linking them (amends 0012): [0026](0026-clone-without-hard-links.md). |
+| 2026-11-29 | The epic and story transitions; a blocked item remembers where it was: [0027](0027-epic-and-story-transitions.md). |
+| 2026-11-29 | `cargo xtask db` starts a throwaway PostgreSQL for the local gate: [0028](0028-xtask-db-helper.md). |
+| 2026-11-29 | Run records and run events go to PostgreSQL in P05: [0029](0029-run-records-in-p05.md). |
+| 2026-11-29 | Events are the truth; crash points prove restarts; the mirror is regenerated: [0030](0030-state-store-design.md). |
