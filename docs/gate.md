@@ -46,13 +46,23 @@ same verdicts as CI (`commit-msg` and `secrets` look at the commits since `main`
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | `docs` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` |
 | `deny` | `cargo deny --locked check` (licences, advisories, bans, sources) |
-| `test` | `cargo nextest run --workspace --locked` (profile `ci` in CI, `default` locally) and `cargo test --doc --workspace --locked`. Every test runs, there is no slow-test split. Tests that need PostgreSQL use `LOOM_TEST_DATABASE_URL` (a throwaway database, never the real one). |
-| `coverage` | `cargo xtask coverage`: per-crate line coverage at or above the floor in `gate/thresholds.toml`, and no crate drops more than the allowed amount below `main` (§3) |
+| `test` | `cargo nextest run --workspace --locked` (profile `ci` in CI, `default` locally) and `cargo test --doc --workspace --locked`. Every test runs, there is no slow-test split. Tests that need PostgreSQL use `LOOM_TEST_DATABASE_URL` (a throwaway database, never the real one); when it is unset, the part starts a throwaway PostgreSQL itself (`cargo xtask db`, below) and removes it when it ends. |
+| `coverage` | `cargo xtask coverage`: per-crate line coverage at or above the floor in `gate/thresholds.toml`, and no crate drops more than the allowed amount below `main` (§3); its tests get a database as `test`'s do |
 | `ui` | `cargo xtask ui` in `web/`: `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm exec tsc -b` (which type-checks every `.ts`/`.tsx` file under `web/` outside dot-folders and dot-files, tests included, through `web/tsconfig.app.json` and `web/tsconfig.node.json`), `pnpm exec eslint . --max-warnings 0` and `pnpm exec vitest run` (which runs only `*.test` and `*.spec` `.ts`/`.tsx` files outside dot-folders, dot-files, `node_modules` and `dist`, so every test that runs is type-checked; `.mts`/`.cts` tests and tests in dot-folders or dot-files are not run). It never runs a `package.json` script (the install passes `--ignore-scripts`, so no lifecycle script runs), because a script is unprotected text. `web/eslint.config.js` sets `noInlineConfig` and `reportUnusedDisableDirectives: "error"`, so no `eslint-disable` comment switches a rule off. |
 | `ac-trace` | `cargo xtask ac-trace`: every acceptance criterion of the PR's phase has at least one test tagged `AC: <id>`; no tag names an unknown criterion (§4) |
 | `pr-title` | `cargo xtask pr-title`: the title is a Conventional Commit ending with `(PNN)`, `(gate)` or `(docs)` (`CONTRIBUTING.md` §3) |
 | `pr-body` | `cargo xtask pr-body`: the PR description has every section of the template, filled |
 | `approval` | fails while the PR touches a protected path and lacks the label `approved` (§5) |
+
+`cargo xtask db up` starts a throwaway `postgres:18` container in Docker or Podman (Docker first, by
+`PATH`), pinned by digest under `[images]` in `gate/tools.toml`, on a free port of `127.0.0.1` that
+the runtime chooses, with the label `loom.xtask=db`. It waits until the database accepts
+connections and prints `LOOM_TEST_DATABASE_URL=<url>`; `cargo xtask db down` removes every
+container with that label. The `test` and `coverage` parts do the same on their own when
+`LOOM_TEST_DATABASE_URL` is unset: they pass the URL to their child commands only, and remove the
+container when they end, also when they fail. When the variable is set (CI), nothing is started.
+With neither the variable nor a runtime the part fails and says so; it never skips tests. The
+`tools` part checks for a runtime only when `test` or `coverage` runs and the variable is unset.
 
 `pr-title` and `pr-body` run together as `cargo xtask pr`, through the same runner as the gate: one
 table, one summary, and both always run.
