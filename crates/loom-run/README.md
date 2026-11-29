@@ -109,3 +109,39 @@ cargo test -p loom-run   # every test of the crate, the fake CLI included
 
 Run them as your normal user, never with `sudo`: the runtime refuses a Podman that is not
 rootless. The first run pulls the pinned test images (Debian and Squid), which takes a while.
+
+## Running the live test
+
+`tests/kit_live.rs` runs a real Claude Code refiner and implementer on a sandbox story with the
+pinned workflow kit (phase P04, decision 0027). Both cases are `#[ignore]`d: they spend usage and
+need a Claude login, rootless Podman, network and PostgreSQL. Nothing in CI runs them; Jann runs
+them by hand on a Linux box (or WSL) after the review:
+
+```sh
+export CLAUDE_CODE_OAUTH_TOKEN=...            # from `claude setup-token`, passed by name
+export LOOM_TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres
+cargo build -p loom                           # the `loom` binary the shims call
+cargo nextest run -p loom-run --run-ignored only kit_live
+```
+
+What it builds and mounts:
+
+- **The stub `ask_decider` server** is the example `examples/stub_decider.rs` (an `rmcp` stdio
+  server, `rmcp` is a dev-dependency only). It is an example, like the fake CLI, so
+  `cargo build --tests` and `cargo nextest` build it without a feature flag. Its input schema is
+  `loom_core::kit::AskDecider`; it answers `Approved` to an approval and `Answered` to a
+  question, always `decided_by: stand-in`, and appends each call as a JSON line to
+  `STUB_DECIDER_LOG` (the test sets it to `/work/.git/loom/ask-decider.jsonl`). The reply logic
+  is the plain function in `tests/support/decider_reply.rs`, tested in `tests/stub_decider.rs`.
+- **The image** is built by the test from `tests/fixtures/live/Containerfile`: P03's test image
+  (same Debian digest) plus `git`, `curl` and Claude's native installer, under a user whose uid is
+  yours (`--build-arg UID=$(id -u)`), tagged `localhost/loom-kit-live:1`. `loom`, the stub decider
+  and a stub `gh` (`tests/fixtures/live/gh.sh`, records every call) are mounted read-only into
+  `/usr/local/bin` through the run's `mounts`, not copied into the image, so the runtime needs no
+  change.
+- **The `loom` binary** is `target/<profile>/loom`, or the file `LOOM_LIVE_BIN` names. It runs
+  in a Debian trixie container, so it must be built against a glibc no newer than trixie's (2.41):
+  build it on the same Debian base, or set `LOOM_LIVE_BIN` to a musl build
+  (`cargo build -p loom --target x86_64-unknown-linux-musl`).
+- The run keeps its clone (`keep_run_dirs`); the test prints its path, the dispatch log, the
+  stub decider's calls and the stub `gh`'s calls, so a failure can be read afterwards.
