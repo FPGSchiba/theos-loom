@@ -75,11 +75,11 @@ of memory); from then on targeted local checks and CI.
 
 ## Verdict
 
-- **Would Jann have merged it as is?** yes / with changes / no
-- Why:
+- **Would Jann have merged it as is?** yes (after #16, which holds decision 0026)
+- Why: no further reason given.
 
 ## Totals
 
 | Tokens | Cost | Wall time | Jann's time |
 |---|---|---|---|
-| | | | |
+| n/a: only step 1 has numbers (Opus 12.6M incl. cache / 107.4k out); steps 2 and 3 await `/cost` | n/a: step 1 $6.66; steps 2 and 3 await `/cost` | about 50 min refine + 2 h 42 min implement + about 2 h 25 min review loop | n/a: not measured |
