@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 use loom_core::kit::{Brief, ENV_BRIEF, ENV_ROLE, Role};
+use loom_run::check::Report;
 use loom_run::hook::{self, Event, HookEnv};
 
 use crate::cli::{HookEvent, KitCommand};
@@ -44,8 +45,18 @@ fn event_of(event: HookEvent) -> Event {
 /// the hook itself becomes a denial or block; without a role the hook prints nothing.
 fn hook_cmd(event: HookEvent, stdin: &mut impl Read, out: &mut impl Write) -> u8 {
     let event = event_of(event);
-    let text = hook_text(event, role_from_env(env::var(ENV_ROLE)), stdin);
-    if let Err(e) = write!(out, "{text}") {
+    let text = hook_text(
+        event,
+        role_from_env(env::var(ENV_ROLE)),
+        env::current_dir(),
+        stdin,
+    );
+    emit(out, &text)
+}
+
+/// Writes the hook's output; a failure to write is logged and the hook still exits 0.
+fn emit(out: &mut impl Write, text: &str) -> u8 {
+    if let Err(e) = write!(out, "{text}").and_then(|()| out.flush()) {
         tracing::warn!("cannot write the hook output: {e}");
     }
     OK
@@ -66,7 +77,12 @@ fn role_from_env(var: Result<String, env::VarError>) -> Result<Option<Role>, Str
 
 /// What the hook prints. Every failure of the hook's own plumbing is a denial or block in worker
 /// mode and silence otherwise.
-fn hook_text(event: Event, role: Result<Option<Role>, String>, stdin: &mut impl Read) -> String {
+fn hook_text(
+    event: Event,
+    role: Result<Option<Role>, String>,
+    cwd: std::io::Result<PathBuf>,
+    stdin: &mut impl Read,
+) -> String {
     let role = match role {
         Ok(role) => role,
         Err(reason) => return hook::unusable(event, &reason).stdout,
@@ -83,7 +99,7 @@ fn hook_text(event: Event, role: Result<Option<Role>, String>, stdin: &mut impl 
     if let Err(e) = stdin.read_to_end(&mut input) {
         return fail(format!("cannot read stdin: {e}"));
     }
-    let work = match env::current_dir() {
+    let work = match cwd {
         Ok(work) => work,
         Err(e) => return fail(format!("cannot read the working directory: {e}")),
     };
@@ -111,24 +127,27 @@ fn check(
         }
     };
     match loom_run::check::run(role, &brief, work) {
-        Ok(report) => {
-            for failure in &report.failures {
-                writeln!(out, "fail: {}", failure.what)?;
-            }
-            for note in &report.notes {
-                writeln!(out, "note: {note}")?;
-            }
-            Ok(if report.failures.is_empty() {
-                OK
-            } else {
-                FINDINGS
-            })
-        }
+        Ok(report) => print_report(&report, out),
         Err(e) => {
             writeln!(err, "loom: {e}")?;
             Ok(UNREADABLE)
         }
     }
+}
+
+/// Prints a role check's failures and notes; the exit code is `FINDINGS` when there are failures.
+fn print_report(report: &Report, out: &mut impl Write) -> Result<u8> {
+    for failure in &report.failures {
+        writeln!(out, "fail: {}", failure.what)?;
+    }
+    for note in &report.notes {
+        writeln!(out, "note: {note}")?;
+    }
+    Ok(if report.failures.is_empty() {
+        OK
+    } else {
+        FINDINGS
+    })
 }
 
 fn read_brief(path: &Path) -> Result<Brief> {
@@ -191,6 +210,8 @@ fn write_schemas(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 mod tests {
     use std::ffi::OsString;
 
+    use loom_run::check::Failure;
+
     use super::*;
 
     #[test]
@@ -207,7 +228,12 @@ mod tests {
     #[test]
     fn an_unusable_role_denies_on_every_event() {
         for event in [Event::SessionStart, Event::PreToolUse, Event::Stop] {
-            let text = hook_text(event, Err("bad".into()), &mut std::io::empty());
+            let text = hook_text(
+                event,
+                Err("bad".into()),
+                Ok(PathBuf::new()),
+                &mut std::io::empty(),
+            );
             assert!(text.contains("bad"), "{text}");
         }
     }
@@ -220,11 +246,75 @@ mod tests {
                 Err(std::io::Error::other("broken"))
             }
         }
-        let text = hook_text(Event::PreToolUse, Ok(Some(Role::Refiner)), &mut Broken);
+        let cwd = || Ok(PathBuf::new());
+        let text = hook_text(
+            Event::PreToolUse,
+            Ok(Some(Role::Refiner)),
+            cwd(),
+            &mut Broken,
+        );
         assert!(
             text.contains("deny") && text.contains("cannot read stdin"),
             "{text}"
         );
-        assert_eq!(hook_text(Event::Stop, Ok(None), &mut Broken), "");
+        assert_eq!(hook_text(Event::Stop, Ok(None), cwd(), &mut Broken), "");
+    }
+
+    #[test]
+    fn a_missing_working_directory_denies_in_worker_mode_and_is_silent_without_a_role() {
+        let lost = || Err(std::io::Error::other("gone"));
+        let text = hook_text(
+            Event::Stop,
+            Ok(Some(Role::Refiner)),
+            lost(),
+            &mut std::io::empty(),
+        );
+        assert!(text.contains("cannot read the working directory"), "{text}");
+        assert_eq!(
+            hook_text(Event::Stop, Ok(None), lost(), &mut std::io::empty()),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_hook_output_that_cannot_be_written_still_exits_0() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("full"))
+            }
+        }
+        assert_eq!(emit(&mut Full, "{}"), OK);
+    }
+
+    #[test]
+    fn a_report_prints_failures_and_notes_and_exits_by_the_failures() {
+        let mut passing = Vec::new();
+        let report = Report {
+            failures: Vec::new(),
+            notes: vec!["two reviews".to_owned()],
+        };
+        assert_eq!(print_report(&report, &mut passing).ok(), Some(OK));
+        assert_eq!(
+            String::from_utf8_lossy(&passing),
+            "note: two reviews
+"
+        );
+        let mut failing = Vec::new();
+        let report = Report {
+            failures: vec![Failure {
+                what: "no plan".to_owned(),
+            }],
+            notes: Vec::new(),
+        };
+        assert_eq!(print_report(&report, &mut failing).ok(), Some(FINDINGS));
+        assert_eq!(
+            String::from_utf8_lossy(&failing),
+            "fail: no plan
+"
+        );
     }
 }

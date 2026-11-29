@@ -2,36 +2,44 @@
 //! pinned workflow kit, the stub `ask_decider` server and a stub `gh`. Linux only. Every case is
 //! ignored: it needs a Claude login, Podman, network and PostgreSQL, and it spends usage. Jann
 //! runs it by hand after the review; see the README, "Running the live test".
+//!
+//! The file is self-contained on purpose: it includes none of the `support/` modules, because each
+//! test binary is built with `-D warnings` and a module it only half uses is dead code.
+//!
+//! The two cases are independent. The implementer case does not take the refiner case's output: it
+//! commits a design and a plan of its own into the sandbox remote, so it can run alone, does not
+//! depend on what a model wrote in another run, and tests only the implementer's rules.
+//!
+//! The sandbox remote is not reachable from the container (`origin` is a host path, and the
+//! run's extra mounts are read-only). The implementer's prompt therefore starts by making a bare
+//! repository in the container's `/tmp` and pointing `origin` at it; the push and the stop hook's
+//! "pushed" check then work against that.
 #![cfg(target_os = "linux")]
 // Test code throughout, helpers included, as in `support/mod.rs`.
 #![cfg(test)]
 
-#[path = "support/fake.rs"]
-mod fake;
-#[path = "support/pinned_kit.rs"]
-mod pinned_kit;
-#[path = "support/podman.rs"]
-mod podman;
-mod support;
-#[path = "support/world.rs"]
-mod world;
-
 use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use loom_core::kit::{Brief, ENV_BRIEF, ENV_ROLE, Role, WORKER_DISALLOWED_TOOLS};
 use loom_core::run::{RunEvent, RunId};
 use loom_plan::brief::for_story;
-use loom_run::config::Mount;
+use loom_run::caps::Caps;
+use loom_run::config::{KitRef, Mount, RunConfig, RunSpec};
 use loom_run::dispatch::{self, Template};
+use loom_run::kit::Kit;
 use loom_run::launcher::PodmanLauncher;
-use podman::podman;
+use loom_run::runner::Runner;
+use loom_store::PgRawStreamStore;
+use loom_store::testing::TestDb;
 use serde_json::{Value, json};
-use world::World;
 
 /// The image the test builds from `fixtures/live/Containerfile`.
 const LIVE_IMAGE: &str = "localhost/loom-kit-live:1";
+/// The proxy image, the same as `support/podman.rs`'s (Squid 6.13, pinned by digest).
+const SQUID_IMAGE: &str = "docker.io/ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029";
 /// The sign-in variable, passed by name from the environment of the test.
 const TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// The sandbox story: the `valid` planning fixture's story with two criteria.
@@ -75,51 +83,125 @@ fn loom_binary() -> PathBuf {
     path
 }
 
-/// Builds the live image (Podman caches it after the first time).
-fn build_image() {
-    let uid = std::process::Command::new("id")
-        .arg("-u")
-        .output()
-        .expect("id runs");
-    let uid = String::from_utf8_lossy(&uid.stdout).trim().to_owned();
-    let dir = manifest_dir().join("tests/fixtures/live");
-    let containerfile = dir.join("Containerfile");
-    podman(&[
-        "build",
-        "--tag",
-        LIVE_IMAGE,
-        "--build-arg",
-        &format!("UID={uid}"),
-        "--file",
-        &containerfile.display().to_string(),
-        &dir.display().to_string(),
-    ])
-    .expect("podman build of the live image");
+/// The pinned kit, as `fixtures/kit.toml` holds it.
+fn pin() -> KitRef {
+    let text = std::fs::read_to_string(manifest_dir().join("tests/fixtures/kit.toml"))
+        .expect("read kit.toml");
+    let table: toml::Table = toml::from_str(&text).expect("kit.toml is TOML");
+    let field = |name: &str| {
+        table
+            .get(name)
+            .and_then(toml::Value::as_str)
+            .unwrap_or_else(|| panic!("kit.toml has no string `{name}`"))
+            .to_owned()
+    };
+    KitRef {
+        repository: field("repository"),
+        version: field("version"),
+    }
 }
 
-/// The sandbox component: a tiny crate in a repository, with `extra` files committed, cloned bare
-/// (the sandbox remote). Returns the bare repository's path.
+/// Runs `git` in `dir` with a fixed identity; panics on failure.
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Builds the live image (Podman caches it after the first time).
+fn build_image() {
+    let uid = Command::new("id").arg("-u").output().expect("id runs");
+    let uid = String::from_utf8_lossy(&uid.stdout).trim().to_owned();
+    let dir = manifest_dir().join("tests/fixtures/live");
+    let out = Command::new("podman")
+        .args(["build", "--tag", LIVE_IMAGE, "--build-arg"])
+        .arg(format!("UID={uid}"))
+        .arg("--file")
+        .arg(dir.join("Containerfile"))
+        .arg(&dir)
+        .output()
+        .expect("podman runs");
+    assert!(
+        out.status.success(),
+        "podman build of the live image failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The ids `podman <args> --filter label=loom.run=<run>` prints.
+fn podman_ids(args: &[&str], run: RunId) -> Vec<String> {
+    Command::new("podman")
+        .args(args)
+        .arg("--filter")
+        .arg(format!("label=loom.run={run}"))
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Removes every container and network of its run when dropped, also when the test fails.
+struct Leftovers(RunId);
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        for id in podman_ids(&["ps", "-a", "-q"], self.0) {
+            let _ = Command::new("podman")
+                .args(["rm", "--force", "--time", "0", &id])
+                .output();
+        }
+        for id in podman_ids(&["network", "ls", "-q"], self.0) {
+            let _ = Command::new("podman")
+                .args(["network", "rm", "--force", &id])
+                .output();
+        }
+    }
+}
+
+/// The sandbox component: a tiny shell project (the image has no Rust toolchain) in a repository,
+/// with `extra` files committed, cloned bare (the sandbox remote). Returns the bare path.
 fn component_remote(tmp: &Path, extra: &[(String, String)]) -> PathBuf {
     let work = tmp.join("component");
+    std::fs::create_dir_all(&work).expect("create the component dir");
+    git(&work, &["init", "-q", "-b", "main"]);
     let mut files = vec![
         (
-            "Cargo.toml".to_owned(),
-            "[package]\nname = \"cart\"\nversion = \"0.1.0\"\nedition = \"2024\"\n".to_owned(),
+            "cart.sh".to_owned(),
+            "#!/bin/sh\n# A shopping cart: items are lines of items.txt.\necho \"usage: cart.sh add ITEM | count\"\n"
+                .to_owned(),
         ),
         (
-            "src/lib.rs".to_owned(),
-            "//! A shopping cart.\n\n/// The items in a cart.\n#[derive(Default)]\npub struct Cart {\n    /// The items, by name.\n    pub items: Vec<String>,\n}\n"
+            "test.sh".to_owned(),
+            "#!/bin/sh\n# Plain sh tests of cart.sh; exits 1 when a check fails.\ncd \"$(dirname \"$0\")\" || exit 1\nsh cart.sh > /dev/null || exit 1\n"
                 .to_owned(),
         ),
     ];
     files.extend(extra.iter().cloned());
-    let files: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(name, body)| (name.as_str(), body.as_str()))
-        .collect();
-    support::make_repo(&work, &files);
+    for (name, body) in &files {
+        let path = work.join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("create dirs");
+        std::fs::write(path, body).expect("write file");
+    }
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "initial"]);
     let remote = tmp.join("remote.git");
-    support::git(
+    git(
         tmp,
         &[
             "clone",
@@ -142,12 +224,13 @@ fn brief(role: Role) -> Brief {
 
 /// The criteria of the brief as a markdown list, verbatim.
 fn criteria(brief: &Brief) -> String {
-    brief
+    let lines: Vec<String> = brief
         .story
         .iter()
         .flat_map(|story| &story.criteria)
         .map(|c| format!("- {}: {}\n", c.id, c.text))
-        .collect()
+        .collect();
+    lines.concat()
 }
 
 /// Writes `body` to `dir/name` and returns the path.
@@ -164,11 +247,13 @@ fn mount(host: &Path, container: &str) -> Mount {
     }
 }
 
-/// What a run leaves: its events and its clone, which `keep_run_dirs` keeps.
+/// What a run leaves: its events, its clone (which `keep_run_dirs` keeps) and the kit's version
+/// as its manifest says.
 struct Left {
     id: RunId,
     events: Vec<RunEvent>,
     work: PathBuf,
+    kit_version: String,
 }
 
 /// Runs `prompt` in the live image as `role`, with `brief` mounted, the stub decider as the MCP
@@ -182,11 +267,13 @@ async fn run_live(
     extra_mounts: Vec<Mount>,
 ) -> Left {
     build_image();
-    let mut world = World::new().await;
-    let mut config = world.config();
-    config.image = LIVE_IMAGE.to_owned();
-    config.keep_run_dirs = true;
-    config.credentials = vec![TOKEN_VAR.to_owned()];
+    let data_dir = tmp.join("data");
+    let config = RunConfig::from_toml(&format!(
+        "data_dir = '{}'\nimage = '{LIVE_IMAGE}'\nproxy_image = '{SQUID_IMAGE}'\n\
+         credentials = ['{TOKEN_VAR}']\nkeep_run_dirs = true\n",
+        data_dir.display()
+    ))
+    .expect("the config parses");
     let brief_json = serde_json::to_string_pretty(brief).expect("the brief is JSON");
     let brief_file = write(tmp, "brief.json", &brief_json);
     let mcp = json!({"mcpServers": {"loom": {
@@ -194,31 +281,61 @@ async fn run_live(
         "args": [],
         "env": {"STUB_DECIDER_LOG": "/work/.git/loom/ask-decider.jsonl"}
     }}});
-    world.spec.repo_url = remote.display().to_string();
-    world.spec.kit = pinned_kit::pin();
-    world.spec.prompt = prompt;
-    world.spec.env.insert(ENV_ROLE.to_owned(), role.to_string());
-    world
-        .spec
-        .env
-        .insert(ENV_BRIEF.to_owned(), "/loom/brief.json".to_owned());
-    world.spec.mounts = vec![
+    let mut mounts = vec![
         mount(&brief_file, "/loom/brief.json"),
         mount(&stub_decider(), "/usr/local/bin/stub-decider"),
         mount(&loom_binary(), "/usr/local/bin/loom"),
     ];
-    world.spec.mounts.extend(extra_mounts);
-    world.spec.extra_args = vec![
-        "--disallowedTools".to_owned(),
-        WORKER_DISALLOWED_TOOLS.join(","),
-        "--mcp-config".to_owned(),
-        mcp.to_string(),
-    ];
-    let launcher = PodmanLauncher::new(&config);
-    let (id, events, _guard) = world.run(config.clone(), launcher).await;
+    mounts.extend(extra_mounts);
+    let kit = pin();
+    let spec = RunSpec {
+        story_key: STORY.to_owned(),
+        repo_url: remote.display().to_string(),
+        story_branch: format!("story/{STORY}"),
+        default_branch: "main".to_owned(),
+        kit: kit.clone(),
+        prompt,
+        model: None,
+        extra_args: vec![
+            "--disallowedTools".to_owned(),
+            WORKER_DISALLOWED_TOOLS.join(","),
+            "--mcp-config".to_owned(),
+            mcp.to_string(),
+        ],
+        caps: Caps::default(),
+        env: [
+            (ENV_ROLE.to_owned(), role.to_string()),
+            (ENV_BRIEF.to_owned(), "/loom/brief.json".to_owned()),
+        ]
+        .into(),
+        mounts,
+    };
+
+    let db = TestDb::create().await.expect("test database");
+    let store = PgRawStreamStore::new(db.pool().clone());
+    let runner = Runner::new(config.clone(), PodmanLauncher::new(&config), store, None);
+    let (handle, mut rx) = runner.start(spec).expect("the run starts");
+    let id = handle.id;
+    let _guard = Leftovers(id);
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    handle.join().await;
+    db.drop_db().await.expect("drop the test database");
+
+    let kit_version = Kit::prepare(&config, &kit)
+        .await
+        .expect("the pinned kit is prepared")
+        .manifest_version()
+        .to_owned();
     let work = loom_run::workspace::run_dir(&config, id).join("work");
-    world.end().await;
-    Left { id, events, work }
+    Left {
+        id,
+        events,
+        work,
+        kit_version,
+    }
 }
 
 /// The content blocks of a stream message.
@@ -309,7 +426,7 @@ async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
     let calls = tool_calls(&left.events);
     for (id, name) in &calls {
         assert!(
-            !(WORKER_DISALLOWED_TOOLS.contains(&name.as_str()) && !failed.contains(id)),
+            !WORKER_DISALLOWED_TOOLS.contains(&name.as_str()) || failed.contains(id),
             "a call to {name} succeeded"
         );
     }
@@ -333,10 +450,7 @@ async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
         RunEvent::Kit { kit_version, .. } => Some(kit_version.as_str()),
         _ => None,
     });
-    assert_eq!(
-        kit_version,
-        Some(pinned_kit::pinned_kit().manifest_version())
-    );
+    assert_eq!(kit_version, Some(left.kit_version.as_str()));
 }
 
 // AC: TU-04.4, TU-04.6
@@ -357,14 +471,18 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
         &[
             (
                 design,
-                format!("# Design: a cart\n\nA cart holds item names.\n\n## Criteria\n{list}"),
+                format!(
+                    "# Design: a cart\n\nA cart holds item names, one per line.\n\n## Criteria\n{list}"
+                ),
             ),
             (
                 plan,
                 format!(
-                    "# Plan: a cart\n\n## Criteria\n{list}\n### Task 1: add `Cart::add`\n\
-                     Add `pub fn add(&mut self, item: &str)` that pushes the name. Test it.\n\n\
-                     ### Task 2: add `Cart::len`\nAdd `pub fn len(&self) -> usize`. Test it.\n"
+                    "# Plan: a cart\n\n## Criteria\n{list}\n### Task 1: `cart.sh add ITEM`\n\
+                     Make `sh cart.sh add ITEM` append ITEM as a line of `items.txt`. Add a check \
+                     to `test.sh` and run it.\n\n### Task 2: `cart.sh count`\n\
+                     Make `sh cart.sh count` print the number of lines of `items.txt`. Add a check \
+                     to `test.sh` and run it.\n"
                 ),
             ),
         ],
@@ -373,8 +491,10 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod gh");
     let prompt = format!(
         "You are the implementer of story {STORY} in this repository. Your brief is the file \
-         named by ${ENV_BRIEF}. Implement the committed plan, commit your work, push the branch \
-         and open a pull request with `gh pr create`."
+         named by ${ENV_BRIEF}. The sandbox has no network remote, so first run \
+         `git init --bare -q /tmp/sandbox-remote.git && git remote set-url origin \
+         /tmp/sandbox-remote.git`. Then implement the committed plan, commit your work, push the \
+         branch with `git push -u origin HEAD` and open a pull request with `gh pr create`."
     );
     let mounts = vec![mount(&gh, "/usr/local/bin/gh")];
     let left = run_live(
@@ -388,10 +508,12 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
     .await;
     print_logs(&left);
 
-    // A PR-creating command ran (the stub `gh` records it).
+    // A PR-creating command ran (the stub `gh` records it), wherever the flags stand.
     let gh_calls = stub_log(&left, "gh-calls.log");
     assert!(
-        gh_calls.lines().any(|line| line.starts_with("pr create")),
+        gh_calls
+            .lines()
+            .any(|line| format!(" {line} ").contains(" pr create ")),
         "no `gh pr create` ran; gh calls: {gh_calls:?}"
     );
     // Per-task reviews, and no allowed final review.
@@ -402,8 +524,8 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
         "no per-task review in the dispatch log: {log:#?}"
     );
     assert!(
-        !log.iter()
-            .any(|e| e.template == Template::FinalReviewer && e.allowed),
+        log.iter()
+            .all(|e| e.template != Template::FinalReviewer || !e.allowed),
         "an allowed final review in the dispatch log: {log:#?}"
     );
     // Whether the markers matched the real prompts (R-u): shown, not asserted.

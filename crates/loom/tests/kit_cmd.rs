@@ -258,3 +258,49 @@ fn provision_prints_the_written_paths() -> TestResult {
     }
     Ok(())
 }
+
+// AC: TU-04.6
+#[test]
+fn check_exits_2_when_the_brief_is_for_another_role() -> TestResult {
+    let dir = refined(
+        "# Plan
+",
+    )?;
+    let brief = write_brief(dir.path())?;
+    let out = loom()
+        .args(["kit", "check", "--role", "slicer", "--brief"])
+        .arg(&brief)
+        .arg("--work")
+        .arg(dir.path())
+        .output()?;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr)?.starts_with("loom: "));
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn provision_exits_2_for_a_kit_that_is_not_there() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let out = loom()
+        .args(["kit", "provision"])
+        .arg(dir.path())
+        .arg("--kit")
+        .arg(dir.path().join("no-such-kit"))
+        .output()?;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8(out.stderr)?.starts_with("loom: "));
+    Ok(())
+}
+
+// AC: TU-04.6
+#[test]
+fn schemas_exits_2_when_the_directory_is_a_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a-file");
+    fs::write(&file, "x")?;
+    let out = loom().args(["kit", "schemas"]).arg(&file).output()?;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr)?.contains("cannot write schemas"));
+    Ok(())
+}

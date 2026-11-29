@@ -136,7 +136,8 @@ What it builds and mounts:
 - **The image** is built by the test from `tests/fixtures/live/Containerfile`: P03's test image
   (same Debian digest) plus `git`, `curl` and Claude's native installer, under a user whose uid is
   yours (`--build-arg UID=$(id -u)`), tagged `localhost/loom-kit-live:1`. `loom`, the stub decider
-  and a stub `gh` (`tests/fixtures/live/gh.sh`, records every call) are mounted read-only into
+  and a stub `gh` (`tests/fixtures/live/gh.sh`, records every call, finds `pr create` wherever
+  the flags stand) are mounted read-only into
   `/usr/local/bin` through the run's `mounts`, not copied into the image, so the runtime needs no
   change.
 - **The `loom` binary** is `target/<profile>/loom`, or the file `LOOM_LIVE_BIN` names. It runs
@@ -145,3 +146,12 @@ What it builds and mounts:
   (`cargo build -p loom --target x86_64-unknown-linux-musl`).
 - The run keeps its clone (`keep_run_dirs`); the test prints its path, the dispatch log, the
   stub decider's calls and the stub `gh`'s calls, so a failure can be read afterwards.
+- **The sandbox** is a tiny shell project (`cart.sh`, `test.sh`), because the image has no Rust
+  toolchain. The refiner case refines the `valid` planning fixture's story `APP-2`. The implementer
+  case is independent of it: it commits a design and a plan of its own into the sandbox remote.
+- **The push.** `origin` of a run's clone is `repo_url`, a host path the container cannot reach,
+  and the run's extra mounts are read-only. The runtime is not changed for this; instead the
+  implementer's prompt starts with two commands that make a bare repository in the container's
+  `/tmp` and point `origin` at it (`git init --bare` and `git remote set-url`). The push and the
+  stop hook's "pushed" check then work against that repository. The prompt, not the runtime, does
+  this: a model that skips the step fails the PR check, which is a finding about the prompt.
