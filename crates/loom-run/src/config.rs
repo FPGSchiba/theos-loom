@@ -151,7 +151,7 @@ pub struct Mount {
 pub(crate) const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
 
 /// Whether a run's `env` may not set `name`: Loom sets it itself.
-fn is_reserved_env(name: &str) -> bool {
+pub(crate) fn is_reserved_env(name: &str) -> bool {
     name == "KIT_DIR" || PROXY_VARS.contains(&name)
 }
 
@@ -175,8 +175,8 @@ pub enum SpecError {
     /// An `env` name Loom sets itself or passes as a credential.
     #[error("the environment variable {0} is reserved")]
     ReservedEnvName(String),
-    /// A mount whose host path is not absolute or whose container path is not a plain
-    /// absolute path.
+    /// A mount whose host path is not absolute, not UTF-8 or contains `:` or `,`, or whose
+    /// container path is not a plain absolute path.
     #[error("invalid mount {host:?} to {container:?}")]
     BadMount {
         /// The mount's host path.
@@ -287,15 +287,15 @@ mod tests {
         }
     }
 
-    #[test]
     // AC: TU-04.5
+    #[test]
     fn a_good_env_and_mount_validate() {
         let config = RunConfig::from_toml(MINIMAL).expect("parses");
         assert_eq!(spec().validate(&config), Ok(()));
     }
 
-    #[test]
     // AC: TU-04.5
+    #[test]
     fn bad_env_names_are_refused() {
         let config =
             RunConfig::from_toml(&format!("{MINIMAL}credentials = ['GH_TOKEN']\n")).expect("c");
@@ -318,8 +318,8 @@ mod tests {
         }
     }
 
-    #[test]
     // AC: TU-04.5
+    #[test]
     fn bad_mounts_are_refused() {
         let config = RunConfig::from_toml(MINIMAL).expect("parses");
         for container in ["rel/x", "/a/../b", "/a:b", "/a,b", ""] {
@@ -342,5 +342,27 @@ mod tests {
                 "{host}"
             );
         }
+    }
+
+    // AC: TU-04.5
+    #[test]
+    fn a_non_utf8_mount_host_is_refused() {
+        #[cfg(unix)]
+        let host: std::path::PathBuf = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"/tmp/\xff").into()
+        };
+        #[cfg(windows)]
+        let host: std::path::PathBuf = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x43, 0x3A, 0x5C, 0xD800]).into()
+        };
+        let config = RunConfig::from_toml(MINIMAL).expect("parses");
+        let mut spec = spec();
+        spec.mounts[0].host = host;
+        assert!(matches!(
+            spec.validate(&config),
+            Err(SpecError::BadMount { .. })
+        ));
     }
 }

@@ -114,9 +114,9 @@ fn context(stdout: &str) -> Result<String, Box<dyn std::error::Error>> {
 
 const ROLES: [Role; 3] = [Role::Slicer, Role::Refiner, Role::Implementer];
 
+// AC: TU-04.4
 #[test]
 fn disallowed_tools_are_denied_for_every_role() -> TestResult {
-    // AC: TU-04.4
     let files = [
         ("ask-user-question.json", WORKER_DISALLOWED_TOOLS[0]),
         ("enter-plan-mode.json", WORKER_DISALLOWED_TOOLS[1]),
@@ -134,9 +134,9 @@ fn disallowed_tools_are_denied_for_every_role() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.4
 #[test]
 fn without_a_role_every_event_prints_nothing() -> TestResult {
-    // AC: TU-04.4
     let fx = Fixture::new(Role::Refiner)?;
     let env = HookEnv {
         brief: None,
@@ -156,9 +156,9 @@ fn without_a_role_every_event_prints_nothing() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.3
 #[test]
 fn removed_skills_are_denied_with_the_pointer() -> TestResult {
-    // AC: TU-04.3
     let fx = Fixture::new(Role::Refiner)?;
     let env = fx.env(Some(Role::Refiner));
     for file in ["skill-prefixed.json", "skill-bare.json"] {
@@ -177,9 +177,9 @@ fn removed_skills_are_denied_with_the_pointer() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.3
 #[test]
 fn other_tools_and_skills_are_not_decided() -> TestResult {
-    // AC: TU-04.3
     let fx = Fixture::new(Role::Refiner)?;
     for file in ["skill-allowed.json", "bash.json"] {
         let out = hook::handle(
@@ -208,9 +208,9 @@ fn prompt_of(template: Template) -> Result<String, Box<dyn std::error::Error>> {
     ))
 }
 
+// AC: TU-04.6
 #[test]
 fn implementer_final_review_is_denied_and_task_review_is_logged() -> TestResult {
-    // AC: TU-04.6
     let fx = Fixture::new(Role::Implementer)?;
     let env = fx.env(Some(Role::Implementer));
     for tool in ["Agent", "Task"] {
@@ -240,9 +240,9 @@ fn implementer_final_review_is_denied_and_task_review_is_logged() -> TestResult 
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn other_roles_may_start_any_subagent() -> TestResult {
-    // AC: TU-04.6
     let fx = Fixture::new(Role::Refiner)?;
     let input = agent_input(&fx, "Agent", &prompt_of(Template::FinalReviewer)?);
     let out = hook::handle(Event::PreToolUse, &fx.env(Some(Role::Refiner)), &input);
@@ -251,10 +251,10 @@ fn other_roles_may_start_any_subagent() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.4
+// AC: TU-04.5
 #[test]
 fn session_start_carries_overlays_criteria_and_version() -> TestResult {
-    // AC: TU-04.4
-    // AC: TU-04.5
     let fx = Fixture::new(Role::Refiner)?;
     let env = fx.env(Some(Role::Refiner));
     let out = hook::handle(Event::SessionStart, &env, &fx.input("session-start.json")?);
@@ -274,9 +274,9 @@ fn session_start_carries_overlays_criteria_and_version() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.5
 #[test]
 fn session_start_cuts_a_long_overlay_and_says_so() -> TestResult {
-    // AC: TU-04.5
     let fx = Fixture::new(Role::Refiner)?;
     let root = tempfile::tempdir()?;
     fs::create_dir_all(root.path().join("overlay"))?;
@@ -305,9 +305,9 @@ fn session_start_cuts_a_long_overlay_and_says_so() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.4
 #[test]
 fn session_start_reports_what_is_missing() -> TestResult {
-    // AC: TU-04.4
     let fx = Fixture::new(Role::Refiner)?;
     let role = Some(Role::Refiner);
     let cases = [
@@ -331,9 +331,9 @@ fn session_start_reports_what_is_missing() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn stop_blocks_three_times_then_lets_the_run_end() -> TestResult {
-    // AC: TU-04.6
     let fx = Fixture::new(Role::Refiner)?;
     let env = fx.env(Some(Role::Refiner));
     for _ in 0..3 {
@@ -356,9 +356,9 @@ fn stop_blocks_three_times_then_lets_the_run_end() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn stop_passes_when_the_check_passes() -> TestResult {
-    // AC: TU-04.6
     let fx = Fixture::new(Role::Refiner)?;
     let root = fx.dir.path();
     fs::create_dir_all(root.join("docs"))?;
@@ -393,9 +393,9 @@ fn stop_passes_when_the_check_passes() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.4
 #[test]
 fn malformed_input_in_worker_mode_denies_and_blocks() -> TestResult {
-    // AC: TU-04.4
     let fx = Fixture::new(Role::Refiner)?;
     let env = fx.env(Some(Role::Refiner));
     let bad = fs::read_to_string(hooks_dir().join("malformed.txt"))?;
@@ -414,9 +414,9 @@ fn malformed_input_in_worker_mode_denies_and_blocks() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.4
 #[test]
 fn missing_brief_in_worker_mode_denies_and_blocks() -> TestResult {
-    // AC: TU-04.4
     let fx = Fixture::new(Role::Refiner)?;
     let env = HookEnv {
         brief: None,
@@ -429,9 +429,9 @@ fn missing_brief_in_worker_mode_denies_and_blocks() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.3
 #[test]
 fn skill_names_are_normalised_and_odd_skill_input_is_denied() -> TestResult {
-    // AC: TU-04.3
     let fx = Fixture::new(Role::Refiner)?;
     let env = fx.env(Some(Role::Refiner));
     let call = |tool_input: Value| {
@@ -461,9 +461,9 @@ fn skill_names_are_normalised_and_odd_skill_input_is_denied() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn implementer_without_a_plugin_root_cannot_start_subagents() -> TestResult {
-    // AC: TU-04.6
     let fx = Fixture::new(Role::Implementer)?;
     let env = HookEnv {
         plugin_root: None,
@@ -482,9 +482,9 @@ fn implementer_without_a_plugin_root_cannot_start_subagents() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn stop_uses_the_top_level_of_the_clone_when_cwd_is_a_subdirectory() -> TestResult {
-    // AC: TU-04.6
     let fx = Fixture::new(Role::Refiner)?;
     let root = fx.dir.path();
     fs::create_dir_all(root.join("docs"))?;
@@ -527,9 +527,9 @@ fn stop_uses_the_top_level_of_the_clone_when_cwd_is_a_subdirectory() -> TestResu
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn stop_without_a_usable_counter_blocks_once_then_follows_the_cli_flag() -> TestResult {
-    // AC: TU-04.6
     let fx = Fixture::new(Role::Refiner)?;
     let not_a_repo = tempfile::tempdir()?;
     let env = fx.env(Some(Role::Refiner));
@@ -613,9 +613,9 @@ fn slicer_env(fx: &Fixture, plan: &Path) -> Result<HookEnv, Box<dyn std::error::
     Ok(fx.env(Some(Role::Slicer)))
 }
 
+// AC: TU-04.2
 #[test]
 fn slicer_stop_gives_the_new_stories_keys_before_the_check() -> TestResult {
-    // AC: TU-04.2
     let fx = Fixture::new(Role::Slicer)?;
     let plan = planning_copy()?;
     let env = slicer_env(&fx, plan.path())?;
@@ -629,9 +629,9 @@ fn slicer_stop_gives_the_new_stories_keys_before_the_check() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn slicer_stop_blocks_when_the_keys_cannot_be_assigned() -> TestResult {
-    // AC: TU-04.2
     let fx = Fixture::new(Role::Slicer)?;
     let plan = planning_copy()?;
     let epic = fs::read_to_string(plan.path().join(EPIC_FILE))?.replace(

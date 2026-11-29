@@ -183,6 +183,7 @@ async fn a_replayed_run_yields_typed_events_and_its_raw_stream() {
 }
 
 // AC: TU-03.2
+// AC: TU-04.5
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cli_is_updated_and_its_version_recorded() {
     let world = World::new().await;
@@ -195,7 +196,6 @@ async fn the_cli_is_updated_and_its_version_recorded() {
         )
         .await;
 
-    // AC: TU-04.5
     let kit = position(&events, |e| {
         matches!(e, RunEvent::Kit { version, kit_version, .. }
             if version == "v1" && kit_version == "1.2.3")

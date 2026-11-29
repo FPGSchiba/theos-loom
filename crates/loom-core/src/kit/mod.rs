@@ -45,8 +45,8 @@ pub fn schemas() -> Vec<(&'static str, schemars::Schema)> {
 mod tests {
     use super::*;
 
-    #[test]
     // AC: TU-04.4
+    #[test]
     fn worker_disallowed_tools_are_the_three() {
         assert_eq!(
             WORKER_DISALLOWED_TOOLS,
@@ -54,8 +54,8 @@ mod tests {
         );
     }
 
-    #[test]
     // AC: TU-04.3
+    #[test]
     fn removed_skills_and_pointer_are_the_r_c_values() {
         assert_eq!(REMOVED_SKILLS.len(), 6);
         assert!(

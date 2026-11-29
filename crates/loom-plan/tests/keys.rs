@@ -60,9 +60,9 @@ fn files_of(root: &Path) -> Result<FileBytes, Box<dyn std::error::Error>> {
         .collect()
 }
 
+// AC: TU-04.2
 #[test]
 fn new_stories_get_next_keys_in_build_order() -> TestResult {
-    // AC: TU-04.2
     let dir = work_copy("new-stories")?;
     let assigned = keys::assign(dir.path())?;
     let got: Vec<(&str, &str)> = assigned
@@ -91,9 +91,9 @@ fn new_stories_get_next_keys_in_build_order() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn each_epic_prefix_counts_on_its_own() -> TestResult {
-    // AC: TU-04.2
     let dir = work_copy("two-epics")?;
     let assigned = keys::assign(dir.path())?;
     let keys: Vec<&str> = assigned.iter().map(|a| a.key.as_str()).collect();
@@ -101,9 +101,9 @@ fn each_epic_prefix_counts_on_its_own() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn keyed_stories_and_all_other_bytes_stay_as_they_were() -> TestResult {
-    // AC: TU-04.2
     let dir = work_copy("new-stories")?;
     let before = files_of(dir.path())?;
     let assigned = keys::assign(dir.path())?;
@@ -126,9 +126,9 @@ fn keyed_stories_and_all_other_bytes_stay_as_they_were() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn crlf_files_get_crlf_lines() -> TestResult {
-    // AC: TU-04.2
     let dir = work_copy("new-stories")?;
     let rel = format!("{SHOP}/epic-cart/tickets/story-new-z.md");
     let path = dir.path().join(&rel);
@@ -148,9 +148,9 @@ fn crlf_files_get_crlf_lines() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn check_reports_no_missing_key_after_assign() -> TestResult {
-    // AC: TU-04.2
     let dir = work_copy("new-stories")?;
     let missing = |root: &Path| -> Result<usize, Box<dyn std::error::Error>> {
         Ok(check(&read(root)?)
@@ -164,9 +164,9 @@ fn check_reports_no_missing_key_after_assign() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn epic_without_key_is_an_error() -> TestResult {
-    // AC: TU-04.2
     let dir = work_copy("epic-without-key")?;
     let before = files_of(dir.path())?;
     let err = keys::assign(dir.path()).err().ok_or("assign must fail")?;
@@ -178,9 +178,9 @@ fn epic_without_key_is_an_error() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn highest_number_is_taken_across_the_whole_project() -> TestResult {
-    // AC: TU-04.2
     // ED-20 sits in another epic, above anything in the slicing epic (ED-4).
     let dir = work_copy("other-epic-higher")?;
     let assigned = keys::assign(dir.path())?;
@@ -189,9 +189,9 @@ fn highest_number_is_taken_across_the_whole_project() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn epic_key_without_a_countable_number_is_an_error() -> TestResult {
-    // AC: TU-04.2
     let dir = work_copy("bad-epic-key")?;
     let before = files_of(dir.path())?;
     let err = keys::assign(dir.path()).err().ok_or("assign must fail")?;

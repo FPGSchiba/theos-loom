@@ -169,9 +169,9 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    // AC: TU-04.2
     #[test]
     fn a_failing_file_leaves_the_earlier_ones_unchanged() -> TestResult {
-        // AC: TU-04.2
         let dir = tempfile::tempdir()?;
         let good = "---\nid: 1\n---\n\nbody\n";
         fs::write(dir.path().join("a.md"), good)?;

@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::child::Children;
 use super::{BoxFuture, Exec, LaunchContext, LaunchError, Launcher, Session};
-use crate::config::{PROXY_VARS, RunConfig, is_env_name};
+use crate::config::{PROXY_VARS, RunConfig, is_env_name, is_reserved_env};
 use crate::egress::proxy::{Proxy, ProxySpec, proxy_name, proxy_url};
 use crate::podman::{Podman, PodmanError, within};
 use crate::workspace::run_dir;
@@ -248,8 +248,11 @@ fn run_args(a: &RunArgs<'_>) -> Result<Vec<String>, LaunchError> {
         args.extend(["--env".into(), name.clone()]);
     }
     for (name, value) in &a.ctx.vars {
-        let reserved = name == "KIT_DIR" || PROXY_VARS.contains(&name.as_str());
-        if !is_env_name(name) || reserved || a.ctx.env.contains(name) || a.env.contains(name) {
+        if !is_env_name(name)
+            || is_reserved_env(name)
+            || a.ctx.env.contains(name)
+            || a.env.contains(name)
+        {
             return Err(LaunchError::Other(format!(
                 "{name:?} is not a variable a run may set"
             )));

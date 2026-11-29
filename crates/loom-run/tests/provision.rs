@@ -50,9 +50,9 @@ fn expected() -> Vec<(String, String)> {
     pairs
 }
 
+// AC: TU-04.2
 #[test]
 fn writes_exactly_the_runtime_files_and_keeps_config() -> TestResult {
-    // AC: TU-04.2
     let copy = copy_with_config()?;
     let mut got = provision(copy.path(), &kit())?;
     let bmad = copy.path().join("_bmad");
@@ -78,9 +78,9 @@ fn writes_exactly_the_runtime_files_and_keeps_config() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn is_idempotent_and_replaces_stale_files() -> TestResult {
-    // AC: TU-04.2
     let copy = copy_with_config()?;
     let first = provision(copy.path(), &kit())?;
     let stale = copy.path().join("_bmad/method/scripts/tickets.py");
@@ -94,9 +94,9 @@ fn is_idempotent_and_replaces_stale_files() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn a_missing_source_is_named() -> TestResult {
-    // AC: TU-04.2
     let copy = copy_with_config()?;
     let kit = tempfile::tempdir()?;
     match provision(copy.path(), kit.path()) {

@@ -101,9 +101,9 @@ fn failures(brief: &Brief, dir: &Path) -> Result<Vec<String>, Box<dyn std::error
     Ok(report.failures.into_iter().map(|f| f.what).collect())
 }
 
+// AC: TU-04.6
 #[test]
 fn refiner_passes_at_default_and_custom_paths() -> TestResult {
-    // AC: TU-04.6
     for (design, plan) in [
         (
             "docs/specs/stories/ED-12-cart.md",
@@ -118,18 +118,18 @@ fn refiner_passes_at_default_and_custom_paths() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn refiner_fails_for_a_missing_design() -> TestResult {
-    // AC: TU-04.6
     let dir = refined("d.md", "p.md")?;
     let got = failures(&refiner_brief("nope.md", "p.md"), dir.path())?;
     assert_eq!(got, ["design missing: nope.md"]);
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn refiner_fails_for_an_uncommitted_plan() -> TestResult {
-    // AC: TU-04.6
     let dir = refined("d.md", "p.md")?;
     write(dir.path(), "p.md", &format!("{}\nmore\n", plan_text("\n")))?;
     let got = failures(&refiner_brief("d.md", "p.md"), dir.path())?;
@@ -141,9 +141,9 @@ fn refiner_fails_for_an_uncommitted_plan() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn refiner_fails_for_a_missing_or_paraphrased_criterion() -> TestResult {
-    // AC: TU-04.6
     let dir = refined("d.md", "p.md")?;
     let paraphrased = plan_text("\n").replace("grows", "increases");
     write(dir.path(), "p.md", &paraphrased)?;
@@ -160,9 +160,9 @@ fn refiner_fails_for_a_missing_or_paraphrased_criterion() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn refiner_passes_for_a_crlf_plan() -> TestResult {
-    // AC: TU-04.6
     let dir = refined("d.md", "p.md")?;
     write(dir.path(), "p.md", &plan_text("\r\n"))?;
     commit_all(dir.path())?;
@@ -171,9 +171,9 @@ fn refiner_passes_for_a_crlf_plan() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn refiner_refuses_paths_outside_the_work_tree() -> TestResult {
-    // AC: TU-04.6
     let dir = refined("d.md", "p.md")?;
     for bad in ["../x.md", "a/../../x.md", "/etc/passwd", "C:/x.md"] {
         let err = check::run(Role::Refiner, &refiner_brief(bad, "p.md"), dir.path())
@@ -187,9 +187,9 @@ fn refiner_refuses_paths_outside_the_work_tree() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn a_brief_of_another_role_is_a_mismatch() -> TestResult {
-    // AC: TU-04.6
     let dir = refined("d.md", "p.md")?;
     let mut brief = refiner_brief("d.md", "p.md");
     brief.role = Role::Slicer;
@@ -255,9 +255,9 @@ fn implement(
     check::run_with(Role::Implementer, &implementer_brief(), dir, &pr)
 }
 
+// AC: TU-04.6
 #[test]
 fn implementer_passes_and_notes_the_dispatches() -> TestResult {
-    // AC: TU-04.6
     let (dir, _remote) = pushed()?;
     log(dir.path(), Template::TaskReviewer, true)?;
     log(dir.path(), Template::TaskReviewer, true)?;
@@ -273,9 +273,9 @@ fn implementer_passes_and_notes_the_dispatches() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn implementer_fails_without_an_upstream() -> TestResult {
-    // AC: TU-04.6
     let dir = refined("d.md", "p.md")?;
     let report = implement(dir.path(), pr("OPEN"))?;
     assert_eq!(report.failures.len(), 1);
@@ -287,9 +287,9 @@ fn implementer_fails_without_an_upstream() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn implementer_fails_for_a_dirty_tree_and_an_unpushed_commit() -> TestResult {
-    // AC: TU-04.6
     let (dir, _remote) = pushed()?;
     write(dir.path(), "new.txt", "x")?;
     let report = implement(dir.path(), pr("OPEN"))?;
@@ -310,9 +310,9 @@ fn implementer_fails_for_a_dirty_tree_and_an_unpushed_commit() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn implementer_fails_for_a_closed_or_missing_pr() -> TestResult {
-    // AC: TU-04.6
     let (dir, _remote) = pushed()?;
     let report = implement(dir.path(), pr("CLOSED"))?;
     assert_eq!(report.failures.len(), 1);
@@ -330,9 +330,9 @@ fn implementer_fails_for_a_closed_or_missing_pr() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.6
 #[test]
 fn implementer_fails_with_an_allowed_final_reviewer() -> TestResult {
-    // AC: TU-04.6
     let (dir, _remote) = pushed()?;
     log(dir.path(), Template::FinalReviewer, true)?;
     let report = implement(dir.path(), pr("OPEN"))?;
@@ -399,9 +399,9 @@ fn slicer_brief(dir: &Path) -> Brief {
     }
 }
 
+// AC: TU-04.2
 #[test]
 fn slicer_passes_on_a_sliced_output() -> TestResult {
-    // AC: TU-04.2
     let dir = planning_copy()?;
     loom_plan::keys::assign(dir.path())?;
     let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
@@ -409,9 +409,9 @@ fn slicer_passes_on_a_sliced_output() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn slicer_fails_for_stories_without_key_and_origin() -> TestResult {
-    // AC: TU-04.2
     let dir = planning_copy()?;
     let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
     assert!(
@@ -441,9 +441,9 @@ fn slicer_fails_for_stories_without_key_and_origin() -> TestResult {
     Ok(())
 }
 
+// AC: TU-04.2
 #[test]
 fn slicer_fails_for_a_story_without_criteria() -> TestResult {
-    // AC: TU-04.2
     let dir = planning_copy()?;
     loom_plan::keys::assign(dir.path())?;
     // The criteria are an error only once the story is ready for Loom.
