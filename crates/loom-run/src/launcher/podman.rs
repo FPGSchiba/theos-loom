@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::child::Children;
 use super::{BoxFuture, Exec, LaunchContext, LaunchError, Launcher, Session};
-use crate::config::RunConfig;
+use crate::config::{RunConfig, is_env_name};
 use crate::egress::proxy::{Proxy, ProxySpec, proxy_name, proxy_url};
 use crate::podman::{Podman, PodmanError, within};
 use crate::workspace::run_dir;
@@ -231,6 +231,12 @@ fn run_args(a: &RunArgs<'_>) -> Result<Vec<String>, LaunchError> {
     for volume in a.volumes {
         args.extend(["-v".into(), volume.clone()]);
     }
+    for mount in &a.ctx.mounts {
+        args.extend([
+            "-v".into(),
+            format!("{}:{}:ro,z", mount.host.display(), mount.container),
+        ]);
+    }
     args.extend(["--env".into(), format!("KIT_DIR={KIT_DIR}")]);
     let proxy = proxy_url(a.ctx.run);
     for var in PROXY_VARS {
@@ -244,17 +250,17 @@ fn run_args(a: &RunArgs<'_>) -> Result<Vec<String>, LaunchError> {
         }
         args.extend(["--env".into(), name.clone()]);
     }
+    for (name, value) in &a.ctx.vars {
+        let reserved = name == "KIT_DIR" || PROXY_VARS.contains(&name.as_str());
+        if !is_env_name(name) || reserved || a.ctx.env.contains(name) || a.env.contains(name) {
+            return Err(LaunchError::Other(format!(
+                "{name:?} is not a variable a run may set"
+            )));
+        }
+        args.extend(["--env".into(), format!("{name}={value}")]);
+    }
     args.extend([a.image.into(), "sleep".into(), "infinity".into()]);
     Ok(args)
-}
-
-/// A plain variable name: `--env NAME=value` would put a value on the command line.
-fn is_env_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn run_label(run: RunId) -> String {
@@ -443,9 +449,11 @@ impl Drop for PodmanSession {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::*;
+    use crate::config::Mount;
 
     fn ctx(env: &[&str]) -> LaunchContext {
         LaunchContext {
@@ -453,6 +461,8 @@ mod tests {
             workspace: PathBuf::from("/data/runs/r/work"),
             kit: PathBuf::from("/data/kits/k"),
             env: env.iter().map(|&n| n.to_owned()).collect(),
+            vars: BTreeMap::new(),
+            mounts: Vec::new(),
         }
     }
 
@@ -493,6 +503,28 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("img sleep infinity"));
+    }
+
+    #[test]
+    // AC: TU-04.5
+    fn a_runs_env_and_mounts_are_passed() {
+        let mut ctx = ctx(&["GH_TOKEN"]);
+        ctx.vars.insert("LOOM_ROLE".into(), "refiner".into());
+        ctx.mounts.push(Mount {
+            host: PathBuf::from("/data/brief.json"),
+            container: "/loom/brief.json".into(),
+        });
+        let text = args(&ctx, &[]).expect("args").join(" ");
+        assert!(
+            text.contains("-v /data/brief.json:/loom/brief.json:ro,z"),
+            "{text}"
+        );
+        assert!(text.contains("--env LOOM_ROLE=refiner"), "{text}");
+        for bad in ["KIT_DIR", "HTTP_PROXY", "GH_TOKEN", "1X", "A=b"] {
+            let mut ctx = ctx.clone();
+            ctx.vars.insert(bad.into(), "x".into());
+            assert!(args(&ctx, &[]).is_err(), "{bad}");
+        }
     }
 
     #[test]

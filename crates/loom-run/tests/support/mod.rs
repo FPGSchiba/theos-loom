@@ -34,10 +34,17 @@ pub fn make_repo(dir: &Path, files: &[(&str, &str)]) {
 /// Writes `files` and commits them with `message`.
 pub fn commit_files(dir: &Path, files: &[(&str, &str)], message: &str) {
     for (name, body) in files {
-        std::fs::write(dir.join(name), body).expect("write file");
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+        std::fs::write(path, body).expect("write file");
     }
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", message]);
+}
+
+/// The manifest of a kit at `version`: all Loom reads of it.
+pub fn plugin_json(version: &str) -> String {
+    format!("{{\"name\":\"loom-kit\",\"version\":\"{version}\"}}")
 }
 
 /// A config whose data dir is `data_dir`.
@@ -61,5 +68,7 @@ pub fn spec(repo: &Path, story_branch: &str, kit: KitRef) -> RunSpec {
         model: None,
         extra_args: Vec::new(),
         caps: loom_run::caps::Caps::default(),
+        env: std::collections::BTreeMap::new(),
+        mounts: Vec::new(),
     }
 }

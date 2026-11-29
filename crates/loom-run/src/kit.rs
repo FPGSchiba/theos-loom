@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::config::{KitRef, RunConfig};
@@ -18,6 +19,16 @@ use crate::workspace::{WorkspaceError, entries};
 
 /// What a half-made checkout's name ends with.
 const PARTIAL: &str = ".partial";
+/// The kit's manifest, relative to its root (spec R-d).
+const MANIFEST: &str = ".claude-plugin/plugin.json";
+/// What a pinned ref starts with when it names a released kit (spec R-d, R-e).
+const TAG_PREFIX: &str = "kit-v";
+
+/// The part of the manifest Loom reads; other fields are the plugin system's.
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+}
 
 /// The kit could not be prepared.
 #[derive(Debug, Error)]
@@ -39,12 +50,33 @@ pub enum KitError {
     /// The version would leave the kit directory or be read as a git option.
     #[error("invalid kit version {0:?}")]
     BadVersion(String),
+    /// The checkout has no readable manifest.
+    #[error("the kit has no manifest at {0}")]
+    NoManifest(PathBuf),
+    /// The manifest is not JSON with a `version`.
+    #[error("the kit's manifest {path} is invalid: {source}")]
+    BadManifest {
+        /// The manifest.
+        path: PathBuf,
+        /// What the parser said.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// The ref `kit-v<tag>` is pinned, but the manifest says another version.
+    #[error("the kit is pinned at kit-v{tag}, but its manifest says {manifest}")]
+    VersionMismatch {
+        /// The version in the ref.
+        tag: String,
+        /// The version in the manifest.
+        manifest: String,
+    },
 }
 
 /// A checkout of the kit.
 #[derive(Debug, Clone)]
 pub struct Kit {
     path: PathBuf,
+    manifest_version: String,
 }
 
 impl Kit {
@@ -72,7 +104,11 @@ impl Kit {
         let path = base.join(version);
         let _guard = locks::lock(&path).await;
         if path.is_dir() {
-            return Ok(Self { path });
+            let manifest_version = checked_version(&path, version)?;
+            return Ok(Self {
+                path,
+                manifest_version,
+            });
         }
         tokio::fs::create_dir_all(&base)
             .await
@@ -87,6 +123,14 @@ impl Kit {
             remove_dir(&partial).await?;
         }
         clone_partial(&kit.repository, version, &partial, git::CLONE_LIMIT).await?;
+        let manifest_version = match checked_version(&partial, version) {
+            Ok(found) => found,
+            Err(error) => {
+                // Best effort: the error that matters is the manifest's.
+                let _ = remove_dir(&partial).await;
+                return Err(error);
+            }
+        };
         make_read_only(&partial).await?;
         tokio::fs::rename(&partial, &path)
             .await
@@ -95,13 +139,37 @@ impl Kit {
                 path: partial.clone(),
                 source,
             })?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            manifest_version,
+        })
+    }
+
+    /// The version the kit's manifest says (spec R-e).
+    #[must_use]
+    pub fn manifest_version(&self) -> &str {
+        &self.manifest_version
     }
 
     /// The checkout's directory.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+/// Reads the manifest of the checkout at `root`; a ref `kit-v<x>` must match its version.
+fn checked_version(root: &Path, pinned: &str) -> Result<String, KitError> {
+    let path = root.join(MANIFEST);
+    let text = std::fs::read_to_string(&path).map_err(|_| KitError::NoManifest(path.clone()))?;
+    let manifest: Manifest =
+        serde_json::from_str(&text).map_err(|source| KitError::BadManifest { path, source })?;
+    match pinned.strip_prefix(TAG_PREFIX) {
+        Some(tag) if tag != manifest.version => Err(KitError::VersionMismatch {
+            tag: tag.to_owned(),
+            manifest: manifest.version,
+        }),
+        _ => Ok(manifest.version),
     }
 }
 
@@ -191,6 +259,89 @@ fn read_only_tree(dir: &Path) -> Result<(), KitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A local kit repository whose manifest says `manifest` (none when `None`), tagged `tag`
+    /// and with the branch `loom-kit-1.0.0`.
+    fn kit_repo(dir: &Path, manifest: Option<&str>, tag: &str) {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        std::fs::create_dir_all(dir.join(".claude-plugin")).expect("dir");
+        std::fs::write(dir.join("README"), "kit").expect("file");
+        if let Some(version) = manifest {
+            std::fs::write(
+                dir.join(".claude-plugin/plugin.json"),
+                format!(r#"{{"name":"loom-kit","version":"{version}","other":[1]}}"#),
+            )
+            .expect("manifest");
+        }
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "kit"]);
+        git(&["tag", tag]);
+        git(&["branch", "loom-kit-1.0.0"]);
+    }
+
+    async fn prepare(manifest: Option<&str>, tag: &str, pinned: &str) -> Result<Kit, KitError> {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let source = tmp.path().join("kit");
+        kit_repo(&source, manifest, tag);
+        let config = RunConfig::from_toml(&format!(
+            "data_dir = '{}'\nimage = 'i'\nproxy_image = 'p'\n",
+            tmp.path().join("data").display()
+        ))
+        .expect("config");
+        let kit = KitRef {
+            repository: source.display().to_string(),
+            version: pinned.to_owned(),
+        };
+        let result = Kit::prepare(&config, &kit).await;
+        if let Ok(kit) = &result {
+            // The checkout is read-only; make it deletable for the temp dir.
+            let _ = crate::remove::remove_tree(kit.path()).await;
+        }
+        result
+    }
+
+    // AC: TU-04.5
+    #[tokio::test]
+    async fn a_matching_kit_tag_is_accepted_and_its_version_read() {
+        let kit = prepare(Some("1.0.0"), "kit-v1.0.0", "kit-v1.0.0").await;
+        assert_eq!(kit.expect("prepared").manifest_version(), "1.0.0");
+    }
+
+    // AC: TU-04.5
+    #[tokio::test]
+    async fn a_kit_tag_that_disagrees_with_the_manifest_is_refused() {
+        let error = prepare(Some("1.0.0"), "kit-v1.0.1", "kit-v1.0.1").await;
+        assert!(
+            matches!(&error, Err(KitError::VersionMismatch { tag, manifest })
+                if tag == "1.0.1" && manifest == "1.0.0"),
+            "{error:?}"
+        );
+    }
+
+    // AC: TU-04.5
+    #[tokio::test]
+    async fn a_branch_ref_is_accepted_whatever_the_manifest_says() {
+        let kit = prepare(Some("1.0.0"), "kit-v1.0.0", "loom-kit-1.0.0").await;
+        assert_eq!(kit.expect("prepared").manifest_version(), "1.0.0");
+    }
+
+    // AC: TU-04.5
+    #[tokio::test]
+    async fn a_kit_without_a_manifest_is_refused() {
+        let error = prepare(None, "kit-v1.0.0", "kit-v1.0.0").await;
+        assert!(matches!(error, Err(KitError::NoManifest(_))), "{error:?}");
+    }
 
     #[tokio::test]
     async fn a_stalled_kit_clone_times_out_and_leaves_no_partial() {

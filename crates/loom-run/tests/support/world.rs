@@ -11,7 +11,7 @@ use loom_store::testing::TestDb;
 use tokio::sync::mpsc;
 
 use crate::podman::{Leftovers, podman_config};
-use crate::support::{git, make_repo, spec};
+use crate::support::{git, make_repo, plugin_json, spec};
 
 /// One test's world.
 pub struct World {
@@ -26,7 +26,14 @@ impl World {
         let repo = tmp.path().join("repo");
         make_repo(&repo, &[("a.txt", "a")]);
         let kit = tmp.path().join("kit");
-        make_repo(&kit, &[("VERSION", "1.2.3\n")]);
+        let manifest = plugin_json("1.2.3");
+        make_repo(
+            &kit,
+            &[
+                ("VERSION", "1.2.3\n"),
+                (".claude-plugin/plugin.json", manifest.as_str()),
+            ],
+        );
         git(&kit, &["tag", "v1"]);
         let kit = KitRef {
             repository: kit.display().to_string(),

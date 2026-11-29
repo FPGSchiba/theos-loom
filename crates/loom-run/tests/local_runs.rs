@@ -22,7 +22,7 @@ use loom_run::runner::{PreludeLimits, Runner};
 use loom_run::stream::parse_line;
 use loom_store::PgRawStreamStore;
 use loom_store::testing::TestDb;
-use support::{config, git, make_repo, spec};
+use support::{config, git, make_repo, plugin_json, spec};
 
 const MODEL: &str = "claude-haiku-5-5";
 /// What the fixture's usage costs at these prices is within 5 % of its `total_cost_usd`.
@@ -59,7 +59,14 @@ impl World {
         let repo = tmp.path().join("repo");
         make_repo(&repo, &[("a.txt", "a")]);
         let kit = tmp.path().join("kit");
-        make_repo(&kit, &[("VERSION", "1.2.3\n")]);
+        let manifest = plugin_json("1.2.3");
+        make_repo(
+            &kit,
+            &[
+                ("VERSION", "1.2.3\n"),
+                (".claude-plugin/plugin.json", manifest.as_str()),
+            ],
+        );
         git(&kit, &["tag", "v1"]);
         let kit = KitRef {
             repository: kit.display().to_string(),
@@ -188,10 +195,11 @@ async fn the_cli_is_updated_and_its_version_recorded() {
         )
         .await;
 
-    let kit = position(
-        &events,
-        |e| matches!(e, RunEvent::Kit { version, .. } if version == "v1"),
-    );
+    // AC: TU-04.5
+    let kit = position(&events, |e| {
+        matches!(e, RunEvent::Kit { version, kit_version, .. }
+            if version == "v1" && kit_version == "1.2.3")
+    });
     let version = position(
         &events,
         |e| matches!(e, RunEvent::CliVersion { version } if version == "9.9.9 (Fake)"),

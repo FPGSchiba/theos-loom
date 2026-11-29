@@ -126,6 +126,8 @@ async fn a_podman_that_is_not_rootless_is_refused() {
         workspace: tmp.path().to_owned(),
         kit: tmp.path().to_owned(),
         env: Vec::new(),
+        vars: Default::default(),
+        mounts: Vec::new(),
     };
 
     let result = PodmanLauncher::new(&config).start(&ctx).await;
