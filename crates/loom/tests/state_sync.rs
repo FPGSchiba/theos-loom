@@ -5,6 +5,8 @@ mod common;
 mod hooks;
 #[path = "common/world.rs"]
 mod world;
+#[path = "common/world_ops.rs"]
+mod world_ops;
 
 use std::fs;
 use std::path::Path;

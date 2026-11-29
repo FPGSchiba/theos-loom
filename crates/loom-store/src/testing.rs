@@ -54,6 +54,13 @@ impl TestDb {
         &self.pool
     }
 
+    /// The name of the throwaway database on the server of `LOOM_TEST_DATABASE_URL`, for a child
+    /// process that connects to it on its own.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Closes the pool and drops the database.
     ///
     /// # Errors

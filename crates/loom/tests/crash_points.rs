@@ -6,6 +6,8 @@
 mod common;
 #[path = "common/world.rs"]
 mod world;
+#[path = "common/world_ops.rs"]
+mod world_ops;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

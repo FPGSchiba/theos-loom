@@ -1,7 +1,7 @@
 //! Helpers shared by the state sync's test binaries.
 //!
 //! This file holds only what every binary that declares `mod common;` uses: `git`, `TestError`,
-//! `BRANCH`, `posix`. The rest is in `world.rs` and `hooks.rs`, which a binary includes with
+//! `BRANCH`, `posix`. The rest is in `world.rs`, `world_ops.rs` and `hooks.rs`, which a binary includes with
 //! `#[path = "common/world.rs"] mod world;` only when it uses all of it. That keeps clippy's
 //! `dead_code` quiet in every binary without `#[allow]` (forbidden) or an `#[expect]` that would
 //! be unfulfilled in a binary that does use the item. A binary needing a part of a file splits
