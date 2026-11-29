@@ -4,9 +4,9 @@ Started: 29 Nov 2026, 13:00 · Finished: <date, time>
 
 ## Step 1: Refine
 
-Session A1 (29 Nov 2026, from 13:00) started the refinement and stopped after question 1: its CLI
-login can't load plugins outside the work allow-list. Session A2 continues from the handoff
-below, under a login that can.
+This session's CLI login (work account) can't load plugins outside an allow-list, so no spike
+loads the kit here. The design rests on Claude Code's documented plugin behaviour, and the live
+test runs after the review (question 2).
 
 Findings of session A1:
 - `FPGSchiba/bmad-method` doesn't exist on GitHub yet. Creating it needs Jann's OK.
@@ -22,13 +22,22 @@ Findings of session A1:
 | Tokens (in / out) | |
 | Cost (API-equivalent) | |
 | Wall time | |
-| Builder-check questions | <total> · <how many went to Jann> |
+| Builder-check questions | 5 · 1 went to Jann (question 9); 4 settled as Claude's calls (R-c, R-k, R-m, R-t) |
 
 Questions to the decider (Jann):
 
 | # | Question | Answer | Decision record |
 |---|---|---|---|
-| 1 | How are TU-04.4 and TU-04.6 (model behaviour) proven: (a) enforced in code by kit hooks and scripts, tested without a model, or (b) the same plus a live `claude -p` run on a sandbox story as a separate, non-required job? | (b): the code enforcement plus the live test. The refinement moved to a new session because this session's CLI login (work account) only allows approved plugins, so the kit can't be loaded with `--plugin-dir` here. | to write (0026) |
+| 1 | How are TU-04.4 and TU-04.6 (model behaviour) proven: (a) enforced in code by kit hooks and scripts, tested without a model, or (b) the same plus a live `claude -p` run on a sandbox story as a separate, non-required job? | (b): the code enforcement plus the live test. | 0027 |
+| 2 | This session's login can't load the kit as a plugin. Move the refinement to a new session, or run the live test later? | The live test runs after P04's implementation and review. P04 builds it; its first run, in a session or job that can load plugins, comes after the review. A failure becomes a follow-up PR. The refinement stays in this session. | 0027 |
+| 3 | How does superpowers get into the kit: copied into the fork at a tag, a second pinned kit, or a git submodule? | Copied into the fork at a tag, with its MIT licence. The tag is configurable: a config file in the fork names it, a script re-copies at that tag, and a check fails when the copy doesn't match it. | 0028 |
+| 4 | How is the overlay built: injected at session start per worker role with the upstream text untouched, or as patches to the skill texts? | Injected per role (an environment variable set by Loom), with the copied upstream skills untouched; hooks enforce what matters. Planning sessions without a role are unchanged. | 0029 |
+| 5 | Who merges changes to the fork? | The fork's `main` is protected; every fork PR waits for Jann's merge, never auto-merge. Jann: "That is a fine cost." | 0030 |
+| 6 | How is `FPGSchiba/bmad-method` created: a standalone repo with upstream as a second remote, or a GitHub fork? | A standalone public repo with upstream history to `v7.0.0` and upstream as a second remote, so no PR can target bmad-code-org by mistake. | 0030 |
+| 7 | How does the live test run after the review: a local ignored Rust test through P03's runtime, or a hand-started GitHub Actions workflow? | A local test Jann starts himself; no Claude token goes to GitHub. | 0027 |
+| 8 | Where does the kit's checking logic live (hook decisions, end-of-run checks, keys for sliced stories): in Loom's binary behind one-line kit shims, or in Python scripts in the fork? | In Loom's binary (`loom kit hook <event>`); P05's worker image carries `loom`. | 0029 |
+| 9 | (builder check) superpowers' skills call each other as `superpowers:<skill>`, but inside the kit they are `loom-kit:<skill>`. Rename the references mechanically in the copy, map them in the overlay, or ship superpowers as a second plugin? | The copy script renames `superpowers:` → `loom-kit:` and nothing else; the check compares with the tag plus that rename. | 0028 |
+| 10 | (spec review, raised by Jann) R-l: nothing in code saw whether the implementer skipped the final whole-branch review. Can it present evidence? | Yes: the hook denies a subagent start built from superpowers' final-review template and logs every subagent start; the implementer check reports from the log (R-u). Jann rates the risk low. | 0029 |
 
 ## Step 2: Implement
 
@@ -44,7 +53,7 @@ Questions to the decider (Jann):
 
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
-| 1 | How are TU-04.4 and TU-04.6 (model behaviour) proven: (a) enforced in code by kit hooks and scripts, tested without a model, or (b) the same plus a live `claude -p` run on a sandbox story as a separate, non-required job? | (b): the code enforcement plus the live test. The refinement moved to a new session because this session's CLI login (work account) only allows approved plugins, so the kit can't be loaded with `--plugin-dir` here. | to write (0026) | |
+| 1 | | | | |
 
 | | |
 |---|---|
