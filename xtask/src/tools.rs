@@ -130,7 +130,13 @@ pub struct ToolPin {
 #[serde(deny_unknown_fields)]
 struct ToolsFile {
     tools: BTreeMap<String, String>,
+    /// Container images the gate runs, pinned by digest, such as `postgres`.
+    #[serde(default)]
+    images: BTreeMap<String, String>,
 }
+
+/// The images `[images]` may pin, which are the ones the gate starts.
+const IMAGES: [&str; 1] = ["postgres"];
 
 /// The pins of `gate/tools.toml`, in the order of [`Tool::ALL`].
 ///
@@ -147,18 +153,69 @@ pub fn load_pins(root: &Path) -> Result<Vec<ToolPin>> {
 /// The pins in `text`. A TOML error is reported by its line and nothing of the text, because the
 /// parser's own message quotes the lines it complains about.
 fn parse_pins(text: &str) -> Result<Vec<ToolPin>> {
-    let file: ToolsFile = toml::from_str(text).map_err(|error| {
+    let file = parse_file(text)?;
+    check_images(&file.images)?;
+    pins_of(&file)
+}
+
+/// The image pinned under `[images]` as `name`, such as `postgres`, in the form
+/// `registry/repository:tag@sha256:<digest>`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or parsed, or `name` is not pinned.
+pub fn load_image(root: &Path, name: &str) -> Result<String> {
+    let path = root.join(TOOLS_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|source| Error::Io { path, source })?;
+    parse_image(&text, name)
+}
+
+fn parse_image(text: &str, name: &str) -> Result<String> {
+    let file = parse_file(text)?;
+    check_images(&file.images)?;
+    file.images
+        .get(name)
+        .cloned()
+        .ok_or_else(|| config_error(format!("no image for `{name}` under [images]")))
+}
+
+/// Every image must be a known one, pinned by a sha256 digest.
+fn check_images(images: &BTreeMap<String, String>) -> Result<()> {
+    for (name, image) in images {
+        if !IMAGES.contains(&name.as_str()) {
+            return Err(config_error(format!(
+                "`{name}` is not an image the gate starts; it starts {}",
+                IMAGES.join(", ")
+            )));
+        }
+        let digest = image.rsplit_once("@sha256:").map(|(_, digest)| digest);
+        let pinned =
+            digest.is_some_and(|d| d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit()));
+        if !pinned {
+            return Err(config_error(format!(
+                "the image of `{name}` must be pinned by digest, as `...@sha256:<64 hex digits>`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_file(text: &str) -> Result<ToolsFile> {
+    toml::from_str(text).map_err(|error| {
         let line = error.span().map(|span| {
             let before = text.get(..span.start).unwrap_or(text);
             before.matches('\n').count() + 1
         });
         let shape = "it has the table `[tools]` that maps every tool of the gate to a version, \
-                     and nothing else";
+                     and the optional table `[images]`, and nothing else";
         config_error(match line {
             Some(line) => format!("not the expected TOML, near line {line}: {shape}"),
             None => format!("not the expected TOML: {shape}"),
         })
-    })?;
+    })
+}
+
+fn pins_of(file: &ToolsFile) -> Result<Vec<ToolPin>> {
     if let Some(unknown) = file
         .tools
         .keys()
@@ -513,6 +570,22 @@ pub fn check_installed(root: &Path) -> Result<Verdict> {
     check_tools(root, &Tool::ALL)
 }
 
+/// A finding when a part that runs tests would have to start a database and cannot: `test` or
+/// `coverage` is selected, `LOOM_TEST_DATABASE_URL` is unset, and neither Docker nor Podman is
+/// installed. Nothing else is asked, so a run that has the variable needs no runtime.
+fn runtime_finding(checks: &[Check]) -> Option<Finding> {
+    let runs_tests = checks
+        .iter()
+        .any(|check| matches!(check, Check::Test | Check::Coverage));
+    let variable_set = std::env::var_os(crate::db::URL_VARIABLE).is_some_and(|url| !url.is_empty());
+    if !runs_tests || variable_set {
+        return None;
+    }
+    crate::db::Runtime::detect()
+        .err()
+        .map(|error| Finding::new(error.to_string()))
+}
+
 /// Asks for the version of every tool the parts `checks` need, and of no other: a tool that no
 /// part of the run uses cannot change a verdict. Passes with a note when no part needs a tool.
 ///
@@ -522,6 +595,7 @@ pub fn check_installed(root: &Path) -> Result<Verdict> {
 pub fn run_for(root: &Path, checks: &[Check], _out: &mut dyn Write) -> Result<Verdict> {
     let needed = needed_by_all(checks);
     let mut verdict = check_tools(root, &needed)?;
+    verdict.findings.extend(runtime_finding(checks));
     if needed.is_empty() {
         verdict
             .notes
@@ -1032,6 +1106,63 @@ mod tests {
         ]) {
             assert!(finding.message.contains(expected), "{}", finding.message);
         }
+        Ok(())
+    }
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn with_images(images: &str) -> String {
+        let tools = "[tools]
+cargo-nextest = \"0.9.150\"
+cargo-deny = \"0.20.2\"
+                     cargo-llvm-cov = \"0.9.1\"
+gitleaks = \"8.30.1\"
+node = \"24\"
+                     pnpm = \"12.23.0\"
+";
+        format!(
+            "{tools}
+[images]
+{images}"
+        )
+    }
+
+    #[test]
+    fn an_image_pinned_by_digest_is_read() -> crate::Result<()> {
+        let image = format!("docker.io/library/postgres:18@sha256:{DIGEST}");
+        let text = with_images(&format!(
+            "postgres = \"{image}\"
+"
+        ));
+        assert_eq!(parse_image(&text, "postgres")?, image);
+        assert_eq!(parse_pins(&text)?.len(), Tool::ALL.len());
+        Ok(())
+    }
+
+    #[test]
+    fn an_image_without_a_digest_or_an_unknown_image_is_refused() {
+        for images in [
+            "postgres = \"postgres:18\"
+"
+            .to_owned(),
+            "postgres = \"postgres:18@sha256:abc\"
+"
+            .to_owned(),
+            format!(
+                "redis = \"redis:8@sha256:{DIGEST}\"
+"
+            ),
+        ] {
+            let text = with_images(&images);
+            assert!(parse_image(&text, "postgres").is_err(), "{images}");
+            assert!(parse_pins(&text).is_err(), "{images}");
+        }
+        assert!(parse_image(&with_images(""), "postgres").is_err());
+    }
+
+    #[test]
+    fn the_real_file_pins_postgres_by_digest() -> crate::Result<()> {
+        let image = parse_image(include_str!("../../gate/tools.toml"), "postgres")?;
+        assert!(image.contains("postgres:18@sha256:"), "{image}");
         Ok(())
     }
 }

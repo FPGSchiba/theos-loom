@@ -60,6 +60,9 @@ pub enum Error {
         /// What is wrong with the request.
         message: String,
     },
+    /// The throwaway database of the tests could not be started or removed.
+    #[error(transparent)]
+    Db(#[from] crate::db::DbError),
     /// Something the run needs is not there: an input, a variable, a tool or a feature.
     #[error("missing {what}")]
     Missing {
