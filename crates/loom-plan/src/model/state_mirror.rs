@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use loom_core::state::{EpicState, StoryState};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::format::Format;
 use super::ids::Key;
@@ -12,12 +12,13 @@ use crate::finding::Finding;
 use crate::parse::toml_file::toml_file;
 
 /// The state of one epic and its stories, as P02 writes it.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StateMirror {
     /// Settings format; must be 1.
     pub format: Format,
     /// The epic's state; absent in `backlog.toml`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub epic: Option<EpicState>,
     /// Story key to story state.
     #[serde(default)]

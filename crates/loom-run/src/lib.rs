@@ -5,7 +5,7 @@ pub mod chunks;
 pub mod config;
 mod deadline;
 pub mod egress;
-mod git;
+pub mod git;
 mod ident;
 pub mod kit;
 pub mod launcher;

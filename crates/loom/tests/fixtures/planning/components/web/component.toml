@@ -1,0 +1,7 @@
+format = 1
+
+[component]
+id = "web"
+name = "Web shop"
+repo = "git@example.com:shop/web.git"
+default_branch = "main"

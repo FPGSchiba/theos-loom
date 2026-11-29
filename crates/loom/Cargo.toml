@@ -10,12 +10,25 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Named crash points (`fail`), compiled in only for tests.
+failpoints = ["dep:fail", "fail/failpoints", "loom-store/failpoints"]
+
 [dependencies]
+fail = { workspace = true, optional = true }
 loom-plan = { path = "../loom-plan" }
+loom-core = { path = "../loom-core" }
+loom-store = { path = "../loom-store" }
+loom-run = { path = "../loom-run" }
+thiserror.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+loom = { path = ".", features = ["failpoints"] }
 tempfile.workspace = true
