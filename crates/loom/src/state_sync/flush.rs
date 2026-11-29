@@ -78,7 +78,9 @@ impl StateSync {
             });
         }
         let items = self.store.snapshot(&self.config.project).await?;
-        write_state(clone, &render(&items, &repo))?;
+        let rendered = render(&items, &repo);
+        git_ops::check_only_state(&rendered.keys().cloned().collect::<Vec<_>>())?;
+        write_state(clone, &rendered)?;
 
         git_ops::stage_state(clone).await?;
         let staged = git_ops::staged_paths(clone).await?;

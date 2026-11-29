@@ -1,18 +1,26 @@
 //! Behaviour tests of the state sync: the fixture and one flush against a real git remote.
 
 mod common;
+#[path = "common/hooks.rs"]
+mod hooks;
+#[path = "common/world.rs"]
+mod world;
 
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{BRANCH, TestError, World, git, posix, write_hook};
-use loom::state_sync::{FlushOutcome, StateSync, SyncConfig, SyncError, SystemClock};
+use common::{BRANCH, TestError, git, posix};
+use hooks::write_hook;
+use loom::state_sync::{
+    BoxFuture, Clock, FlushOutcome, StateSync, SyncConfig, SyncError, SystemClock,
+};
 use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, StoryState};
 use loom_plan::{Severity, check, read};
 use loom_store::state::{MoveRequest, StateStore, Target};
 use loom_store::testing::TestDb;
+use world::World;
 
 const PROJECT: &str = "shop";
 const STATE_FILE: &str = "_state/web/SH-1.toml";
@@ -145,19 +153,34 @@ async fn flush_commits_the_state() -> TestResult {
     Ok(())
 }
 
+/// A clock stopped at 2001-01-01T00:00:00Z.
+struct FixedClock;
+
+const FIXED_SECONDS: u64 = 978_307_200;
+
+impl Clock for FixedClock {
+    fn now(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + Duration::from_secs(FIXED_SECONDS)
+    }
+
+    fn sleep(&self, _d: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
 // AC: TU-02.3
 #[tokio::test]
 async fn the_commit_carries_the_clock_as_author_date() -> TestResult {
     let f = fixture().await?;
     two_moves(&f.store).await?;
-    f.sync.flush().await?;
-    let at: i64 = git(&f.world.remote, &["log", "-1", "--format=%at", BRANCH])?.parse()?;
-    let now = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_secs(),
-    )?;
-    assert!((now - at).abs() < 120, "{at} vs {now}");
+    let sync = StateSync::new(
+        f.store.clone(),
+        config(&f.world, PROJECT),
+        Arc::new(FixedClock),
+    );
+    sync.flush().await?;
+    let at = git(&f.world.remote, &["log", "-1", "--format=%at", BRANCH])?;
+    assert_eq!(at, FIXED_SECONDS.to_string());
     f.db.drop_db().await?;
     Ok(())
 }
@@ -349,6 +372,7 @@ async fn another_project_is_refused_and_state_kept() -> TestResult {
         matches!(&outcome, Err(SyncError::ProjectMismatch { found: Some(id), .. }) if id == "shop"),
         "{outcome:?}"
     );
+    assert_eq!(f.world.head()?, head);
 
     // A repo whose loom.toml is gone is refused as well, and `_state/` stays.
     f.world.jann_pushes(&[("loom.toml", None)])?;
