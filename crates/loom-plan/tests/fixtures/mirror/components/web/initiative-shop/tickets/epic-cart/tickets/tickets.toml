@@ -1,0 +1,13 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Add an item"
+covers = ["R1"]
+key = "SH-2"
+
+[[entry]]
+id = 2
+type = "story"
+title = "Remove an item"
+covers = ["R1"]
+key = "SH-3"
