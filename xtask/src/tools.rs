@@ -39,17 +39,20 @@ pub enum Tool {
     Node,
     /// Installs and runs the UI's tools.
     Pnpm,
+    /// Runs the `BMad` kit scripts that the tests start with `uv run`.
+    Uv,
 }
 
 impl Tool {
     /// Every tool, in the order they are listed, checked and installed.
-    pub const ALL: [Tool; 6] = [
+    pub const ALL: [Tool; 7] = [
         Tool::CargoNextest,
         Tool::CargoDeny,
         Tool::CargoLlvmCov,
         Tool::Gitleaks,
         Tool::Node,
         Tool::Pnpm,
+        Tool::Uv,
     ];
 
     /// The name under `[tools]` in `gate/tools.toml`.
@@ -62,6 +65,7 @@ impl Tool {
             Self::Gitleaks => "gitleaks",
             Self::Node => "node",
             Self::Pnpm => "pnpm",
+            Self::Uv => "uv",
         }
     }
 
@@ -84,12 +88,13 @@ impl Tool {
 /// it is decided here.
 ///
 /// `Test` runs nextest, `Coverage` runs llvm-cov (which runs the tests through nextest), `Deny`
-/// runs cargo-deny, `Secrets` runs gitleaks and `Ui` runs pnpm, which runs on Node.
+/// runs cargo-deny, `Secrets` runs gitleaks and `Ui` runs pnpm, which runs on Node. The tests of
+/// `Test` and `Coverage` start kit scripts with uv.
 #[must_use]
 pub fn needed_by(check: Check) -> &'static [Tool] {
     match check {
-        Check::Test => &[Tool::CargoNextest],
-        Check::Coverage => &[Tool::CargoLlvmCov, Tool::CargoNextest],
+        Check::Test => &[Tool::CargoNextest, Tool::Uv],
+        Check::Coverage => &[Tool::CargoLlvmCov, Tool::CargoNextest, Tool::Uv],
         Check::Deny => &[Tool::CargoDeny],
         Check::Secrets => &[Tool::Gitleaks],
         Check::Ui => &[Tool::Node, Tool::Pnpm],
@@ -237,7 +242,7 @@ pub fn parse_version(tool: &str, output: &str) -> Option<String> {
 /// `10.20.0`; Node's major version from `v24.19.0`. `None` when the output has no such version.
 #[must_use]
 pub fn parse_installed(tool: Tool, output: &str) -> Option<String> {
-    if tool.is_cargo_tool() {
+    if tool.is_cargo_tool() || tool == Tool::Uv {
         return parse_version(tool.name(), output);
     }
     let word = output
@@ -324,6 +329,10 @@ fn install_text(pin: &ToolPin) -> String {
         Some(Tool::Pnpm) => format!(
             "corepack enable && corepack prepare pnpm@{} --activate",
             pin.version
+        ),
+        Some(Tool::Uv) => format!(
+            "install uv {} (for example `uv self update {}` or https://docs.astral.sh/uv/)",
+            pin.version, pin.version
         ),
         _ => format!("cargo {}", install_command(pin).args.join(" ")),
     }
@@ -593,6 +602,7 @@ mod tests {
             pin("gitleaks", "8.30.1"),
             pin("node", "24"),
             pin("pnpm", "12.23.0"),
+            pin("uv", "0.13.10"),
         ]
     }
 
@@ -606,7 +616,7 @@ mod tests {
         std::fs::write(
             &file,
             "[tools]\ncargo-nextest = \"0.0.1\"\ncargo-deny = \"0.0.1\"\ncargo-llvm-cov = \"0.0.1\"\n\
-             gitleaks = \"0.0.1\"\nnode = \"1\"\npnpm = \"0.0.1\"\n",
+             gitleaks = \"0.0.1\"\nnode = \"1\"\npnpm = \"0.0.1\"\nuv = \"0.0.1\"\n",
         )
         .map_err(io_error(file))?;
         Ok(root)
@@ -674,6 +684,11 @@ mod tests {
         let cases = [
             (Tool::Node, "v24.19.0\n", Some("24")),
             (Tool::Pnpm, "10.20.0\n", Some("10.20.0")),
+            (
+                Tool::Uv,
+                "uv 0.13.10 (a1b2c3d4e 2026-11-24)\n",
+                Some("0.13.10"),
+            ),
             (Tool::Gitleaks, "gitleaks version 8.28.0\n", Some("8.28.0")),
             (Tool::Gitleaks, "v8.28.0\n", Some("8.28.0")),
             (
@@ -685,6 +700,7 @@ mod tests {
             (Tool::CargoLlvmCov, "cargo-llvm-cov 0.9.1\n", Some("0.9.1")),
             (Tool::Node, "garbage", None),
             (Tool::Pnpm, "", None),
+            (Tool::Uv, "uv\n", None),
             (Tool::Gitleaks, "gitleaks version", None),
         ];
         for (tool, output, expected) in cases {
@@ -726,11 +742,11 @@ mod tests {
 
         assert_eq!(
             mentioned_tools(&run(&[Check::Test], &mut out)?),
-            ["cargo-nextest"]
+            ["cargo-nextest", "uv"]
         );
         assert_eq!(
             mentioned_tools(&run(&[Check::Coverage], &mut out)?),
-            ["cargo-nextest", "cargo-llvm-cov"]
+            ["cargo-nextest", "cargo-llvm-cov", "uv"]
         );
         assert_eq!(
             mentioned_tools(&run(&[Check::Deny, Check::Lints], &mut out)?),
@@ -841,10 +857,10 @@ mod tests {
 
     #[test]
     fn every_part_names_the_tools_it_needs() {
-        assert_eq!(needed_by(Check::Test), [Tool::CargoNextest]);
+        assert_eq!(needed_by(Check::Test), [Tool::CargoNextest, Tool::Uv]);
         assert_eq!(
             needed_by(Check::Coverage),
-            [Tool::CargoLlvmCov, Tool::CargoNextest]
+            [Tool::CargoLlvmCov, Tool::CargoNextest, Tool::Uv]
         );
         assert_eq!(needed_by(Check::Deny), [Tool::CargoDeny]);
         assert_eq!(needed_by(Check::Ui), [Tool::Node, Tool::Pnpm]);
@@ -859,7 +875,7 @@ mod tests {
 
     #[test]
     fn pins_come_out_in_the_fixed_order_whatever_the_file_order() -> crate::Result<()> {
-        let text = "[tools]\npnpm = \"12.23.0\"\nnode = \"24\"\ngitleaks = \"8.30.1\"\n\
+        let text = "[tools]\nuv = \"0.13.10\"\npnpm = \"12.23.0\"\nnode = \"24\"\ngitleaks = \"8.30.1\"\n\
                     cargo-llvm-cov = \"0.9.1\"\ncargo-deny = \"0.20.2\"\ncargo-nextest = \"0.9.150\"\n";
         assert_eq!(parse_pins(text)?, pins());
         Ok(())
@@ -870,7 +886,7 @@ mod tests {
     fn pins_name_every_tool() {
         let complete = "cargo-nextest = \"0.9.150\"\ncargo-deny = \"0.20.2\"\n\
                         cargo-llvm-cov = \"0.9.1\"\ngitleaks = \"8.30.1\"\nnode = \"24\"\n\
-                        pnpm = \"12.23.0\"\n";
+                        pnpm = \"12.23.0\"\nuv = \"0.13.10\"\n";
         assert_eq!(
             parse_pins(&format!("[tools]\n{complete}")).ok(),
             Some(pins())
@@ -879,6 +895,7 @@ mod tests {
             (complete.replace("gitleaks = \"8.30.1\"\n", ""), "gitleaks"),
             (complete.replace("node = \"24\"\n", ""), "node"),
             (complete.replace("pnpm = \"12.23.0\"\n", ""), "pnpm"),
+            (complete.replace("uv = \"0.13.10\"\n", ""), "uv"),
             (format!("{complete}yarn = \"4.0.0\"\n"), "yarn"),
             (complete.replace("\"24\"", "\"24.19.0\""), "major version"),
             (complete.replace("\"24\"", "\"v24\""), "major version"),
@@ -897,7 +914,7 @@ mod tests {
     fn a_tools_file_with_a_missing_unknown_or_malformed_pin_is_a_config_error() {
         let complete = "cargo-nextest = \"0.9.150\"\ncargo-deny = \"0.20.2\"\n\
                         cargo-llvm-cov = \"0.9.1\"\ngitleaks = \"8.30.1\"\nnode = \"24\"\n\
-                        pnpm = \"12.23.0\"\n";
+                        pnpm = \"12.23.0\"\nuv = \"0.13.10\"\n";
         let cases = [
             (
                 "[tools]\ncargo-nextest = \"0.9.150\"\ncargo-deny = \"0.20.2\"\n".to_owned(),
@@ -909,7 +926,7 @@ mod tests {
             ),
             (
                 format!("[tools]\n{complete}\n[other]\nx = 1\n"),
-                "near line 9",
+                "near line 10",
             ),
             (
                 format!("[tools]\n{}", complete.replace("\"0.9.150\"", "\"--git\"")),
@@ -1015,7 +1032,7 @@ mod tests {
         let verdict = check_installed(root.path())?;
         assert_eq!(verdict.check, Check::Tools);
         // One finding per tool, then the two copies in `web/`, which this repository lacks.
-        assert_eq!(verdict.findings.len(), 8);
+        assert_eq!(verdict.findings.len(), 9);
         let files: Vec<_> = verdict
             .findings
             .iter()
@@ -1029,6 +1046,7 @@ mod tests {
             "gitleaks",
             "install Node 1",
             "corepack prepare pnpm@0.0.1 --activate",
+            "install uv 0.0.1",
         ]) {
             assert!(finding.message.contains(expected), "{}", finding.message);
         }
