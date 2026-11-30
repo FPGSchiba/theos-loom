@@ -207,6 +207,51 @@ async fn nothing_changed_no_commit() -> TestResult {
     Ok(())
 }
 
+// AC: TU-02.3
+#[tokio::test]
+async fn no_state_at_all_is_unchanged() -> TestResult {
+    let f = fixture().await?;
+    let head = f.world.head()?;
+
+    let outcome = f.sync.flush().await?;
+
+    assert_eq!(outcome, FlushOutcome::Unchanged);
+    assert_eq!(f.world.head()?, head);
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn the_last_item_leaving_the_repo_empties_state_then_stays_unchanged() -> TestResult {
+    let f = fixture().await?;
+    two_moves(&f.store).await?;
+    f.sync.flush().await?;
+    assert!(f.world.show(STATE_FILE).is_ok());
+
+    let story = "components/web/initiative-shop/tickets/epic-cart";
+    f.world.jann_pushes(&[
+        (&format!("{story}/epic-cart.md"), None),
+        (&format!("{story}/tickets/story-add.md"), None),
+        (&format!("{story}/tickets/story-clear.md"), None),
+        (&format!("{story}/tickets/story-remove.md"), None),
+    ])?;
+    let emptied = f.sync.flush().await?;
+    assert!(
+        matches!(emptied, FlushOutcome::Committed { .. }),
+        "{emptied:?}"
+    );
+    assert!(f.world.show(STATE_FILE).is_err());
+    let head = f.world.head()?;
+
+    let outcome = f.sync.flush().await?;
+
+    assert_eq!(outcome, FlushOutcome::Unchanged);
+    assert_eq!(f.world.head()?, head);
+    f.db.drop_db().await?;
+    Ok(())
+}
+
 /// A `pre-push` hook for the sync's clone that, on its first run only, pushes a commit by
 /// "jann" to `ENGINEERING`, so that Loom's push is a non-fast-forward.
 fn jann_pushes_first_time(world: &World) -> TestResult {
@@ -656,6 +701,93 @@ async fn stale_index_lock_is_removed() -> TestResult {
     let handle = start(sync_with(&f, clock), &token);
 
     wait_for("the start flush", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn stale_ref_locks_are_removed() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let git_dir = f.world.sync.join(".git");
+    fs::write(git_dir.join("HEAD.lock"), "")?;
+    fs::write(git_dir.join(format!("refs/heads/{BRANCH}.lock")), "")?;
+    fs::write(git_dir.join("packed-refs.lock"), "")?;
+    let clock = ManualClock::new(now_in_seconds(), false);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock), &token);
+
+    wait_for("the start flush", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn stale_locks_are_removed_before_a_retry() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let away = f.world.remote.with_extension("away");
+    fs::rename(&f.world.remote, &away)?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+
+    wait_for("the retry wait", || Ok(clock.sleeps().len() == 1)).await?;
+    // A killed git left locks behind during the failed flush.
+    let git_dir = f.world.sync.join(".git");
+    fs::write(git_dir.join("HEAD.lock"), "")?;
+    fs::write(git_dir.join(format!("refs/heads/{BRANCH}.lock")), "")?;
+    fs::rename(&away, &f.world.remote)?;
+    clock.release();
+
+    wait_for("the retry commit", || {
+        Ok(state_commits(&f.world, &base)? == 1)
+    })
+    .await?;
+    stop(&token, handle).await?;
+    f.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-02.3
+#[tokio::test]
+async fn a_lock_that_cannot_be_removed_before_a_retry_does_not_end_run() -> TestResult {
+    let f = fixture().await?;
+    let base = f.world.head()?;
+    two_moves(&f.store).await?;
+    let away = f.world.remote.with_extension("away");
+    fs::rename(&f.world.remote, &away)?;
+    let clock = ManualClock::new(now_in_seconds(), true);
+    let token = CancellationToken::new();
+    let handle = start(sync_with(&f, clock.clone()), &token);
+
+    wait_for("the retry wait", || Ok(clock.sleeps().len() == 1)).await?;
+    // A directory, not a file: removing it as a file fails.
+    let bad = f.world.sync.join(".git/refs/heads/x.lock");
+    fs::create_dir(&bad)?;
+    fs::rename(&away, &f.world.remote)?;
+    clock.release();
+
+    // The attempt fails without a flush; the sync waits another interval and keeps running.
+    wait_for("the second retry wait", || Ok(clock.sleeps().len() == 2)).await?;
+    assert!(!handle.is_finished());
+    assert_eq!(state_commits(&f.world, &base)?, 0);
+
+    fs::remove_dir(&bad)?;
+    clock.release();
+    wait_for("the retry commit", || {
         Ok(state_commits(&f.world, &base)? == 1)
     })
     .await?;

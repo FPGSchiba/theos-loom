@@ -12,9 +12,25 @@ use super::SyncError;
 /// The directory Loom owns in the planning repo.
 pub(super) const STATE_DIR: &str = "_state";
 
-/// Config every command of the sync runs with, so that the user's `core.autocrlf` or
-/// `core.safecrlf` never changes what the sync stages (the clone is the sync's own, R-o).
-const PINNED: [&str; 4] = ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"];
+/// Config every command of the sync runs with, the local ones included.
+///
+/// `core.autocrlf` and `core.safecrlf` are off, so the user's setting never changes what the sync
+/// stages (the clone is the sync's own, R-o). `gc.autoDetach` and `maintenance.autoDetach` are
+/// off, so the auto maintenance a `git commit` starts runs attached: when a call runs to its end,
+/// no git of the sync outlives it. A cancelled call or a killed Loom kills only the direct git
+/// child (`kill_on_drop`, no process group for local commands), so an attached auto-gc it
+/// started can be orphaned and hold a lock. Ruled: rare, the harm stays inside the sync's own
+/// clone, and the next fetch plus `reset --hard` repairs it.
+const PINNED: [&str; 8] = [
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.safecrlf=false",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "maintenance.autoDetach=false",
+];
 
 /// The arguments of one command: the pinned config, then `args`.
 fn pinned<'a>(args: &'a [&'a str]) -> Vec<&'a OsStr> {
@@ -40,8 +56,28 @@ pub(super) async fn reset_hard(clone: &Path, remote: &str, branch: &str) -> Resu
 }
 
 /// Stages every change under `_state/`, additions, edits and deletions.
+///
+/// When `_state/` is gone from the worktree (render gave no files), `git add` would fail on a
+/// pathspec that matches nothing, so the deletions are staged with `git rm --cached`, which
+/// accepts that (`--ignore-unmatch`). Either way nothing outside `_state/` is staged.
 pub(super) async fn stage_state(clone: &Path) -> Result<(), GitError> {
-    run_str(Some(clone), &["add", "-A", "--", STATE_DIR]).await?;
+    if clone.join(STATE_DIR).exists() {
+        run_str(Some(clone), &["add", "-A", "--", STATE_DIR]).await?;
+    } else {
+        run_str(
+            Some(clone),
+            &[
+                "rm",
+                "-r",
+                "--cached",
+                "--ignore-unmatch",
+                "-q",
+                "--",
+                STATE_DIR,
+            ],
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -147,6 +183,19 @@ fn is_rejection_stderr(stderr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // AC: TU-02.3
+    #[test]
+    fn every_command_runs_auto_maintenance_attached() {
+        let args = pinned(&["commit"]);
+        for setting in ["gc.autoDetach=false", "maintenance.autoDetach=false"] {
+            assert!(
+                args.windows(2)
+                    .any(|w| w[0] == OsStr::new("-c") && w[1] == OsStr::new(setting)),
+                "missing -c {setting}"
+            );
+        }
+    }
 
     // AC: TU-02.3
     #[test]

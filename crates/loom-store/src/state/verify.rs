@@ -31,7 +31,7 @@ impl StateStore {
         Ok(fold(&self.events(project, kind, key).await?)?)
     }
 
-    /// Checks every item of every project: its current state and `seq` must equal the fold of
+    /// Checks every item of every project: its current state, `seq`, blocked-from and identity must equal the fold of
     /// its events. Everything is read in one read-only `REPEATABLE READ` transaction, so a
     /// concurrent move cannot show up as a difference.
     ///
@@ -103,6 +103,23 @@ async fn verify_all(tx: &mut Transaction<'_, Postgres>) -> Result<(), StoreError
             return Err(diverged(format!(
                 "current {stored:?}, events give {rebuilt:?}"
             )));
+        }
+        // The identity comes from the first event (R-f), the blocked-from from the last.
+        if let (Some(r), Some(first), Some(last)) = (&row, events.first(), events.last()) {
+            let expected = (first.item.component.clone(), first.item.epic.clone());
+            if r.identity() != expected {
+                return Err(diverged(format!(
+                    "identity {:?}, first event gives {expected:?}",
+                    r.identity()
+                )));
+            }
+            let expected = last.to.blocked_from_name();
+            if r.blocked_from() != expected {
+                return Err(diverged(format!(
+                    "blocked from {:?}, last event gives {expected:?}",
+                    r.blocked_from()
+                )));
+            }
         }
         if seq != i32::try_from(events.len()).ok() {
             return Err(diverged(format!("seq {seq:?}, {} events", events.len())));
