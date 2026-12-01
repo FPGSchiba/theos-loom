@@ -1,6 +1,6 @@
 # Trial record: P04 · Workflow kit
 
-Started: 29 Nov 2026, 13:00 · Finished: <date, time>
+Started: 29 Nov 2026, 13:00 · Finished: 1 Dec 2026, about 12:45
 
 ## Step 1: Refine
 
@@ -107,8 +107,8 @@ minutes and was stopped); CI ran them on every push.
 
 ## Verdict
 
-- **Would Jann have merged it as is?** yes / with changes / no
-- Why:
+- **Would Jann have merged it as is?** yes
+- Why: "Code looks good to me."
 
 ## Totals
 
