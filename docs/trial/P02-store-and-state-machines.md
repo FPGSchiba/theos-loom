@@ -42,7 +42,7 @@ PR found a rustdoc link and a coverage drop in `loom` and `loom-store`, both fix
 ## Step 3: Review
 
 PR #22 was merged at 29 Nov 2026 20:32, before this step ran. The review loop ran on the squash commit
-96fb894; its fixes are in the follow-up PR from `fix/P02-review`. Reviewers on Opus, fix subagents on Sonnet.
+96fb894; its fixes went in through PR #24 (`fix/p02-review-fixes`; #23 was closed because its branch slug and two commit messages failed the naming checks). Reviewers on Opus, fix subagents on Sonnet.
 
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
@@ -54,21 +54,21 @@ PR #22 was merged at 29 Nov 2026 20:32, before this step ran. The review loop ra
 
 | | |
 |---|---|
-| Tokens (in / out) | n/a in-session: the controller can't read `/cost`; Jann takes it from `/cost` at the end of the session. Subagent totals: reviewers 131k + 114k + 137k + 130k + 115k, fixers 124k + 55k + 81k + 74k tokens |
+| Tokens (in / out) | n/a: the controller can't read `/cost`, and the session's usage was gone when Jann came back to it. Subagent totals: reviewers 131k + 114k + 137k + 130k + 115k, fixers 124k + 55k + 81k + 74k tokens |
 | Cost (API-equivalent) | n/a, as above |
-| Wall time | 29 Nov 2026 ~22:45 to 30 Nov 2026, including a stop of about 1 h at the usage limit during the round-1 fix |
-| CI green on first push | see the follow-up PR |
+| Wall time | 29 Nov 2026 ~22:45 to 30 Nov 2026 01:03 (PR #24 merged), about 2 h 20 min, including a stop of about 1 h at the usage limit during the round-1 fix |
+| CI green on first push | no: PR #23 failed `gate` (`commit-msg`) and `pr` (branch slug); tests and coverage passed. PR #24, the same tree with reworded commits, passed every check |
 
 Notes: a throwaway PostgreSQL started with `cargo xtask db up` kept disappearing after a few minutes mid-crash-test;
 the fix subagents used an existing throwaway container instead. Worth a look at `xtask db`.
 
 ## Verdict
 
-- **Would Jann have merged it as is?** yes / with changes / no
-- Why:
+- **Would Jann have merged it as is?** yes
+- Why: Jann: "Yes I would merge it like that." No further reason given.
 
 ## Totals
 
 | Tokens | Cost | Wall time | Jann's time |
 |---|---|---|---|
-| | | | |
+| n/a (only step 1 known: Opus 6.5M cache read + 226.7k cache write / 82.7k out) | n/a (only step 1 known: $4.61); steps 2 and 3 not read from `/cost` | about 11 h 40 min (6 h 48 min + 2 h 30 min + 2 h 20 min), of which 5 h 26 min idle waiting for the spec approval | n/a: not measured |
