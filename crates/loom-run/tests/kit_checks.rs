@@ -572,3 +572,21 @@ fn slicer_fails_closed_without_an_origin_head() -> TestResult {
     );
     Ok(())
 }
+
+// AC: TU-04.2
+#[test]
+fn slicer_fails_closed_when_the_output_is_not_the_root_of_its_clone() -> TestResult {
+    let top = tempfile::tempdir()?;
+    init_repo(top.path())?;
+    let inner = top.path().join("planning");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+    copy_tree(&fixture, &inner)?;
+    let got = failures(&slicer_brief(&inner), Path::new("."))?;
+    assert!(
+        got.iter()
+            .any(|f| f.starts_with("the output folder is not the root of its clone:")),
+        "{got:?}"
+    );
+    assert_eq!(got.len(), 1, "{got:?}");
+    Ok(())
+}

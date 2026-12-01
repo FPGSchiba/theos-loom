@@ -39,6 +39,19 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
         .as_deref()
         .ok_or(CheckError::MissingField { field: "epic" })?;
 
+    // Git names paths from the top of the clone, the plan reader from `out_dir`; they only agree
+    // when the output folder is that top (`--show-prefix` is empty there).
+    let prefix = git::run_ok(&out_dir, &["rev-parse", "--show-prefix"])?;
+    if !prefix.trim().is_empty() {
+        let mut report = Report::default();
+        report.failures.push(Failure::new(format!(
+            "the output folder is not the root of its clone: {} is inside it at {}",
+            out_dir.display(),
+            prefix.trim().trim_end_matches('/')
+        )));
+        return Ok(report);
+    }
+
     let repo = loom_plan::read(&out_dir)?;
     let mut report = Report::default();
     for finding in loom_plan::check(&repo)
