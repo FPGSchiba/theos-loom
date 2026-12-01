@@ -4,11 +4,13 @@ use std::io::Write;
 
 use anyhow::{Context, Result};
 use loom_gate::audit::{build_audit_input, run_audit};
+use loom_gate::report::Report;
+use loom_plan::PlanningRepo;
 
 use crate::cli::AuditArgs;
 use crate::gate_config::GateConfig;
 use crate::gate_deps::Deps;
-use crate::gate_target::{default_branch, open, plan_context, read_plan, resolve};
+use crate::gate_target::{Target, default_branch, open, plan_context, read_plan, resolve};
 
 /// Exit code: no rule fails.
 pub const OK: u8 = 0;
@@ -43,10 +45,35 @@ pub async fn execute(
 pub async fn run(args: &AuditArgs, deps: &Deps, out: &mut impl Write) -> Result<u8> {
     let plan = read_plan(args.plan.as_deref())?;
     let target = resolve(&args.repo, plan.as_ref())?;
-    let report = async {
-        let checkout = open(&target, deps).await?;
-        let branch = default_branch(&target, &checkout).await?;
-        let context = plan_context(plan.as_ref(), &target, deps).await?;
+    let report = audit(plan.as_ref(), &target, deps).await?.report;
+    if args.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+    } else {
+        write!(out, "{}", report.table())?;
+    }
+    Ok(if report.passed() { OK } else { FAILED })
+}
+
+/// An audit of a repository's default branch head.
+#[derive(Debug, Clone)]
+pub struct Audited {
+    /// The report.
+    pub report: Report,
+    /// The commit audited: the default branch head, a full sha.
+    pub head: String,
+}
+
+/// Brings the clone of `target` up to date and audits its default branch head, with the planning
+/// repo's context when there is one. Used by `loom audit` and the audit task.
+///
+/// # Errors
+/// The clone or GitHub can't be read, or the merged stories can't be looked up; the message names
+/// the repository.
+pub async fn audit(plan: Option<&PlanningRepo>, target: &Target, deps: &Deps) -> Result<Audited> {
+    async {
+        let checkout = open(target, deps).await?;
+        let branch = default_branch(target, &checkout).await?;
+        let context = plan_context(plan, target, deps).await?;
         let input = build_audit_input(
             &checkout,
             &target.repo,
@@ -57,14 +84,12 @@ pub async fn run(args: &AuditArgs, deps: &Deps, out: &mut impl Write) -> Result<
             deps.secret_scan.clone(),
         )
         .await?;
-        anyhow::Ok(run_audit(&input).await)
+        let report = run_audit(&input).await;
+        anyhow::Ok(Audited {
+            report,
+            head: input.commit,
+        })
     }
     .await
-    .with_context(|| format!("cannot audit {}", target.repo))?;
-    if args.json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
-    } else {
-        write!(out, "{}", report.table())?;
-    }
-    Ok(if report.passed() { OK } else { FAILED })
+    .with_context(|| format!("cannot audit {}", target.repo))
 }

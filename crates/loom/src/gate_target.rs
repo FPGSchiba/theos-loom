@@ -86,10 +86,18 @@ pub fn resolve(arg: &str, plan: Option<&PlanningRepo>) -> Result<Target> {
 /// # Errors
 /// git can't clone or fetch.
 pub async fn open(target: &Target, deps: &Deps) -> Result<Checkout> {
-    let url = deps.clone_url.as_deref().unwrap_or(&target.url);
-    let checkout = Checkout::open_or_clone(&deps.data_dir, &target.clone_name, url).await?;
+    let checkout = clone_of(target, deps).await?;
     checkout.fetch(&["+refs/heads/*:refs/heads/*"]).await?;
     Ok(checkout)
+}
+
+/// The clone of `target`, opened or made under the data folder, as it is: not fetched.
+///
+/// # Errors
+/// git can't clone.
+pub async fn clone_of(target: &Target, deps: &Deps) -> Result<Checkout> {
+    let url = deps.clone_url.as_deref().unwrap_or(&target.url);
+    Ok(Checkout::open_or_clone(&deps.data_dir, &target.clone_name, url).await?)
 }
 
 /// The default branch: the plan's, else the branch the clone's `HEAD` names.

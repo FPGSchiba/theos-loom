@@ -1,0 +1,192 @@
+//! The audit task (spec P06 §5.8, R-g): it audits every component of the project once a night,
+//! and a drift-paused component again as soon as its default branch has a new head (a merge).
+//!
+//! A failing audit pauses the component for drift and records compliance stories, which the
+//! state sync pushes; a passing one clears the pause and closes the stories (decision 0034).
+//! `schedule` holds the loop and the paused poll, `drift` what one audit result changes.
+
+mod drift;
+mod schedule;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use loom_core::component::{ComponentRef, StoryKind};
+use loom_gate::report::Verdict;
+use loom_plan::{PlanningRepo, ReadError};
+use loom_run::git::GitError;
+use loom_store::StoreError;
+use loom_store::component::ComponentStore;
+use loom_store::state::StateStore;
+use thiserror::Error;
+
+use crate::audit_cmd;
+use crate::gate_deps::Deps;
+use crate::gate_target::resolve;
+use crate::state_sync::Clock;
+
+pub use schedule::next_at;
+
+/// When the task audits (R-v: plain values, no config file in P06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditConfig {
+    /// The time of day, in UTC, of the nightly audit of every component.
+    pub nightly_at: time::Time,
+    /// How often the default branch of each drift-paused component is checked for a new head.
+    pub paused_poll: Duration,
+}
+
+impl Default for AuditConfig {
+    /// 03:00 UTC and 5 minutes (R-v).
+    fn default() -> Self {
+        Self {
+            nightly_at: time::Time::MIDNIGHT + time::Duration::hours(3),
+            paused_poll: Duration::from_mins(5),
+        }
+    }
+}
+
+/// What one audit of a component changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriftOutcome {
+    /// Every rule passed or did not apply.
+    Passed {
+        /// Whether a drift pause was cleared.
+        cleared: bool,
+        /// How many open stories were closed as passed, for the state sync to drop in git.
+        dropped: usize,
+    },
+    /// At least one rule failed: the component is paused for drift.
+    Drift {
+        /// The failing rules (`"R3"`, …), as the pause cause lists them.
+        rules: BTreeSet<String>,
+        /// The kinds of the compliance stories this audit recorded.
+        opened: Vec<StoryKind>,
+    },
+}
+
+/// An audit the task could not carry out.
+#[derive(Debug, Error)]
+pub enum AuditTaskError {
+    /// The planning repo can't be read.
+    #[error(transparent)]
+    Plan(#[from] ReadError),
+    /// The planning repo has no readable `loom.toml`, so its project is unknown.
+    #[error("the planning repo {} has no readable loom.toml", path.display())]
+    NoProject {
+        /// The planning repo.
+        path: PathBuf,
+    },
+    /// The component's repository could not be audited (clone, GitHub, merged stories).
+    #[error("cannot audit the component `{component}`")]
+    Audit {
+        /// The component.
+        component: String,
+        /// What failed.
+        #[source]
+        source: anyhow::Error,
+    },
+    /// The store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// A git command failed.
+    #[error(transparent)]
+    Git(#[from] GitError),
+    /// Every idempotency key of the head was used for other changes (the pause flipped that often
+    /// at one head).
+    #[error("no unused idempotency key is left for `{key}`")]
+    Keys {
+        /// The first key of the head.
+        key: String,
+    },
+}
+
+/// The nightly and after-merge audits of one project's components.
+pub struct AuditTask {
+    /// The planning repo, read before every audit.
+    plan: PathBuf,
+    /// GitHub, the App's id, the clones' folder, the secret scan and the merged stories.
+    deps: Deps,
+    /// Pauses and compliance stories.
+    components: ComponentStore,
+    /// P02's story states.
+    states: StateStore,
+    /// The source of time.
+    clock: Arc<dyn Clock>,
+    /// When to audit.
+    config: AuditConfig,
+}
+
+impl AuditTask {
+    /// A task for the planning repo at `plan`.
+    #[must_use]
+    pub fn new(
+        plan: PathBuf,
+        deps: Deps,
+        components: ComponentStore,
+        states: StateStore,
+        clock: Arc<dyn Clock>,
+        config: AuditConfig,
+    ) -> Self {
+        Self {
+            plan,
+            deps,
+            components,
+            states,
+            clock,
+            config,
+        }
+    }
+
+    /// Audits the default branch head of `component` and handles the result (spec §5.8): a
+    /// failing audit pauses the component for drift and records the compliance stories it lacks;
+    /// a passing one clears the drift pause and closes the open stories. Auditing the same head
+    /// again changes nothing.
+    ///
+    /// # Errors
+    /// [`AuditTaskError`]: the plan, the clone, GitHub or the store failed.
+    pub async fn audit_component(&self, component: &str) -> Result<DriftOutcome, AuditTaskError> {
+        let plan = loom_plan::read(&self.plan)?;
+        let project = self.project(&plan)?;
+        let failed = |source| AuditTaskError::Audit {
+            component: component.to_owned(),
+            source,
+        };
+        let target = resolve(component, Some(&plan)).map_err(failed)?;
+        let audited = audit_cmd::audit(Some(&plan), &target, &self.deps)
+            .await
+            .map_err(failed)?;
+        let drift = drift::Drift {
+            components: &self.components,
+            states: &self.states,
+            plan: &plan,
+            component: ComponentRef {
+                project,
+                component: component.to_owned(),
+            },
+            head: &audited.head,
+        };
+        let fails = audited
+            .report
+            .results
+            .iter()
+            .any(|r| r.verdict == Verdict::Fail);
+        if fails {
+            drift.failed(&audited.report).await
+        } else {
+            drift.passed().await
+        }
+    }
+
+    /// The project of `plan`.
+    fn project(&self, plan: &PlanningRepo) -> Result<String, AuditTaskError> {
+        plan.settings
+            .as_ref()
+            .map(|s| s.project.id.clone())
+            .ok_or_else(|| AuditTaskError::NoProject {
+                path: self.plan.clone(),
+            })
+    }
+}

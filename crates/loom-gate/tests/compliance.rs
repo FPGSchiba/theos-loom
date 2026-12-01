@@ -4,7 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use loom_core::component::StoryKind;
-use loom_gate::compliance::{drop_story, is_story_path, render_story, story_key, story_path};
+use loom_gate::compliance::{
+    drop_story, is_story_path, kind_of, render_story, story_key, story_key_after, story_path,
+};
 use loom_gate::report::{Report, RuleId, RuleResult};
 use loom_plan::model::Origin;
 use loom_plan::{check, read};
@@ -67,6 +69,26 @@ fn story_key_uses_most_common_prefix() -> TestResult {
     let repo = read(tmp.path())?;
     assert_eq!(story_key(&repo, "web"), "CE-5");
     Ok(())
+}
+
+// AC: TU-06.4
+#[test]
+fn story_key_after_skips_keys_taken_outside_the_plan() -> TestResult {
+    let tmp = planning(&["CE-1", "CE-4"])?;
+    let repo = read(tmp.path())?;
+    let taken = ["CE-7".to_owned(), "XX-20".to_owned(), "CE-x".to_owned()];
+    assert_eq!(story_key_after(&repo, "web", &taken), "CE-8");
+    assert_eq!(story_key_after(&repo, "web", &[]), story_key(&repo, "web"));
+    Ok(())
+}
+
+// AC: TU-06.4
+#[test]
+fn only_r3_is_a_settings_rule() {
+    assert_eq!(kind_of(RuleId::R3), StoryKind::Settings);
+    for rule in [RuleId::R1, RuleId::R2, RuleId::R10, RuleId::R12] {
+        assert_eq!(kind_of(rule), StoryKind::Files);
+    }
 }
 
 // AC: TU-06.4

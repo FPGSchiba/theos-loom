@@ -2,6 +2,7 @@
 //! the commands that talk to GitHub (`audit_cmd`, `contract_cmd`).
 
 pub mod audit_cmd;
+pub mod audit_task;
 pub mod cli;
 pub mod contract_cmd;
 pub mod gate_config;

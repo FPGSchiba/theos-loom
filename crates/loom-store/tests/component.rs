@@ -213,6 +213,30 @@ async fn second_open_story_of_a_kind_is_refused_but_other_kind_is_fine() {
 
 // AC: TU-06.4
 #[tokio::test]
+async fn story_keys_lists_every_recorded_key_of_the_project() {
+    let db = TestDb::create().await.unwrap();
+    let store = ComponentStore::new(db.pool().clone());
+    let first = store
+        .open_story(&story("core", StoryKind::Files, "CE-1"))
+        .await
+        .unwrap();
+    store.close(first.id, StoryClose::Final).await.unwrap();
+    store
+        .open_story(&story("other", StoryKind::Settings, "OT-2"))
+        .await
+        .unwrap();
+    let mut keys = store.story_keys(PROJECT).await.unwrap();
+    keys.sort();
+    assert_eq!(keys, ["CE-1", "OT-2"]);
+    assert_eq!(
+        store.story_keys("elsewhere").await.unwrap(),
+        Vec::<String>::new()
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-06.4
+#[tokio::test]
 async fn closed_story_allows_a_new_one() {
     let db = TestDb::create().await.unwrap();
     let store = ComponentStore::new(db.pool().clone());

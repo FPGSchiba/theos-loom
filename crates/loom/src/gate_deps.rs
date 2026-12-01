@@ -112,6 +112,12 @@ pub struct PgMergedStories {
 }
 
 impl PgMergedStories {
+    /// The merged stories of `store`.
+    #[must_use]
+    pub fn new(store: StateStore) -> Self {
+        Self { store }
+    }
+
     /// Connects to the database at `url`.
     ///
     /// # Errors
@@ -122,9 +128,7 @@ impl PgMergedStories {
             .connect(url)
             .await
             .map_err(|_| anyhow::anyhow!("cannot connect to the database of {DATABASE_URL_VAR}"))?;
-        Ok(Self {
-            store: StateStore::new(pool),
-        })
+        Ok(Self::new(StateStore::new(pool)))
     }
 }
 

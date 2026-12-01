@@ -1,6 +1,6 @@
 # loom
 
-Loom's binary for the server and CLI, and a library (`loom::state_sync`).
+Loom's binary for the server and CLI, and a library (`loom::state_sync`, `loom::audit_task`).
 For now the binary has the `plan`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
 
 ## Library: `state_sync`
@@ -25,6 +25,30 @@ It copies the state in PostgreSQL into the `_state/` mirror files of the plannin
   exact paths are staged (`git_ops::check_allowed`); any other path is `SyncError::OutsideState`
   and nothing is committed. Crash points and retry rules are unchanged.
 - `Clock` is the seam for time (`SystemClock` in production), so tests control the interval.
+
+## Library: `audit_task`
+
+The nightly audit and the re-audit after a merge (P06 §5.8, decision 0034). P05's server starts
+it; there is no config file (R-v): `AuditConfig { nightly_at, paused_poll }`, default 03:00 UTC
+and 5 minutes.
+
+- `AuditTask::new(plan, deps, components, states, clock, config)`: the planning repo's path (read
+  before every audit), a `gate_deps::Deps` (GitHub, the App's id, the clones' folder, the secret
+  scan, the merged stories), the `ComponentStore`, P02's `StateStore` and a `state_sync::Clock`.
+- `AuditTask::run(cancel)` audits every component of the plan at `nightly_at`, and every
+  `paused_poll` runs `git ls-remote` on the default branch of each drift-paused component; a head
+  other than the one in Loom's clone (the last audit fetched it there) is a merge, and that
+  component is audited. A failing audit is logged; the loop goes on.
+- `AuditTask::audit_component(id)` audits once (`audit_cmd::audit`, shared with `loom audit`) and
+  returns a `DriftOutcome`. A failing rule pauses the component with `Drift { rules }` (one pause,
+  its rules updated, R-l), idempotency key `audit:<component>:<head>` (`:<n>` appended when the head
+  already used it for another change). R3 gets a draft `settings` story, every other failing rule
+  a `files` story, each only when none of its kind is open (R-m, R-o); a story merged in the state
+  store, or dropped in the plan, is closed `final` first, so a new one opens. Keys follow R-n and
+  skip every key recorded in the store, also the one given out earlier in the same audit. A passing
+  audit clears the drift cause and closes the open stories `passed`, for the state sync to drop;
+  a `files` story with a run under way (a state other than `queued`) is left (R-p). Auditing a head
+  again changes nothing.
 
 ## Tests
 
@@ -79,7 +103,8 @@ missing (the message names the repository and the missing piece, never the key).
 Library entries: `loom::audit_cmd::run(args, deps, out)` and `loom::contract_cmd::run(...)` take a
 `loom::gate_deps::Deps` (GitHub, run records, approvals, merged stories, clone URL), so tests
 inject the fakes of `loom_gate::testing`; `execute` builds the production `Deps` from the
-environment. Tests: `tests/audit_cli.rs`, `tests/contract_cli.rs`.
+environment. Tests: `tests/audit_cli.rs`, `tests/contract_cli.rs`; the audit task's in
+`tests/audit_task.rs`, with a clock the test moves by hand.
 
 ## Logging
 

@@ -23,6 +23,7 @@ loom-store = { path = "../loom-store" }
 loom-run = { path = "../loom-run" }
 thiserror.workspace = true
 sqlx.workspace = true
+time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 anyhow.workspace = true

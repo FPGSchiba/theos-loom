@@ -74,6 +74,15 @@ fn id_prefix(component: &str) -> String {
 /// key with that prefix in the project.
 #[must_use]
 pub fn story_key(repo: &PlanningRepo, component: &str) -> String {
+    story_key_after(repo, component, &[])
+}
+
+/// As [`story_key`], with the number also above every key of `taken` with that prefix: keys Loom
+/// recorded that the planning repo does not show yet (not pushed, or pushed after `repo` was
+/// read), and keys given out earlier in the same audit (decision 0024: keys are unique per
+/// project).
+#[must_use]
+pub fn story_key_after(repo: &PlanningRepo, component: &str, taken: &[String]) -> String {
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
     for (prefix, _) in keys_of(repo, |id| id == component)
         .iter()
@@ -88,6 +97,7 @@ pub fn story_key(repo: &PlanningRepo, component: &str) -> String {
         .map_or_else(|| id_prefix(component), |(prefix, _)| prefix.clone());
     let highest = keys_of(repo, |_| true)
         .iter()
+        .chain(taken)
         .filter_map(|k| split_key(k))
         .filter(|(p, _)| *p == prefix)
         .map(|(_, n)| n)
@@ -96,13 +106,24 @@ pub fn story_key(repo: &PlanningRepo, component: &str) -> String {
     format!("{prefix}-{}", highest + 1)
 }
 
-/// The failing results a story of `kind` covers: R3 for settings, the others for files (R-m).
+/// The kind of story that repairs a failing `rule`: settings for R3, which only Jann can change
+/// in GitHub, files for every other rule (R-m).
+#[must_use]
+pub fn kind_of(rule: RuleId) -> StoryKind {
+    if rule == SETTINGS_RULE {
+        StoryKind::Settings
+    } else {
+        StoryKind::Files
+    }
+}
+
+/// The failing results a story of `kind` covers (R-m).
 fn covered(kind: StoryKind, report: &Report) -> Vec<&RuleResult> {
     report
         .results
         .iter()
         .filter(|r| r.verdict == Verdict::Fail)
-        .filter(|r| (r.rule == SETTINGS_RULE) == (kind == StoryKind::Settings))
+        .filter(|r| kind_of(r.rule) == kind)
         .collect()
 }
 

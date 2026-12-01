@@ -147,6 +147,20 @@ impl ComponentStore {
         )
     }
 
+    /// The key of every story recorded for a project, open or closed, pushed or not: keys the
+    /// planning repo may not show yet, which a new story's key must not repeat.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn story_keys(&self, project: &str) -> Result<Vec<String>, StoreError> {
+        Ok(
+            sqlx::query_scalar("select key from compliance_stories where project = $1 order by id")
+                .bind(project)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
     /// The open stories of a project that were recorded but not pushed yet.
     ///
     /// # Errors
