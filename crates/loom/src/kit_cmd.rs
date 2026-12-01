@@ -11,8 +11,8 @@ use loom_core::kit::{Brief, ENV_BRIEF, ENV_ROLE, Role};
 use loom_run::check::Report;
 use loom_run::hook::{self, Event, HookEnv};
 
-use loom::cli::{HookEvent, KitCommand};
 use crate::plan_cmd::{FINDINGS, OK, UNREADABLE};
+use loom::cli::{HookEvent, KitCommand};
 
 /// Runs one `loom kit` subcommand; `stdin` is read by `hook` only.
 ///

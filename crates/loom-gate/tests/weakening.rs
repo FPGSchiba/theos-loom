@@ -101,7 +101,13 @@ fn outcome<'a>(outcomes: &'a [RatchetOutcome], id: &str) -> Res<&'a RatchetOutco
         .ok_or_else(|| format!("no outcome for `{id}`").into())
 }
 
-const LIB: &str = include_str!("fixtures/repos/pass/src/lib.rs");
+/// The passing fixture's `src/lib.rs`, read at run time: an `include_str!` would put its example
+/// tag into the workspace view of `xtask ac-trace`.
+fn lib() -> Res<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/repos/pass/src/lib.rs");
+    Ok(std::fs::read_to_string(path)?)
+}
 
 // --- AC tags -------------------------------------------------------------------------------------
 
@@ -537,13 +543,20 @@ fn files_and_ignores_select_paths() -> TestResult {
 // AC: TU-06.3
 #[tokio::test]
 async fn ratchet_no_more_fails_on_more() -> TestResult {
-    let ignored = format!("{LIB}\n#[test]\n#[ignore]\nfn slow() {{}}\n");
+    let lib = lib()?;
+    let ignored = format!(
+        "{lib}
+#[test]
+#[ignore]
+fn slow() {{}}
+"
+    );
     let outcomes = count_pr(&[("src/lib.rs", Some(ignored.as_bytes()))]).await?;
     let ignore = outcome(&outcomes, "rust-ignore-without-reason")?;
     assert_eq!((ignore.base, ignore.head), (0, 1));
     assert!(ignore.weakened());
     assert_eq!(ignore.direction, RatchetDirection::NoMore);
-    let line = u32::try_from(LIB.lines().count() + 3).expect("line");
+    let line = u32::try_from(lib.lines().count() + 3).expect("line");
     assert_eq!(ignore.lines, [("src/lib.rs".to_owned(), line)]);
     let test = outcome(&outcomes, "rust-test")?;
     assert_eq!((test.base, test.head), (1, 2));
