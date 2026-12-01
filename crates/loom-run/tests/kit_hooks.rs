@@ -8,7 +8,7 @@ use loom_core::kit::{
     BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS,
     Role, WORKER_DISALLOWED_TOOLS,
 };
-use loom_run::dispatch::{self, Markers, Template};
+use loom_run::dispatch::{self, Openings, Template};
 use loom_run::hook::{self, Event, HookEnv};
 use serde_json::{Value, json};
 
@@ -201,11 +201,9 @@ fn agent_input(fx: &Fixture, tool: &str, prompt: &str) -> String {
 }
 
 fn prompt_of(template: Template) -> Result<String, Box<dyn std::error::Error>> {
-    let markers = Markers::from_kit(&kit_dir())?;
-    Ok(format!(
-        "Intro\n{}\nTail\n",
-        markers.of(template).join("\n")
-    ))
+    let openings = Openings::from_kit(&kit_dir())?;
+    let phrase = openings.of(template).ok_or("no opening phrase")?;
+    Ok(format!("Intro\n{phrase} and more.\nTail\n"))
 }
 
 // AC: TU-04.6

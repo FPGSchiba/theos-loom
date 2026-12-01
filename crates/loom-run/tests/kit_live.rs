@@ -565,7 +565,9 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
             .all(|e| e.template != Template::FinalReviewer || !e.allowed),
         "an allowed final review in the dispatch log: {log:#?}"
     );
-    // Whether the markers matched the real prompts (R-u): shown, not asserted.
+    // Whether the opening phrases matched the real prompts (R-u): shown, not asserted.
     let other = log.iter().filter(|e| e.template == Template::Other).count();
-    eprintln!("dispatches classified `other` (a marker that did not match a real prompt): {other}");
+    eprintln!(
+        "dispatches classified `other` (an opening phrase that did not match a real prompt): {other}"
+    );
 }

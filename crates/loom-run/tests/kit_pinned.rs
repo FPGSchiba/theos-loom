@@ -13,7 +13,7 @@ use std::process::Command;
 
 use globset::GlobBuilder;
 use loom_core::kit::{DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS};
-use loom_run::dispatch::{Markers, Template};
+use loom_run::dispatch::{Openings, Template};
 use loom_run::provision::{SHARED_SCRIPTS, provision};
 use pinned_kit::{full_clone, git, is_plain_semver, pin, pinned_kit};
 use serde_json::Value;
@@ -607,15 +607,24 @@ fn manifest_version_is_semver_and_matches_a_kit_tag_when_pinned_to_one() -> Test
 
 // AC: TU-04.6
 #[test]
-fn markers_match_the_pinned_kit() -> TestResult {
-    let markers = Markers::from_kit(pinned_kit().path())?;
-    for template in [
-        Template::TaskImplementer,
-        Template::TaskReviewer,
-        Template::ReReview,
-        Template::FinalReviewer,
+fn openings_match_the_pinned_kit() -> TestResult {
+    let openings = Openings::from_kit(pinned_kit().path())?;
+    for (template, phrase) in [
+        (Template::TaskImplementer, "you are implementing task"),
+        (
+            Template::TaskReviewer,
+            "you are reviewing one task's implementation",
+        ),
+        (
+            Template::ReReview,
+            "you are re-reviewing one task's fix round",
+        ),
+        (
+            Template::FinalReviewer,
+            "you are a senior code reviewer with expertise in software architecture",
+        ),
     ] {
-        assert_eq!(markers.of(template).len(), 2, "{template:?}");
+        assert_eq!(openings.of(template), Some(phrase), "{template:?}");
     }
     Ok(())
 }
