@@ -20,6 +20,7 @@ ast-grep-core.workspace = true
 ast-grep-language.workspace = true
 git-conventional.workspace = true
 globset.workspace = true
+loom-core = { path = "../loom-core" }
 loom-plan = { path = "../loom-plan" }
 loom-run = { path = "../loom-run" }
 regex.workspace = true

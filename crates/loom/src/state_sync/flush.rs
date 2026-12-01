@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use loom_plan::mirror::render;
+use loom_plan::mirror::{render, render_components};
+use loom_store::component::ComponentStore;
 use loom_store::state::StateStore;
 
-use super::git_ops::{self, STATE_DIR};
+use super::git_ops::{self, Allowed, STATE_DIR};
 use super::interval::remaining;
+use super::stories::StoryWork;
 use super::{Clock, FlushOutcome, SyncConfig, SyncError};
 
 /// How many times one flush fetches and pushes after a rejected push, in all.
@@ -20,6 +22,7 @@ pub struct StateSync {
     pub(super) store: StateStore,
     pub(super) config: SyncConfig,
     pub(super) clock: Arc<dyn Clock>,
+    pub(super) components: Option<ComponentStore>,
 }
 
 impl StateSync {
@@ -30,7 +33,17 @@ impl StateSync {
             store,
             config,
             clock,
+            components: None,
         }
+    }
+
+    /// Widens the sync to component state (spec P06 §5.11): a flush then also renders
+    /// `_state/<component>/component.toml`, pushes recorded compliance stories to the planning
+    /// repo and drops the passed ones. Nothing else outside `_state/` is ever written.
+    #[must_use]
+    pub fn with_components(mut self, components: ComponentStore) -> Self {
+        self.components = Some(components);
+        self
     }
 
     /// Flushes once: fetch, reset, wait out the interval, render, commit, push.
@@ -91,28 +104,41 @@ impl StateSync {
             });
         }
         let items = self.store.snapshot(&self.config.project).await?;
-        let rendered = render(&items, &repo);
-        git_ops::check_only_state(&rendered.keys().cloned().collect::<Vec<_>>())?;
+        let mut rendered = render(&items, &repo);
+        let mut work = StoryWork::default();
+        let mut allowed = Allowed::default();
+        if let Some(components) = &self.components {
+            let snapshots = components.snapshot(&self.config.project).await?;
+            rendered.extend(render_components(&snapshots, &repo));
+            (work, allowed) = StoryWork::plan(components, &self.config.project, clone).await?;
+        }
+        git_ops::check_allowed(
+            &rendered.keys().cloned().collect::<Vec<_>>(),
+            &Allowed::default(),
+        )?;
         write_state(clone, &rendered)?;
+        work.write(clone)?;
         #[cfg(feature = "failpoints")]
         fail::fail_point!("sync.written");
 
-        git_ops::stage_state(clone).await?;
+        git_ops::stage_state(clone, &work.paths()).await?;
         #[cfg(feature = "failpoints")]
         fail::fail_point!("sync.staged");
         let staged = git_ops::staged_paths(clone).await?;
-        git_ops::check_only_state(&staged)?;
+        git_ops::check_allowed(&staged, &allowed)?;
         if staged.is_empty() {
+            self.record_stories(&work, false).await?;
             return Ok(FlushOutcome::Unchanged);
         }
         let files = staged.len();
-        let commit = git_ops::commit(clone, files, self.clock.now()).await?;
+        let commit = git_ops::commit(clone, files, self.clock.now(), &work.notes()).await?;
         #[cfg(feature = "failpoints")]
         fail::fail_point!("sync.committed");
         match git_ops::push(clone, remote, branch).await {
             Ok(()) => {
                 #[cfg(feature = "failpoints")]
                 fail::fail_point!("sync.pushed");
+                self.record_stories(&work, true).await?;
                 tracing::info!(%commit, files, "mirrored the state");
                 Ok(FlushOutcome::Committed { commit, files })
             }
@@ -120,6 +146,14 @@ impl StateSync {
                 Err(SyncError::PushRejected { attempts: 1 })
             }
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Records in the store what the flush found or did about compliance stories.
+    async fn record_stories(&self, work: &StoryWork, pushed: bool) -> Result<(), SyncError> {
+        match &self.components {
+            Some(components) => work.record(components, &self.config.clone, pushed).await,
+            None => Ok(()),
         }
     }
 

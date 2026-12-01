@@ -7,6 +7,7 @@
 //! pull request.
 
 pub mod audit;
+pub mod compliance;
 pub mod config;
 pub mod contract;
 mod error;

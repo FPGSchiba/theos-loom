@@ -17,6 +17,13 @@ It copies the state in PostgreSQL into the `_state/` mirror files of the plannin
   reconnect. Commits are batched to at most one per interval, measured from the author date of
   the last `_state` commit. A failed flush is retried at the next interval. A
   `CancellationToken` ends it.
+- `StateSync::with_components(store)` widens a flush (P06, decision 0035): it also writes
+  `_state/<component>/component.toml`, adds recorded compliance stories to the planning repo and
+  drops passed ones. A story is written only where `main` has no file (a taken path takes the next
+  number; a file holding the recorded text is taken as the sync's own earlier push). A drop sets
+  `status: dropped` only while the file's blob is the recorded one. Besides `_state/`, only those
+  exact paths are staged (`git_ops::check_allowed`); any other path is `SyncError::OutsideState`
+  and nothing is committed. Crash points and retry rules are unchanged.
 - `Clock` is the seam for time (`SystemClock` in production), so tests control the interval.
 
 ## Tests
