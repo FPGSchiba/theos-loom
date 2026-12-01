@@ -356,7 +356,7 @@ one `mcp__loom__ask_decider` call; `loom kit check --role refiner` passes on the
 event names the kit's version. A second case runs an implementer from that design and plan and
 checks that a PR-creating command ran (against a sandbox remote; the stub `gh` records it) and that
 the dispatch log shows per-task reviews and no allowed final review; it also shows whether the
-marker matched the real prompts (R-u). Jann runs it with `cargo nextest run -p loom-run --run-ignored only kit_live` on a Linux
+marker matched the real prompts (R-u). Jann runs it with `cargo nextest run -p loom-run --run-ignored only -E 'binary(kit_live)'` on a Linux
 box with Podman.
 
 ### 5.9 Order of the work

@@ -202,7 +202,7 @@ them by hand on a Linux box (or WSL) after the review:
 export CLAUDE_CODE_OAUTH_TOKEN=...            # from `claude setup-token`, passed by name
 export LOOM_TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres
 cargo build -p loom                           # the `loom` binary the shims call
-cargo nextest run -p loom-run --run-ignored only kit_live
+cargo nextest run -p loom-run --run-ignored only -E 'binary(kit_live)'
 ```
 
 What it builds and mounts:
