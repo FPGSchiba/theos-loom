@@ -52,3 +52,4 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-01 | R6's weakening rules are data, ast-grep rules counted as ratchets: [0036](0036-weakening-rules-are-data.md). |
 | 2026-12-01 | The audit and the contract read repos through git, the App only for what git can't see: [0037](0037-the-contract-reads-repos-through-git.md). |
 | 2026-12-01 | The implementer check fails without a task implementer and a per-task review in the dispatch log: [0038](0038-the-implementer-check-requires-subagents.md). |
+| 2026-12-01 | The App client is built on `reqwest` and `jsonwebtoken` 9, not `octocrab`, which fails `cargo deny`: [0039](0039-the-app-client-on-reqwest-not-octocrab.md). |
