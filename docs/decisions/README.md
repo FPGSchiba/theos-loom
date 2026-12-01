@@ -51,3 +51,4 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-01 | Loom pushes compliance stories to the planning repo; automatic repair comes later: [0035](0035-loom-pushes-compliance-stories.md). |
 | 2026-12-01 | R6's weakening rules are data, ast-grep rules counted as ratchets: [0036](0036-weakening-rules-are-data.md). |
 | 2026-12-01 | The audit and the contract read repos through git, the App only for what git can't see: [0037](0037-the-contract-reads-repos-through-git.md). |
+| 2026-12-01 | `cargo deny` ignores the rsa timing advisory, since Loom only signs its own App JWTs locally: [0038](0038-ignore-the-rsa-timing-advisory-for-app-jwts.md). |

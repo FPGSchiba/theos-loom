@@ -11,6 +11,12 @@ no-default-features = false
 # A yanked release is an error. An advisory ignore needs a reason:
 # ignore = [{ id = "RUSTSEC-0000-0000", reason = "why it does not apply" }]
 yanked = "deny"
+ignore = [
+    # rsa 0.9 (through octocrab's jsonwebtoken) has no constant-time decryption fix yet. The
+    # Marvin attack needs an attacker who times many RSA operations over the network; Loom only
+    # signs its own GitHub App JWTs locally (decision 0038).
+    { id = "RUSTSEC-2023-0071", reason = "Loom only signs its own App JWTs locally; no oracle an attacker can time (decision 0038)" },
+]
 
 [licenses]
 allow = [
