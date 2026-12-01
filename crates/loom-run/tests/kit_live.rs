@@ -19,6 +19,7 @@
 #![cfg(test)]
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -382,11 +383,13 @@ fn tool_summary(events: &[RunEvent]) -> String {
                     .iter()
                     .filter_map(|key| input[*key].as_str().map(|v| format!("{key}={v}")))
                     .collect();
-                lines.push_str(&format!(
-                    "  {} {}\n",
+                writeln!(
+                    lines,
+                    "  {} {}",
                     block["name"].as_str().unwrap_or("?"),
                     detail.join(" ")
-                ));
+                )
+                .expect("writing to a String cannot fail");
             }
         }
     }
