@@ -20,15 +20,18 @@ ast-grep-core.workspace = true
 ast-grep-language.workspace = true
 git-conventional.workspace = true
 globset.workspace = true
+jsonwebtoken.workspace = true
 loom-core = { path = "../loom-core" }
 loom-plan = { path = "../loom-plan" }
 loom-run = { path = "../loom-run" }
 regex.workspace = true
+reqwest.workspace = true
 serde-saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+time.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -37,3 +40,4 @@ tracing.workspace = true
 loom-gate = { path = ".", features = ["testing"] }
 tokio.workspace = true
 pulldown-cmark.workspace = true
+wiremock.workspace = true

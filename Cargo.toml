@@ -49,11 +49,16 @@ fail = "0.5"
 git-conventional = "0.12"
 globset = "0.4"
 http = "1"
+# The GitHub App's JWT (P06, decision 0039): 9.x signs RS256 on `ring`.
+jsonwebtoken = { version = "9.3", default-features = false, features = ["use_pem"] }
 jsonschema = { version = "0.63", default-features = false }
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.41"
+# The GitHub App client (P06, decision 0039): rustls on `ring` with the platform's roots, so TLS
+# never pulls aws-lc-rs (0.13 always brings rustls-platform-verifier and its CDLA root list).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 regex = "1.12"
 schemars = "1.2"
 serde-saphyr = "2.2"
@@ -63,7 +68,7 @@ sha2 = "0.11"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "uuid", "json", "time", "migrate", "macros"] }
 syn = { version = "2.0", features = ["full", "visit", "extra-traits"] }
 tempfile = "3.27"
-time = { version = "0.3", default-features = false, features = ["std", "serde"] }
+time = { version = "0.3", default-features = false, features = ["std", "serde", "parsing"] }
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }
 tokio-util = "0.7"
@@ -76,6 +81,7 @@ rustls-native-certs = "0.8"
 rustix = { version = "1.1", features = ["process"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 which = "8.0"
+wiremock = "0.6"
 yaml-rust2 = "0.13"
 
 # Third-party crates are optimised also in the dev profile, which `cargo test`, nextest and the

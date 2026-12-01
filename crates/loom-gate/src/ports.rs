@@ -4,6 +4,7 @@
 //! client and Loom's run records, tests wire the fakes of the `testing` module (feature `testing`).
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,34 @@ use crate::repo::RepoId;
 /// A boxed future, as `loom::state_sync` has it, so the ports stay object-safe.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// A GitHub call that failed. The GitHub App client extends it.
+/// A GitHub call that failed, or the GitHub App client that could not be made.
+///
+/// No variant ever holds the App's private key or any part of it: a key file that can't be used
+/// is named by its path only.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GithubError {
+    /// The App's private key file can't be read, or is not a key.
+    #[error("the GitHub App's key file {}: {reason}", path.display())]
+    KeyFile {
+        /// The path of the key file.
+        path: PathBuf,
+        /// Why it can't be used (never its content).
+        reason: String,
+    },
+    /// An environment variable the App's configuration needs is missing or not valid.
+    #[error("the environment variable {name}: {problem}")]
+    Env {
+        /// The variable.
+        name: String,
+        /// What is wrong with it.
+        problem: String,
+    },
+    /// GitHub could not be reached, or answered in a form the client could not read.
+    #[error("GitHub could not be reached or read: {message}")]
+    Transport {
+        /// What failed.
+        message: String,
+    },
     /// The Loom GitHub App is not installed on the repository.
     #[error("the Loom GitHub App is not installed on {repo}")]
     NotInstalled {
@@ -116,7 +142,8 @@ pub struct GithubFacts {
     pub settings: RepoSettings,
     /// The protection of the default branch.
     pub protection: Protection,
-    /// The check runs on the commit that was asked for.
+    /// The check runs on the commit that was asked for, oldest first (by start time, then id),
+    /// so the last run of a name is its latest (audit R11 relies on this order).
     #[serde(default)]
     pub check_runs: Vec<CheckRunFact>,
 }
