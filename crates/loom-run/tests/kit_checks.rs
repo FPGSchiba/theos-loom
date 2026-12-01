@@ -371,6 +371,21 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Makes the committed state the seed: an `origin` remote whose `origin/HEAD` points at it, as in
+/// a clone of the planning repo.
+fn seed_origin(dir: &Path) -> TestResult {
+    git(dir, &["remote", "add", "origin", "."])?;
+    git(dir, &["update-ref", "refs/remotes/origin/seed", "HEAD"])?;
+    git(
+        dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/seed",
+        ],
+    )
+}
+
 /// The planning copy, committed without the two new stories, which are then added as files.
 fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
@@ -382,6 +397,7 @@ fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     fs::remove_file(dir.path().join(NEW_Z))?;
     init_repo(dir.path())?;
     commit_all(dir.path())?;
+    seed_origin(dir.path())?;
     write(dir.path(), NEW_A, &new_a)?;
     write(dir.path(), NEW_Z, &new_z)?;
     Ok(dir)
@@ -404,6 +420,7 @@ fn slicer_brief(dir: &Path) -> Brief {
 fn slicer_passes_on_a_sliced_output() -> TestResult {
     let dir = planning_copy()?;
     loom_plan::keys::assign(dir.path(), Some(EPIC))?;
+    commit_all(dir.path())?;
     let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
     assert_eq!(got, Vec::<String>::new());
     Ok(())
@@ -458,6 +475,76 @@ covers:",
     assert!(
         got.iter()
             .any(|f| f.contains("story-without-acs") && f.contains("story-new-a.md")),
+        "{got:?}"
+    );
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_fails_for_committed_stories_with_an_invented_key() -> TestResult {
+    let dir = planning_copy()?;
+    for rel in [NEW_A, NEW_Z] {
+        let text = fs::read_to_string(dir.path().join(rel))?.replace(
+            "covers:",
+            "key: ED-40
+covers:",
+        );
+        write(dir.path(), rel, &text)?;
+    }
+    commit_all(dir.path())?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    for name in ["story-new-a.md", "story-new-z.md"] {
+        assert!(
+            got.iter()
+                .any(|f| f.contains(name) && f.contains("origin: sliced")),
+            "{got:?}"
+        );
+    }
+    assert!(!got.iter().any(|f| f.contains("uncommitted")), "{got:?}");
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_fails_for_uncommitted_changes_and_ignores_the_provisioned_runtime() -> TestResult {
+    let dir = planning_copy()?;
+    loom_plan::keys::assign(dir.path(), Some(EPIC))?;
+    write(
+        dir.path(),
+        "_bmad/scripts/tickets.py",
+        "x = 1
+",
+    )?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    let dirty = got
+        .iter()
+        .find(|f| f.contains("uncommitted changes in the output folder: commit them"))
+        .ok_or("no uncommitted failure")?;
+    assert!(
+        dirty.contains("story-new-a.md") && !dirty.contains("_bmad"),
+        "{dirty}"
+    );
+    commit_all(dir.path())?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert_eq!(got, Vec::<String>::new());
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_fails_closed_without_an_origin_head() -> TestResult {
+    let dir = planning_copy()?;
+    loom_plan::keys::assign(dir.path(), Some(EPIC))?;
+    commit_all(dir.path())?;
+    git(
+        dir.path(),
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    )?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert!(
+        got.iter()
+            .any(|f| f.starts_with("cannot tell which stories are new:")),
         "{got:?}"
     );
     Ok(())

@@ -565,6 +565,26 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Commits everything in `dir`, as the slicer does with its stories.
+fn commit_all(dir: &Path) -> TestResult {
+    git(dir, &["add", "-A"])?;
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=t@e.c",
+            "-c",
+            "user.name=T",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    )
+}
+
 /// A planning copy whose two new stories are untracked files, as a slicer leaves it.
 fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -577,20 +597,19 @@ fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     fs::remove_file(dir.path().join(NEW_A))?;
     fs::remove_file(dir.path().join(NEW_Z))?;
     git(dir.path(), &["init", "-q"])?;
-    git(dir.path(), &["add", "-A"])?;
+    commit_all(dir.path())?;
+    // The seed: an `origin/HEAD` at the committed state, as in a clone of the planning repo.
+    git(dir.path(), &["remote", "add", "origin", "."])?;
+    git(
+        dir.path(),
+        &["update-ref", "refs/remotes/origin/seed", "HEAD"],
+    )?;
     git(
         dir.path(),
         &[
-            "-c",
-            "user.email=t@e.c",
-            "-c",
-            "user.name=T",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            "x",
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/seed",
         ],
     )?;
     fs::write(dir.path().join(NEW_A), new_a)?;
@@ -615,17 +634,46 @@ fn slicer_env(fx: &Fixture, plan: &Path) -> Result<HookEnv, Box<dyn std::error::
 
 // AC: TU-04.2
 #[test]
-fn slicer_stop_gives_the_new_stories_keys_before_the_check() -> TestResult {
+fn slicer_stop_gives_committed_stories_keys_then_asks_for_a_commit() -> TestResult {
     let fx = Fixture::new(Role::Slicer)?;
     let plan = planning_copy()?;
+    // The slicer committed its stories, as its overlay tells it to.
+    commit_all(plan.path())?;
     let env = slicer_env(&fx, plan.path())?;
     let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
-    assert_eq!(out.stdout, "");
     let story = fs::read_to_string(plan.path().join(NEW_A))?;
     assert!(
         story.contains("key: ED-") && story.contains("origin: sliced"),
         "{story}"
     );
+    let v = parse(&out.stdout)?;
+    assert_eq!(v["decision"], "block");
+    let reason = v["reason"].as_str().ok_or("no reason")?;
+    assert!(
+        reason.contains("uncommitted changes in the output folder: commit them")
+            && reason.contains("story-new-a.md"),
+        "{reason}"
+    );
+    commit_all(plan.path())?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    assert_eq!(out.stdout, "");
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_stop_blocks_without_an_epic_in_the_brief() -> TestResult {
+    let fx = Fixture::new(Role::Slicer)?;
+    let plan = planning_copy()?;
+    let env = slicer_env(&fx, plan.path())?;
+    let mut brief: serde_json::Value = serde_json::from_str(&fs::read_to_string(&fx.brief)?)?;
+    brief["epic"] = serde_json::Value::Null;
+    fs::write(&fx.brief, brief.to_string())?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    let v = parse(&out.stdout)?;
+    assert_eq!(v["decision"], "block");
+    let reason = v["reason"].as_str().ok_or("no reason")?;
+    assert!(reason.contains("no epic"), "{reason}");
     Ok(())
 }
 
