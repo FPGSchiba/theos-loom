@@ -206,11 +206,88 @@ fn prompt_of(template: Template) -> Result<String, Box<dyn std::error::Error>> {
     Ok(format!("Intro\n{phrase} and more.\nTail\n"))
 }
 
+const SKILL_FIRST: &str = "load the skill loom-kit:subagent-driven-development first (the Skill tool), then build each subagent's prompt from its templates (decision 0040)";
+
+fn skill_input(fx: &Fixture, skill: &str) -> String {
+    json!({
+        "cwd": fx.dir.path(), "hook_event_name": "PreToolUse", "tool_name": "Skill",
+        "tool_input": {"skill": skill}
+    })
+    .to_string()
+}
+
+/// The implementer's `Skill` call of the kit's `subagent-driven-development`, which is allowed.
+fn load_sdd(fx: &Fixture, env: &HookEnv) {
+    let out = hook::handle(
+        Event::PreToolUse,
+        env,
+        &skill_input(fx, "loom-kit:subagent-driven-development"),
+    );
+    assert_eq!(out.stdout, "");
+}
+
+// AC: TU-04.6
+#[test]
+fn implementer_starts_are_denied_until_the_sdd_skill_is_loaded() -> TestResult {
+    let fx = Fixture::new(Role::Implementer)?;
+    let env = fx.env(Some(Role::Implementer));
+    let start = agent_input(&fx, "Agent", &prompt_of(Template::TaskImplementer)?);
+    let out = hook::handle(Event::PreToolUse, &env, &start);
+    assert_eq!(deny_reason(&out.stdout)?, SKILL_FIRST);
+
+    // another skill does not open the gate
+    let other = skill_input(&fx, "loom-kit:brainstorming");
+    assert_eq!(hook::handle(Event::PreToolUse, &env, &other).stdout, "");
+    let out = hook::handle(Event::PreToolUse, &env, &start);
+    assert_eq!(deny_reason(&out.stdout)?, SKILL_FIRST);
+
+    load_sdd(&fx, &env);
+    assert_eq!(hook::handle(Event::PreToolUse, &env, &start).stdout, "");
+    let input = agent_input(&fx, "Agent", &prompt_of(Template::FinalReviewer)?);
+    let out = hook::handle(Event::PreToolUse, &env, &input);
+    assert_eq!(
+        deny_reason(&out.stdout)?,
+        "the whole-branch review is Loom's review service (P07); finish with the PR"
+    );
+
+    let got: Vec<_> = dispatch::read(fx.dir.path())?
+        .iter()
+        .map(|e| (e.template, e.allowed))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Template::TaskImplementer, false),
+            (Template::TaskImplementer, false),
+            (Template::TaskImplementer, true),
+            (Template::FinalReviewer, false),
+        ]
+    );
+    Ok(())
+}
+
+// AC: TU-04.6
+#[test]
+fn a_skills_log_write_failure_denies_in_implementer_mode() -> TestResult {
+    let fx = Fixture::new(Role::Implementer)?;
+    let env = fx.env(Some(Role::Implementer));
+    // a directory where the log file belongs makes the write fail
+    fs::create_dir_all(fx.dir.path().join(".git/loom/skills.jsonl"))?;
+    let out = hook::handle(
+        Event::PreToolUse,
+        &env,
+        &skill_input(&fx, "loom-kit:subagent-driven-development"),
+    );
+    assert!(deny_reason(&out.stdout)?.contains("skills log"));
+    Ok(())
+}
+
 // AC: TU-04.6
 #[test]
 fn implementer_final_review_is_denied_and_task_review_is_logged() -> TestResult {
     let fx = Fixture::new(Role::Implementer)?;
     let env = fx.env(Some(Role::Implementer));
+    load_sdd(&fx, &env);
     for tool in ["Agent", "Task"] {
         let input = agent_input(&fx, tool, &prompt_of(Template::FinalReviewer)?);
         let out = hook::handle(Event::PreToolUse, &env, &input);
@@ -246,6 +323,9 @@ fn other_roles_may_start_any_subagent() -> TestResult {
     let out = hook::handle(Event::PreToolUse, &fx.env(Some(Role::Refiner)), &input);
     assert_eq!(out.stdout, "");
     assert_eq!(dispatch::read(fx.dir.path())?.len(), 0);
+    let input = agent_input(&fx, "Agent", &prompt_of(Template::TaskImplementer)?);
+    let out = hook::handle(Event::PreToolUse, &fx.env(Some(Role::Refiner)), &input);
+    assert_eq!(out.stdout, "");
     Ok(())
 }
 
