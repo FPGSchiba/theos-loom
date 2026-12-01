@@ -1,0 +1,79 @@
+# Loom's built-in weakening rules for TypeScript and TSX (docs/repo-contract.md, R6).
+# Each rule is written once per grammar; documents with the same id form one rule.
+id: ts-eslint-disable
+language: typescript
+message: "an `eslint-disable` comment turns a lint off"
+rule:
+  kind: comment
+  regex: eslint-disable
+metadata:
+  loom-ratchet: no-more
+---
+id: ts-skip
+language: typescript
+message: "`.skip` on `it`, `test` or `describe` skips tests"
+rule:
+  kind: member_expression
+  regex: ^(it|test|describe)\.skip$
+metadata:
+  loom-ratchet: no-more
+---
+id: ts-only
+language: typescript
+message: "`.only` on `it`, `test` or `describe` skips every other test"
+rule:
+  kind: member_expression
+  regex: ^(it|test|describe)\.only$
+metadata:
+  loom-ratchet: no-more
+---
+id: ts-test
+language: typescript
+message: "an `it(…)` or `test(…)` test is gone"
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: identifier
+    regex: ^(it|test)$
+metadata:
+  loom-ratchet: no-fewer
+---
+id: ts-eslint-disable
+language: tsx
+message: "an `eslint-disable` comment turns a lint off"
+rule:
+  kind: comment
+  regex: eslint-disable
+metadata:
+  loom-ratchet: no-more
+---
+id: ts-skip
+language: tsx
+message: "`.skip` on `it`, `test` or `describe` skips tests"
+rule:
+  kind: member_expression
+  regex: ^(it|test|describe)\.skip$
+metadata:
+  loom-ratchet: no-more
+---
+id: ts-only
+language: tsx
+message: "`.only` on `it`, `test` or `describe` skips every other test"
+rule:
+  kind: member_expression
+  regex: ^(it|test|describe)\.only$
+metadata:
+  loom-ratchet: no-more
+---
+id: ts-test
+language: tsx
+message: "an `it(…)` or `test(…)` test is gone"
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: identifier
+    regex: ^(it|test)$
+metadata:
+  loom-ratchet: no-fewer

@@ -15,8 +15,13 @@ workspace = true
 testing = []
 
 [dependencies]
+ast-grep-config.workspace = true
+ast-grep-core.workspace = true
+ast-grep-language.workspace = true
 globset.workspace = true
 loom-run = { path = "../loom-run" }
+regex.workspace = true
+serde-saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
