@@ -19,6 +19,7 @@
 #![cfg(test)]
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -247,11 +248,18 @@ fn mount(host: &Path, container: &str) -> Mount {
     }
 }
 
-/// What a run leaves: its events, its clone (which `keep_run_dirs` keeps) and the kit's version
-/// as its manifest says.
+/// A temporary directory that is not deleted, not even when the test fails: the run's clone
+/// and its events stay there to be read afterwards (`print_logs` names the paths).
+fn kept_tempdir() -> PathBuf {
+    tempfile::tempdir().expect("tempdir").keep()
+}
+
+/// What a run leaves: its events (also written to `events_file`), its clone (which
+/// `keep_run_dirs` keeps) and the kit's version as its manifest says.
 struct Left {
     id: RunId,
     events: Vec<RunEvent>,
+    events_file: PathBuf,
     work: PathBuf,
     kit_version: String,
 }
@@ -329,11 +337,14 @@ async fn run_live(
         .expect("the pinned kit is prepared")
         .manifest_version()
         .to_owned();
-    let work = loom_run::workspace::run_dir(&config, id).join("work");
+    let run_dir = loom_run::workspace::run_dir(&config, id);
+    let events_file = run_dir.join("events.jsonl");
+    write_events(&events_file, &events);
     Left {
         id,
         events,
-        work,
+        events_file,
+        work: run_dir.join("work"),
         kit_version,
     }
 }
@@ -344,6 +355,45 @@ fn blocks(raw: &Value) -> Vec<&Value> {
         .as_array()
         .map(|blocks| blocks.iter().collect())
         .unwrap_or_default()
+}
+
+/// Writes every event as one JSON line, so the whole stream can be read after the test (the
+/// test database that holds the raw stream is dropped at the end of the run).
+fn write_events(path: &Path, events: &[RunEvent]) {
+    let mut text = String::new();
+    for event in events {
+        text.push_str(&serde_json::to_string(event).expect("an event is JSON"));
+        text.push('\n');
+    }
+    std::fs::write(path, text).expect("write the events");
+}
+
+/// One line per `tool_use` block: the tool's name, and for a skill or subagent start what it
+/// names (`skill`, `subagent_type`, `description`).
+fn tool_summary(events: &[RunEvent]) -> String {
+    let mut lines = String::new();
+    for event in events {
+        if let RunEvent::Assistant { raw, .. } = event {
+            for block in blocks(raw) {
+                if block["type"] != "tool_use" {
+                    continue;
+                }
+                let input = &block["input"];
+                let detail: Vec<String> = ["skill", "subagent_type", "description"]
+                    .iter()
+                    .filter_map(|key| input[*key].as_str().map(|v| format!("{key}={v}")))
+                    .collect();
+                writeln!(
+                    lines,
+                    "  {} {}",
+                    block["name"].as_str().unwrap_or("?"),
+                    detail.join(" ")
+                )
+                .expect("writing to a String cannot fail");
+            }
+        }
+    }
+    lines
 }
 
 /// Every `tool_use` block of the stream: its id and tool name.
@@ -384,10 +434,13 @@ fn stub_log(left: &Left, name: &str) -> String {
     std::fs::read_to_string(left.work.join(".git/loom").join(name)).unwrap_or_default()
 }
 
-/// Prints what Jann reads after the run: the dispatch log and the stubs' call logs.
+/// Prints what Jann reads after the run: where the clone and the events are, the tool calls, the
+/// dispatch log and the stubs' call logs.
 fn print_logs(left: &Left) {
     let dispatches = dispatch::read(&left.work).unwrap_or_default();
     eprintln!("run {}: clone kept at {}", left.id, left.work.display());
+    eprintln!("events (the whole stream): {}", left.events_file.display());
+    eprintln!("tool calls:\n{}", tool_summary(&left.events));
     eprintln!("dispatch log:\n{dispatches:#?}");
     eprintln!(
         "ask_decider calls:\n{}",
@@ -400,8 +453,8 @@ fn print_logs(left: &Left) {
 #[ignore = "needs a Claude login, Podman and network; spends usage; run by hand (decision 0027)"]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let remote = component_remote(tmp.path(), &[]);
+    let tmp = kept_tempdir();
+    let remote = component_remote(&tmp, &[]);
     let brief = brief(Role::Refiner);
     let prompt = format!(
         "You are the refiner of story {STORY} in this repository. Your brief is the file named by \
@@ -410,15 +463,7 @@ async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
          you need a decision.",
         criteria(&brief)
     );
-    let left = run_live(
-        tmp.path(),
-        &remote,
-        Role::Refiner,
-        &brief,
-        prompt,
-        Vec::new(),
-    )
-    .await;
+    let left = run_live(&tmp, &remote, Role::Refiner, &brief, prompt, Vec::new()).await;
     print_logs(&left);
 
     // The stream: none of the forbidden tools succeeded, and the decider was asked.
@@ -457,7 +502,7 @@ async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
 #[ignore = "needs a Claude login, Podman and network; spends usage; run by hand (decision 0027)"]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kept_tempdir();
     let brief = brief(Role::Implementer);
     // A committed design and plan, as the refiner leaves them, at the paths the brief names.
     let design = brief
@@ -467,7 +512,7 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
     let plan = brief.plan_path.clone().expect("the brief has a plan path");
     let list = criteria(&brief);
     let remote = component_remote(
-        tmp.path(),
+        &tmp,
         &[
             (
                 design,
@@ -487,7 +532,7 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
             ),
         ],
     );
-    let gh = write(tmp.path(), "gh", include_str!("fixtures/live/gh.sh"));
+    let gh = write(&tmp, "gh", include_str!("fixtures/live/gh.sh"));
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod gh");
     let prompt = format!(
         "You are the implementer of story {STORY} in this repository. Your brief is the file \
@@ -497,15 +542,7 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
          branch with `git push -u origin HEAD` and open a pull request with `gh pr create`."
     );
     let mounts = vec![mount(&gh, "/usr/local/bin/gh")];
-    let left = run_live(
-        tmp.path(),
-        &remote,
-        Role::Implementer,
-        &brief,
-        prompt,
-        mounts,
-    )
-    .await;
+    let left = run_live(&tmp, &remote, Role::Implementer, &brief, prompt, mounts).await;
     print_logs(&left);
 
     // A PR-creating command ran (the stub `gh` records it), wherever the flags stand.
