@@ -1,6 +1,6 @@
 # theos-loom — umbrella spec
 
-Status: approved by Jann · version 9 · 27 Nov 2026 (version 1, the same day: first draft;
+Status: approved by Jann · version 10 · 27 Nov 2026 (version 1, the same day: first draft;
 version 2 adds epic slicing and the two-phase story run: refinement, then a fresh implementation;
 version 3 adds the board, story and epic pages, and short summaries: §7 item 0, P20;
 version 4 adds a manual trial and a two-stage build; version 5 removes the review brake again
@@ -10,7 +10,9 @@ version 7, 28 Nov 2026, makes the review loop judge its findings and end as best
 version 8, 28 Nov 2026, opens runs to the public web for research, with the home LAN blocked: T4, decision 0013;
 and makes new models and CLI versions work without a code change: T14, decision 0016;
 version 9, 28 Nov 2026, makes the planning repo follow the BMad PO's ticket tree, with Loom's keys
-added to it: §2.1, §3, TU-20.3, decisions 0020–0025)
+added to it: §2.1, §3, TU-20.3, decisions 0020–0025;
+version 10, 1 Dec 2026, lets Loom push compliance stories, makes R6's rules data and notes
+automatic repair of drift for later: §2.1, §3.2, §6.2, §6.3, §11, §12, decisions 0034–0036)
 Repo: `FPGSchiba/theos-loom`. A loom weaves many threads in parallel into one fabric.
 Owner of architecture: Jann · Built by: Claude Code with superpowers
 
@@ -131,7 +133,8 @@ adds a few front-matter keys of its own, which those tools ignore:
   (decision 0021).
 - `needs`: prerequisites in other components, by key. The PO's `after` keeps the prerequisites
   inside the initiative; Loom's dependencies are both together (decision 0024).
-- `origin: sliced` on stories Loom sliced (§3.2).
+- `origin: sliced` on stories Loom sliced, `origin: compliance` on compliance stories Loom
+  pushed (§3.2, §6.3).
 
 Where the epic's parts of §2 live: its **goal** is the Description and Outcome, its **scope** and
 **out of scope** are the Boundaries, and its **epic-level ACs** are the numbered requirement
@@ -200,7 +203,9 @@ lines (`R<n>`). A story's **ACs** are its numbered criteria. Priority is the bui
   them into the PR.
 - Jann owns every other file in the planning repo except `_state/` and `decisions/`. Loom pushes
   straight to `main` only in those two: `_state/` mirrors, and new decision records (append-only,
-  never edited). Everything else Loom wants in the planning repo (follow-up story drafts, a
+  never edited); and one exception: a **compliance story** (§6.3) is pushed as a new file into the
+  component's `backlog/`, never over an existing file. Like a sliced story it stays Loom's until
+  Jann edits it (decision 0035). Everything else Loom wants in the planning repo (follow-up story drafts, a
   proposed directive or check text) goes as a **PR that Jann merges**. So T11 holds: Loom never
   changes his files without his merge.
 - Status a person sets: draft (no `loom` key), `loom: ready`, `loom: paused`, and the BMad PO's
@@ -366,10 +371,12 @@ Turning Jann's review flags into proposed directives or checks.
   `loom-approval`. Labels are only a visible hint and never the gate, because a worker's token
   could set a label. On a PR without protected paths, the App posts `loom-approval` as passed right
   away.
-- **R6 No weakening.** `loom-contract` fails when a PR deletes or skips a test, lowers a
-  threshold, adds a lint exception without a reason, or edits a protected path without Jann's
-  approval (`loom-approval`). Projects may add language-specific rules. For Rust repos, theos-editor's
-  `lints` check is the model.
+- **R6 No weakening.** `loom-contract` fails when a PR deletes a test without Jann's approval
+  (`loom-approval`), skips a test, lowers a threshold, adds a lint exception without a reason, or
+  edits a protected path without his approval. The rules are data: ast-grep rules, counted before and
+  after the PR, and threshold entries. Loom ships them for Rust and TypeScript; a repo adds
+  or disables rules in `.loom/weakening/`, a protected path (decision 0036). For Rust repos,
+  theos-editor's `lints` check is the model.
 - **R7 Forbidden paths.** `component.toml` may list paths no agent may change, such as Tower of
   Theos' lore, design and art. `loom-contract` fails any PR that a Loom run created and that
   touches them. Loom knows its PRs from its own run records, not from the author, which is
@@ -390,7 +397,11 @@ Turning Jann's review flags into proposed directives or checks.
 
 `loom audit <repo>` checks R1–R12 and writes a report. Onboarding a component needs a passing
 audit. Loom re-audits every component nightly. Drift pauses the component and creates a
-compliance story. Because such stories touch protected paths, they wait for Jann.
+compliance story, which Loom pushes to the planning repo (§3.2). Because such stories touch
+protected paths, their PRs wait for Jann. A drift pause lets only the component's compliance
+stories run, and clears itself when an audit passes again, after a merge to the component or at
+the next nightly audit. Drift only Jann can repair (GitHub settings) gets a draft story that tells
+him what to change (decisions 0034, 0035).
 
 ---
 
@@ -849,7 +860,8 @@ repo or a component repo.
 Webhooks instead of polling. A Confluence publisher for finished initiatives. Several Claude
 accounts or an API key per project. A GPU worker pool (Jann's PC) for stories that need a GPU,
 such as renderer tests and the local LLM. Learning the decider threshold from Jann's
-agree/disagree in the review queue. Cost forecasts per
+agree/disagree in the review queue. Automatic repair of drift: Loom fixes drift itself, GitHub
+settings included, without waiting for a story (decision 0035). Cost forecasts per
 epic before it starts.
 
 ---
@@ -876,8 +888,9 @@ Decided by Claude, not by Jann. Each can be overruled with a one-line change.
 - **`slicing = auto` is the default** per component, and `review` is the alternative (§3.1).
 - **One final review loop**, Loom's review service. The worker keeps superpowers' per-task
   reviews but doesn't run its own whole-branch loop (§4).
-- **Planning repo writes**: Loom pushes straight to `main` only in `_state/` and `decisions/`.
-  Story drafts and proposed directives go as PRs that Jann merges (§3.2).
+- **Planning repo writes**: Loom pushes straight to `main` only in `_state/` and `decisions/`,
+  plus new compliance stories (decision 0035). Story drafts and proposed directives go as PRs that
+  Jann merges (§3.2).
 - **The contract check runs in Loom's service**, not in component CI, so component repos hold
   no token to the planning repo (§6.1).
 - **A dedicated VM** on the home server rather than an LXC (T4).
