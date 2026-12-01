@@ -1,0 +1,6 @@
+id: ts-yaml
+language: typescript
+rule:
+  pattern: any
+metadata:
+  loom-ratchet: no-more

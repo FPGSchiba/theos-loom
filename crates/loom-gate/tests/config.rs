@@ -414,7 +414,11 @@ async fn weakening_folder_gives_rule_files_and_loom_toml() {
     let paths: Vec<_> = weakening.rules.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(
         paths,
-        [".loom/weakening/a-any.yml", ".loom/weakening/b-todo.yml"],
+        [
+            ".loom/weakening/a-any.yml",
+            ".loom/weakening/b-todo.yml",
+            ".loom/weakening/c-ext.yaml"
+        ],
         "sorted, direct children, only .yml"
     );
     assert!(weakening.rules[0].text.contains("id: ts-any"));
@@ -432,4 +436,31 @@ async fn weakening_folder_gives_rule_files_and_loom_toml() {
         "{error}"
     );
     assert!(loom.checks.is_ok(), "the other files are read on their own");
+}
+
+#[test]
+fn weakening_loom_toml_requires_its_format() {
+    let error = LoomToml::parse(
+        "disable = []
+",
+    )
+    .expect_err("format is required here");
+    let text = error.to_string();
+    assert!(
+        text.contains("loom.toml") && text.contains("format"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn checkout_refuses_option_like_refspecs_and_odd_component_names() {
+    let data = tempfile::tempdir().expect("tempdir");
+    for bad in ["", ".", "..", "a/b", "a\\b"] {
+        let error = Checkout::open_or_clone(data.path(), bad, "unused").await;
+        assert!(error.is_err(), "{bad:?}");
+    }
+    assert!(!data.path().join("clones").exists(), "nothing was made");
+    let checkout = Checkout::at(data.path());
+    assert!(checkout.fetch(&["--upload-pack=x"]).await.is_err());
+    assert!(checkout.fetch(&[""]).await.is_err());
 }

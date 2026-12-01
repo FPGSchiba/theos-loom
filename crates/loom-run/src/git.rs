@@ -74,7 +74,7 @@ pub const FETCH_LIMIT: Duration = Duration::from_secs(300);
 /// meanwhile. Longer than [`FETCH_LIMIT`], as a first clone moves the whole history; a clone
 /// that is still moving data is not cut short by the low-speed limit alone, so this bounds a
 /// server that trickles just above it.
-pub(crate) const CLONE_LIMIT: Duration = Duration::from_mins(30);
+pub const CLONE_LIMIT: Duration = Duration::from_mins(30);
 /// The config every network call runs with:
 /// - git's low-speed limits: below 1 KiB/s for 60 s ends a transfer;
 /// - automatic maintenance (`gc --auto`, `maintenance run --auto`, which a fetch starts) runs

@@ -10,9 +10,6 @@ use loom_run::git;
 
 use crate::GateError;
 
-/// How long a first clone may take.
-const CLONE_LIMIT: std::time::Duration = std::time::Duration::from_mins(30);
-
 /// A path that differs between two commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -65,6 +62,7 @@ impl Checkout {
         component: &str,
         url: &str,
     ) -> Result<Self, GateError> {
+        check_component(component)?;
         let path = data_dir.join("clones").join(component);
         if path.join("HEAD").is_file() {
             return Ok(Self { path });
@@ -84,7 +82,7 @@ impl Checkout {
             url.as_ref(),
             path.as_os_str(),
         ];
-        git::run_network(None, &args, CLONE_LIMIT).await?;
+        git::run_network(None, &args, git::CLONE_LIMIT).await?;
         Ok(Self { path })
     }
 
@@ -93,6 +91,9 @@ impl Checkout {
     /// # Errors
     /// [`GateError`] when git fails.
     pub async fn fetch(&self, refspecs: &[&str]) -> Result<(), GateError> {
+        if let Some(bad) = refspecs.iter().find(|r| r.is_empty() || r.starts_with('-')) {
+            return Err(GateError::BadRefspec((*bad).to_owned()));
+        }
         let mut args: Vec<&OsStr> = vec!["fetch".as_ref(), "--quiet".as_ref(), "origin".as_ref()];
         if refspecs.is_empty() {
             args.push("+refs/heads/*:refs/remotes/origin/*".as_ref());
@@ -278,6 +279,14 @@ impl Checkout {
 fn check_rev(rev: &str) -> Result<(), GateError> {
     if rev.is_empty() || rev.starts_with('-') {
         return Err(GateError::BadRevision(rev.to_owned()));
+    }
+    Ok(())
+}
+
+/// A component name that stays one folder level under `clones/`.
+fn check_component(name: &str) -> Result<(), GateError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        return Err(GateError::BadComponent(name.to_owned()));
     }
     Ok(())
 }

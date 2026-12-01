@@ -57,6 +57,13 @@ impl LoomToml {
     /// [`ConfigError`] naming the file and the key that is unknown or wrong.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let parsed: Self = parse_toml(LOOM_TOML_FILE, text)?;
+        if parsed.format.is_none() {
+            return Err(ConfigError::Invalid {
+                file: LOOM_TOML_FILE.to_owned(),
+                key: "format".to_owned(),
+                message: "is required (`format = 1`)".to_owned(),
+            });
+        }
         check_format(LOOM_TOML_FILE, parsed.format)?;
         Ok(parsed)
     }
@@ -74,7 +81,7 @@ pub struct RuleFile {
 /// The repo's weakening configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WeakeningConfig {
-    /// The `*.yml` files directly in the folder, by path.
+    /// The `*.yml` and `*.yaml` files directly in the folder, by path.
     pub rules: Vec<RuleFile>,
     /// `loom.toml`, or its defaults when there is none.
     pub loom: LoomToml,
@@ -93,7 +100,10 @@ impl WeakeningConfig {
             .into_iter()
             .filter(|p| {
                 p.strip_prefix(&prefix).is_some_and(|n| {
-                    !n.contains('/') && Path::new(n).extension().is_some_and(|e| e == "yml")
+                    !n.contains('/')
+                        && Path::new(n)
+                            .extension()
+                            .is_some_and(|e| e == "yml" || e == "yaml")
                 })
             })
             .collect();

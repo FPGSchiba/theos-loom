@@ -29,6 +29,12 @@ pub enum GateError {
     /// A revision that git could take for an option.
     #[error("`{0}` is not a revision")]
     BadRevision(String),
+    /// A refspec that git could take for an option, or an empty one.
+    #[error("`{0}` is not a refspec")]
+    BadRefspec(String),
+    /// A component name that is not one folder name.
+    #[error("`{0}` is not a component name usable as a folder")]
+    BadComponent(String),
 }
 
 /// A `.loom/` file that is missing or does not meet its format: it names the file, and the key or
@@ -74,11 +80,33 @@ impl ConfigError {
     pub(crate) fn toml(file: &str, text: &str, error: &toml::de::Error) -> Self {
         let line = error
             .span()
-            .map(|span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+            .and_then(|span| text.get(..span.start))
+            .map(|before| before.matches('\n').count() + 1);
         Self::Parse {
             file: file.to_owned(),
             line,
             message: error.message().to_owned(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_span_off_a_char_boundary_gives_no_line_instead_of_a_panic() {
+        // The error is for another text than the one passed, so its span is past the end of it.
+        let error = toml::from_str::<toml::Table>("a = \n").expect_err("bad toml");
+        let parsed = ConfigError::toml("f.toml", "é", &error);
+        assert!(
+            matches!(parsed, ConfigError::Parse { line: None, .. }),
+            "{parsed:?}"
+        );
+        let inside = ConfigError::toml("f.toml", "a = \n", &error);
+        assert!(
+            matches!(inside, ConfigError::Parse { line: Some(_), .. }),
+            "{inside:?}"
+        );
     }
 }
