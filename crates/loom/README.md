@@ -37,8 +37,11 @@ and 5 minutes.
   scan, the merged stories), the `ComponentStore`, P02's `StateStore` and a `state_sync::Clock`.
 - `AuditTask::run(cancel)` audits every component of the plan at `nightly_at`, and every
   `paused_poll` runs `git ls-remote` on the default branch of each drift-paused component; a head
-  other than the one in Loom's clone (the last audit fetched it there) is a merge, and that
-  component is audited. A failing audit is logged; the loop goes on.
+  other than the audited one is a merge, and that component is audited. The audited head is the
+  ref `refs/loom/audited/<branch>` in Loom's clone, written only after an audit's drift handling
+  went through, so a fetch by `loom audit`, `loom contract` or a failed audit hides no merge. A
+  failing audit is logged; the loop goes on. There is no catch-up: a task started after
+  `nightly_at` waits for the next night.
 - `AuditTask::audit_component(id)` audits once (`audit_cmd::audit`, shared with `loom audit`) and
   returns a `DriftOutcome`. A failing rule pauses the component with `Drift { rules }` (one pause,
   its rules updated, R-l), idempotency key `audit:<component>:<head>` (`:<n>` appended when the head

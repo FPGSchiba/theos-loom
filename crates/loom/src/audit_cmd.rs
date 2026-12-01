@@ -4,6 +4,7 @@ use std::io::Write;
 
 use anyhow::{Context, Result};
 use loom_gate::audit::{build_audit_input, run_audit};
+use loom_gate::repo::Checkout;
 use loom_gate::report::Report;
 use loom_plan::PlanningRepo;
 
@@ -61,6 +62,10 @@ pub struct Audited {
     pub report: Report,
     /// The commit audited: the default branch head, a full sha.
     pub head: String,
+    /// The default branch.
+    pub branch: String,
+    /// Loom's clone, fetched for the audit.
+    pub checkout: Checkout,
 }
 
 /// Brings the clone of `target` up to date and audits its default branch head, with the planning
@@ -85,9 +90,12 @@ pub async fn audit(plan: Option<&PlanningRepo>, target: &Target, deps: &Deps) ->
         )
         .await?;
         let report = run_audit(&input).await;
+        let head = input.commit;
         anyhow::Ok(Audited {
             report,
-            head: input.commit,
+            head,
+            branch,
+            checkout,
         })
     }
     .await

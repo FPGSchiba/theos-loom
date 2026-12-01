@@ -113,6 +113,12 @@ pub async fn default_branch(target: &Target, checkout: &Checkout) -> Result<Stri
         .context("cannot tell the default branch from the clone's HEAD")
 }
 
+/// The project id of `plan`, from its `loom.toml`; `None` when that is not readable.
+#[must_use]
+pub fn project_of(plan: &PlanningRepo) -> Option<String> {
+    plan.settings.as_ref().map(|s| s.project.id.clone())
+}
+
 /// What R4 and R7 need of the planning repo, with the merged stories from `deps`.
 ///
 /// # Errors
@@ -125,11 +131,8 @@ pub async fn plan_context<'a>(
     let (Some(repo), Some(component)) = (plan, &target.component) else {
         return Ok(None);
     };
-    let project = repo
-        .settings
-        .as_ref()
-        .map(|s| s.project.id.clone())
-        .ok_or_else(|| anyhow!("the planning repo has no readable loom.toml"))?;
+    let project =
+        project_of(repo).ok_or_else(|| anyhow!("the planning repo has no readable loom.toml"))?;
     let merged_stories = deps.merged.merged(&project, component).await?;
     Ok(Some(PlanContext {
         repo,

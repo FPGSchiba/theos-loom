@@ -1,8 +1,10 @@
 //! When the task audits (spec P06 §5.8, R-g): every component once a night at `nightly_at`, and
 //! a drift-paused component whenever `git ls-remote` shows a new head on its default branch.
 //!
-//! The head the last audit saw is the default branch in Loom's own clone (each audit fetches it
-//! there), so the poll keeps no state of its own: after a restart it compares against git (T6).
+//! The head the last finished audit saw is a ref in Loom's own clone (`audited`), which nothing
+//! else writes, so the poll keeps no state of its own: after a restart it compares against git
+//! (T6). The clone's branches are no measure: `loom audit`, `loom contract` and a failed audit
+//! fetch them too.
 
 use std::ffi::OsStr;
 use std::time::{Duration, SystemTime};
@@ -13,7 +15,7 @@ use loom_run::git;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
-use super::{AuditTask, AuditTaskError};
+use super::{AuditTask, AuditTaskError, audited};
 use crate::gate_target::{clone_of, default_branch, resolve};
 
 /// The first moment after `after` whose time of day, in UTC, is `at`.
@@ -112,8 +114,8 @@ impl AuditTask {
         }
     }
 
-    /// Whether the remote's default branch head of `component` differs from the one in Loom's
-    /// clone, which the last audit fetched.
+    /// Whether the remote's default branch head of `component` differs from the head the last
+    /// finished audit recorded (none recorded counts as new).
     async fn has_new_head(
         &self,
         plan: &PlanningRepo,
@@ -137,8 +139,8 @@ impl AuditTask {
         let Some(remote) = listed.split_whitespace().next() else {
             return Ok(false);
         };
-        let known = checkout.resolve(&branch).await.ok();
-        Ok(known.as_deref() != Some(remote))
+        let audited = audited::read(&checkout, &branch).await?;
+        Ok(audited.as_deref() != Some(remote))
     }
 
     /// Audits `component` and logs the outcome or the error.

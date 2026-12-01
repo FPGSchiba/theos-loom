@@ -5,6 +5,7 @@
 //! state sync pushes; a passing one clears the pause and closes the stories (decision 0034).
 //! `schedule` holds the loop and the paused poll, `drift` what one audit result changes.
 
+mod audited;
 mod drift;
 mod schedule;
 
@@ -14,7 +15,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loom_core::component::{ComponentRef, StoryKind};
-use loom_gate::report::Verdict;
 use loom_plan::{PlanningRepo, ReadError};
 use loom_run::git::GitError;
 use loom_store::StoreError;
@@ -24,7 +24,7 @@ use thiserror::Error;
 
 use crate::audit_cmd;
 use crate::gate_deps::Deps;
-use crate::gate_target::resolve;
+use crate::gate_target::{project_of, resolve};
 use crate::state_sync::Clock;
 
 pub use schedule::next_at;
@@ -168,25 +168,21 @@ impl AuditTask {
             },
             head: &audited.head,
         };
-        let fails = audited
-            .report
-            .results
-            .iter()
-            .any(|r| r.verdict == Verdict::Fail);
-        if fails {
-            drift.failed(&audited.report).await
+        let outcome = if audited.report.passed() {
+            drift.passed().await?
         } else {
-            drift.passed().await
-        }
+            drift.failed(&audited.report).await?
+        };
+        // Only now is the head audited: a fetch alone (another command, a failed audit) leaves
+        // it new for the paused poll.
+        audited::record(&audited.checkout, &audited.branch, &audited.head).await?;
+        Ok(outcome)
     }
 
     /// The project of `plan`.
     fn project(&self, plan: &PlanningRepo) -> Result<String, AuditTaskError> {
-        plan.settings
-            .as_ref()
-            .map(|s| s.project.id.clone())
-            .ok_or_else(|| AuditTaskError::NoProject {
-                path: self.plan.clone(),
-            })
+        project_of(plan).ok_or_else(|| AuditTaskError::NoProject {
+            path: self.plan.clone(),
+        })
     }
 }

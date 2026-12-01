@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use loom_core::component::{ComponentRef, ComponentStatus, PauseCause, PauseKind, StoryKind};
 use loom_core::state::{Actor, ItemKind, ItemStatus, StoryStatus};
 use loom_gate::compliance::{kind_of, render_story, story_key_after};
-use loom_gate::report::{Report, RuleId, Verdict};
+use loom_gate::report::{Report, RuleId};
 use loom_plan::PlanningRepo;
 use loom_store::StoreError;
 use loom_store::component::{
@@ -44,12 +44,7 @@ impl Drift<'_> {
     /// reached a final state, and record a story for each kind of failing rule that has no open
     /// story (R-m, R-o).
     pub(super) async fn failed(&self, report: &Report) -> Result<DriftOutcome, AuditTaskError> {
-        let failing: Vec<RuleId> = report
-            .results
-            .iter()
-            .filter(|r| r.verdict == Verdict::Fail)
-            .map(|r| r.rule)
-            .collect();
+        let failing = report.failed();
         let rules = names(failing.iter().copied());
         self.ensure(PauseChange::Pause(PauseCause::Drift {
             rules: rules.clone(),

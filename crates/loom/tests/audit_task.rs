@@ -107,11 +107,22 @@ struct Github {
 
 impl Github {
     fn set(&self, component: &str, facts: GithubFacts) {
+        self.answer(component, FakeGithub::with_facts(facts));
+    }
+
+    /// GitHub can't be reached for `component`'s repository.
+    fn unreachable(&self, component: &str) {
+        self.answer(
+            component,
+            FakeGithub::default().failing(GithubError::Transport {
+                message: "down".into(),
+            }),
+        );
+    }
+
+    fn answer(&self, component: &str, fake: FakeGithub) {
         if let Ok(mut repos) = self.repos.lock() {
-            repos.insert(
-                format!("{PROJECT}/{component}"),
-                Arc::new(FakeGithub::with_facts(facts)),
-            );
+            repos.insert(format!("{PROJECT}/{component}"), Arc::new(fake));
         }
     }
 }
@@ -623,6 +634,11 @@ async fn stories_of_one_audit_and_unpushed_stories_get_distinct_keys() -> TestRe
         keys,
         BTreeSet::from(["CHK-1".to_owned(), "CHK-2".to_owned()])
     );
+    // A later audit that fails differently updates the one pause's rules (R-l).
+    assert_eq!(
+        s.drift_rules("chk").await?,
+        BTreeSet::from(["R2".to_owned(), "R3".to_owned()])
+    );
     Ok(())
 }
 
@@ -672,5 +688,39 @@ async fn settings_repaired_without_a_new_head_clear_and_drift_again() -> TestRes
         s.drift_rules("prot").await?,
         BTreeSet::from(["R3".to_owned()])
     );
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn a_merge_fetched_without_a_finished_audit_is_still_audited() -> TestResult {
+    let s = setup(&[("chk", check_drift()?)]).await?;
+    let config = AuditConfig::default();
+    let cancel = CancellationToken::new();
+    let task = s.task.clone();
+    let stop = cancel.clone();
+    let running = tokio::spawn(async move { task.run(stop).await });
+    s.clock.settle().await?;
+    s.clock
+        .set(SystemTime::UNIX_EPOCH + Duration::from_secs(DAY + 3 * 3600));
+    s.clock.settle().await?;
+    assert!(s.drift_rules("chk").await?.contains("R2"));
+
+    // The repair is merged, but GitHub can't be read: the audit fetches the new head into Loom's
+    // clone and then fails.
+    s.new_head("chk")?;
+    s.github.unreachable("chk");
+    s.clock.advance(config.paused_poll);
+    s.clock.settle().await?;
+    assert!(s.drift_rules("chk").await?.contains("R2"));
+
+    // Once GitHub answers, the next poll still sees a head that no audit finished on.
+    s.github.set("chk", pass()?);
+    s.clock.advance(config.paused_poll);
+    s.clock.settle().await?;
+    assert_eq!(s.status("chk").await?, ComponentStatus::Active);
+
+    cancel.cancel();
+    running.await??;
     Ok(())
 }
