@@ -55,6 +55,28 @@ pub enum KeysError {
     /// A story file has no closed front matter block to insert into.
     #[error("{0} has no front matter to put the key into")]
     NoFrontMatter(String),
+    /// A new story already has an `origin` other than `sliced`; it is not overwritten.
+    #[error("{path} has `origin: {origin}`, not `sliced`: it is not overwritten")]
+    OriginConflict {
+        /// The file.
+        path: String,
+        /// The value it has.
+        origin: String,
+    },
+    /// The front matter of a new story cannot be read to see whether it has an `origin`.
+    #[error("the front matter of {path} cannot be read: {reason}")]
+    FrontMatterUnreadable {
+        /// The file.
+        path: String,
+        /// The cause.
+        reason: String,
+    },
+}
+
+/// The one front-matter key the insertion looks at.
+#[derive(serde::Deserialize)]
+struct OriginOnly {
+    origin: Option<serde_json::Value>,
 }
 
 /// Splits `ED-12` into its prefix and number.
@@ -170,16 +192,33 @@ fn apply(repo_root: &Path, plan: &[Assigned]) -> Result<(), KeysError> {
     Ok(())
 }
 
-/// The file's text with the two lines before the closing fence of its front matter, in the
-/// file's own line ending.
+/// The file's text with `key:` (and `origin: sliced`, unless the file already says so) before the
+/// closing fence of its front matter, in the file's own line ending. Another `origin` is an error.
 fn with_key_lines(original: &str, item: &Assigned) -> Result<String, KeysError> {
     // The split looks past a BOM; so do the offsets below.
     let text = original.strip_prefix('\u{feff}').unwrap_or(original);
     let bom = &original[..original.len() - text.len()];
     let split = split_front_matter(text);
-    if split.front.is_none() {
+    let Some(block) = split.front else {
         return Err(KeysError::NoFrontMatter(item.path.clone()));
-    }
+    };
+    let parsed: OriginOnly =
+        serde_saphyr::from_str(block.text).map_err(|err| KeysError::FrontMatterUnreadable {
+            path: item.path.clone(),
+            reason: err.to_string(),
+        })?;
+    let origin_line = match parsed.origin {
+        None => true,
+        Some(serde_json::Value::String(s)) if s == "sliced" => false,
+        Some(other) => {
+            return Err(KeysError::OriginConflict {
+                path: item.path.clone(),
+                origin: other
+                    .as_str()
+                    .map_or_else(|| other.to_string(), str::to_owned),
+            });
+        }
+    };
     // The closing fence is the line just before the body.
     let body_start = text.len() - split.body.len();
     let before_body = text[..body_start].trim_end_matches(['\r', '\n']);
@@ -189,7 +228,11 @@ fn with_key_lines(original: &str, item: &Assigned) -> Result<String, KeysError> 
     } else {
         "\n"
     };
-    let lines = format!("key: {}{eol}origin: sliced{eol}", item.key);
+    let mut lines = format!("key: {}{eol}", item.key);
+    if origin_line {
+        lines.push_str("origin: sliced");
+        lines.push_str(eol);
+    }
     Ok([bom, &text[..fence_start], &lines, &text[fence_start..]].concat())
 }
 
@@ -215,6 +258,41 @@ mod tests {
             .ok_or("apply must fail")?;
         assert!(matches!(err, KeysError::NoFrontMatter(p) if p == "b.md"));
         assert_eq!(fs::read_to_string(dir.path().join("a.md"))?, good);
+        Ok(())
+    }
+
+    // AC: TU-04.2
+    #[test]
+    fn another_origin_is_an_error_and_nothing_is_written() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let good = "---
+id: 1
+---
+
+body
+";
+        let other = "---
+id: 2
+origin: manual
+---
+
+body
+";
+        fs::write(dir.path().join("a.md"), good)?;
+        fs::write(dir.path().join("b.md"), other)?;
+        let item = |path: &str, key: &str| Assigned {
+            path: path.to_owned(),
+            key: key.to_owned(),
+        };
+        let err = apply(dir.path(), &[item("a.md", "ED-1"), item("b.md", "ED-2")])
+            .err()
+            .ok_or("apply must fail")?;
+        assert!(
+            matches!(&err, KeysError::OriginConflict { path, origin } if path == "b.md" && origin == "manual"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(dir.path().join("a.md"))?, good);
+        assert_eq!(fs::read_to_string(dir.path().join("b.md"))?, other);
         Ok(())
     }
 }

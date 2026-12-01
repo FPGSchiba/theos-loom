@@ -266,3 +266,61 @@ fn scoped_assign_to_an_unknown_epic_is_an_error() -> TestResult {
     assert_eq!(files_of(dir.path())?, before);
     Ok(())
 }
+
+// AC: TU-04.2
+#[test]
+fn a_story_already_saying_origin_sliced_gets_only_its_key() -> TestResult {
+    let dir = work_copy("new-stories")?;
+    let rel = format!("{SHOP}/epic-cart/tickets/story-new-z.md");
+    let path = dir.path().join(&rel);
+    let text = fs::read_to_string(&path)?;
+    fs::write(
+        &path,
+        text.replacen(
+            "covers: [\"R1\"]\n",
+            "covers: [\"R1\"]\norigin: sliced\n",
+            1,
+        ),
+    )?;
+    keys::assign(dir.path(), None)?;
+    let after = fs::read_to_string(&path)?;
+    assert!(
+        after.contains("covers: [\"R1\"]\norigin: sliced\nkey: ED-8\n---\n"),
+        "{after}"
+    );
+    assert_eq!(after.matches("origin:").count(), 1, "{after}");
+    let parse_errors = check(&read(dir.path())?)
+        .iter()
+        .filter(|f| f.rule == Rule::Parse)
+        .count();
+    assert_eq!(parse_errors, 0);
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn a_story_with_another_origin_is_left_alone_and_check_reports_it() -> TestResult {
+    // `origin` only knows `sliced`: another value makes the file unreadable, so the story is not
+    // a new story to number (`loom plan check` reports the parse error) and its file is not touched.
+    let dir = work_copy("new-stories")?;
+    let rel = format!("{SHOP}/epic-cart/tickets/story-new-z.md");
+    let path = dir.path().join(&rel);
+    let text = fs::read_to_string(&path)?;
+    let edited = text.replacen(
+        "covers: [\"R1\"]
+",
+        "covers: [\"R1\"]
+origin: manual
+",
+        1,
+    );
+    fs::write(&path, &edited)?;
+    keys::assign(dir.path(), None)?;
+    assert_eq!(fs::read_to_string(&path)?, edited);
+    assert!(
+        check(&read(dir.path())?)
+            .iter()
+            .any(|f| f.rule == Rule::Parse)
+    );
+    Ok(())
+}
