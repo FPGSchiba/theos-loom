@@ -64,7 +64,7 @@ fn files_of(root: &Path) -> Result<FileBytes, Box<dyn std::error::Error>> {
 #[test]
 fn new_stories_get_next_keys_in_build_order() -> TestResult {
     let dir = work_copy("new-stories")?;
-    let assigned = keys::assign(dir.path())?;
+    let assigned = keys::assign(dir.path(), None)?;
     let got: Vec<(&str, &str)> = assigned
         .iter()
         .map(|a| (a.path.as_str(), a.key.as_str()))
@@ -95,7 +95,7 @@ fn new_stories_get_next_keys_in_build_order() -> TestResult {
 #[test]
 fn each_epic_prefix_counts_on_its_own() -> TestResult {
     let dir = work_copy("two-epics")?;
-    let assigned = keys::assign(dir.path())?;
+    let assigned = keys::assign(dir.path(), None)?;
     let keys: Vec<&str> = assigned.iter().map(|a| a.key.as_str()).collect();
     assert_eq!(keys, ["ED-5", "EN-3"]);
     Ok(())
@@ -106,7 +106,7 @@ fn each_epic_prefix_counts_on_its_own() -> TestResult {
 fn keyed_stories_and_all_other_bytes_stay_as_they_were() -> TestResult {
     let dir = work_copy("new-stories")?;
     let before = files_of(dir.path())?;
-    let assigned = keys::assign(dir.path())?;
+    let assigned = keys::assign(dir.path(), None)?;
     let after = files_of(dir.path())?;
     assert_eq!(assigned.len(), 2);
     assert_eq!(before.len(), after.len());
@@ -134,7 +134,7 @@ fn crlf_files_get_crlf_lines() -> TestResult {
     let path = dir.path().join(&rel);
     let crlf = fs::read_to_string(&path)?.replace('\n', "\r\n");
     fs::write(&path, &crlf)?;
-    keys::assign(dir.path())?;
+    keys::assign(dir.path(), None)?;
     let after = fs::read_to_string(&path)?;
     assert!(
         after.contains("key: ED-8\r\norigin: sliced\r\n---\r\n"),
@@ -159,7 +159,7 @@ fn check_reports_no_missing_key_after_assign() -> TestResult {
             .count())
     };
     assert_eq!(missing(dir.path())?, 2);
-    keys::assign(dir.path())?;
+    keys::assign(dir.path(), None)?;
     assert_eq!(missing(dir.path())?, 0);
     Ok(())
 }
@@ -169,7 +169,9 @@ fn check_reports_no_missing_key_after_assign() -> TestResult {
 fn epic_without_key_is_an_error() -> TestResult {
     let dir = work_copy("epic-without-key")?;
     let before = files_of(dir.path())?;
-    let err = keys::assign(dir.path()).err().ok_or("assign must fail")?;
+    let err = keys::assign(dir.path(), None)
+        .err()
+        .ok_or("assign must fail")?;
     assert!(
         matches!(&err, KeysError::EpicWithoutKey { epic } if epic == "epic-cart"),
         "{err}"
@@ -183,7 +185,7 @@ fn epic_without_key_is_an_error() -> TestResult {
 fn highest_number_is_taken_across_the_whole_project() -> TestResult {
     // ED-20 sits in another epic, above anything in the slicing epic (ED-4).
     let dir = work_copy("other-epic-higher")?;
-    let assigned = keys::assign(dir.path())?;
+    let assigned = keys::assign(dir.path(), None)?;
     let keys: Vec<&str> = assigned.iter().map(|a| a.key.as_str()).collect();
     assert_eq!(keys, ["ED-21"]);
     Ok(())
@@ -194,11 +196,73 @@ fn highest_number_is_taken_across_the_whole_project() -> TestResult {
 fn epic_key_without_a_countable_number_is_an_error() -> TestResult {
     let dir = work_copy("bad-epic-key")?;
     let before = files_of(dir.path())?;
-    let err = keys::assign(dir.path()).err().ok_or("assign must fail")?;
+    let err = keys::assign(dir.path(), None)
+        .err()
+        .ok_or("assign must fail")?;
     assert!(
         matches!(&err, KeysError::BadEpicKey { epic, .. } if epic == "epic-cart"),
         "{err}"
     );
+    assert_eq!(files_of(dir.path())?, before);
+    Ok(())
+}
+
+const CART: &str = "components/app/initiative-shop/tickets/epic-cart";
+const PAY_EPIC: &str = "components/app/initiative-shop/tickets/epic-pay/epic-pay.md";
+
+/// The two-epics fixture with the epic-pay epic made a PO-style draft: no key, keyless story.
+fn with_draft_epic() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let dir = work_copy("two-epics")?;
+    let path = dir.path().join(PAY_EPIC);
+    let text = fs::read_to_string(&path)?.replace(
+        "key: EN-2
+",
+        "",
+    );
+    fs::write(&path, text)?;
+    Ok(dir)
+}
+
+// AC: TU-04.2
+#[test]
+fn scoped_assign_ignores_a_keyless_draft_epic_elsewhere() -> TestResult {
+    let dir = with_draft_epic()?;
+    let before = files_of(dir.path())?;
+    let assigned = keys::assign(dir.path(), Some(CART))?;
+    let keys: Vec<&str> = assigned.iter().map(|a| a.key.as_str()).collect();
+    assert_eq!(keys, ["ED-5"]);
+    let after = files_of(dir.path())?;
+    for ((path, old), (_, new)) in before.iter().zip(&after) {
+        if !path.starts_with(CART) {
+            assert_eq!(old, new, "{} must be untouched", path.display());
+        }
+    }
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn unscoped_assign_still_stops_at_a_keyless_epic() -> TestResult {
+    let dir = with_draft_epic()?;
+    let err = keys::assign(dir.path(), None)
+        .err()
+        .ok_or("assign must fail")?;
+    assert!(
+        matches!(&err, KeysError::EpicWithoutKey { epic } if epic == "epic-pay"),
+        "{err}"
+    );
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn scoped_assign_to_an_unknown_epic_is_an_error() -> TestResult {
+    let dir = work_copy("two-epics")?;
+    let before = files_of(dir.path())?;
+    let err = keys::assign(dir.path(), Some("components/app/nope"))
+        .err()
+        .ok_or("assign must fail")?;
+    assert!(matches!(err, KeysError::EpicNotFound(_)), "{err}");
     assert_eq!(files_of(dir.path())?, before);
     Ok(())
 }

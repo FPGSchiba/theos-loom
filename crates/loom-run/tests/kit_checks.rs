@@ -403,7 +403,7 @@ fn slicer_brief(dir: &Path) -> Brief {
 #[test]
 fn slicer_passes_on_a_sliced_output() -> TestResult {
     let dir = planning_copy()?;
-    loom_plan::keys::assign(dir.path())?;
+    loom_plan::keys::assign(dir.path(), Some(EPIC))?;
     let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
     assert_eq!(got, Vec::<String>::new());
     Ok(())
@@ -445,7 +445,7 @@ fn slicer_fails_for_stories_without_key_and_origin() -> TestResult {
 #[test]
 fn slicer_fails_for_a_story_without_criteria() -> TestResult {
     let dir = planning_copy()?;
-    loom_plan::keys::assign(dir.path())?;
+    loom_plan::keys::assign(dir.path(), Some(EPIC))?;
     // The criteria are an error only once the story is ready for Loom.
     let a = fs::read_to_string(dir.path().join(NEW_A))?.replace(
         "covers:",

@@ -325,7 +325,7 @@ fn kit_scripts_write_stories_that_pass_the_plan_check() -> TestResult {
         fs::write(story, add_criteria(&fs::read_to_string(story)?)?)?;
     }
 
-    let assigned = loom_plan::keys::assign(root)?;
+    let assigned = loom_plan::keys::assign(root, None)?;
     assert_eq!(assigned.len(), 2, "both stories get a key");
     for story in &stories {
         let text = fs::read_to_string(story)?;

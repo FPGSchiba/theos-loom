@@ -27,7 +27,7 @@ pub fn run(
     match command {
         KitCommand::Hook { event } => Ok(hook_cmd(event, stdin, out)),
         KitCommand::Check { role, brief, work } => check(role, &brief, &work, out, err),
-        KitCommand::Keys { dir } => keys(&dir, out, err),
+        KitCommand::Keys { dir, epic } => keys(&dir, epic.as_deref(), out, err),
         KitCommand::Provision { dir, kit } => provision(&dir, &kit, out, err),
         KitCommand::Schemas { dir } => schemas(&dir, out, err),
     }
@@ -156,8 +156,8 @@ fn read_brief(path: &Path) -> Result<Brief> {
     serde_json::from_str(&text).with_context(|| format!("invalid brief {}", path.display()))
 }
 
-fn keys(dir: &Path, out: &mut impl Write, err: &mut impl Write) -> Result<u8> {
-    match loom_plan::keys::assign(dir) {
+fn keys(dir: &Path, epic: Option<&str>, out: &mut impl Write, err: &mut impl Write) -> Result<u8> {
+    match loom_plan::keys::assign(dir, epic) {
         Ok(assigned) => {
             for a in assigned {
                 writeln!(out, "{} {}", a.key, a.path)?;

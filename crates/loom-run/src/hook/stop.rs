@@ -72,7 +72,10 @@ fn failures(
     if role == Role::Slicer {
         let assigned = check::output_dir(&brief, work)
             .map_err(|e| e.to_string())
-            .and_then(|dir| loom_plan::keys::assign(&dir).map_err(|e| e.to_string()));
+            .and_then(|dir| match brief.epic.as_deref() {
+                Some(epic) => loom_plan::keys::assign(&dir, Some(epic)).map_err(|e| e.to_string()),
+                None => Err("the slicer brief has no epic".to_owned()),
+            });
         if let Err(e) = assigned {
             return Some(format!("cannot give the new stories their keys: {e}"));
         }

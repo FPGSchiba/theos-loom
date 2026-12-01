@@ -10,6 +10,7 @@ use crate::index::{Index, StoryHome};
 use crate::model::Key;
 use crate::parse::front_matter::split_front_matter;
 use crate::read::{self, ReadError};
+use crate::repo::Initiative;
 
 /// One story that got a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +27,9 @@ pub enum KeysError {
     /// The planning repo could not be read.
     #[error("cannot read the planning repo: {0}")]
     Read(#[from] ReadError),
+    /// The epic the assignment is scoped to is not in the planning repo.
+    #[error("the epic {0} is not in the planning repo")]
+    EpicNotFound(String),
     /// A new story sits in an epic that has no key, so there is no prefix to number from.
     #[error("the epic {epic} has no `key`, so its new stories cannot get one")]
     EpicWithoutKey {
@@ -67,12 +71,25 @@ fn split_key(key: &Key) -> Option<(String, u64)> {
 /// build order. Each file gets `key: <KEY>` and `origin: sliced` as the last two lines of its front
 /// matter. Nothing is written when a new story's epic has no key.
 ///
+/// With `epic` (the epic's repo-relative path, as in the brief) only the new stories of that epic
+/// are given keys; other epics are not looked at, whatever state they are in. The highest number
+/// is still taken across the whole project. `None` takes every new story of the repo.
+///
 /// # Errors
-/// [`KeysError`] when the repo cannot be read, a new story's epic has no key, or a file cannot be
-/// edited.
-pub fn assign(repo_root: &Path) -> Result<Vec<Assigned>, KeysError> {
+/// [`KeysError`] when the repo cannot be read, `epic` is not in it, a new story's epic has no key,
+/// or a file cannot be edited.
+pub fn assign(repo_root: &Path, epic: Option<&str>) -> Result<Vec<Assigned>, KeysError> {
     let repo = read::read(repo_root)?;
     let index = Index::build(&repo);
+    if let Some(wanted) = epic {
+        let known = repo
+            .components
+            .iter()
+            .any(|c| c.initiative.as_ref().is_some_and(|i| has_epic(i, wanted)));
+        if !known {
+            return Err(KeysError::EpicNotFound(wanted.to_owned()));
+        }
+    }
     let mut highest: BTreeMap<String, u64> = BTreeMap::new();
     for key in index.keys.keys() {
         if let Some((prefix, number)) = split_key(key) {
@@ -80,6 +97,7 @@ pub fn assign(repo_root: &Path) -> Result<Vec<Assigned>, KeysError> {
             *top = (*top).max(number);
         }
     }
+    let epic_scope = epic;
     let mut plan: Vec<Assigned> = Vec::new();
     for at in &index.stories {
         let story = at.story;
@@ -88,9 +106,15 @@ pub fn assign(repo_root: &Path) -> Result<Vec<Assigned>, KeysError> {
             continue;
         }
         let StoryHome::Epic(_, epic) = at.home else {
+            if epic_scope.is_some() {
+                continue;
+            }
             tracing::warn!(path = %file.path, "new story outside an epic: no prefix to take a key from");
             continue;
         };
+        if epic_scope.is_some_and(|wanted| epic.path != wanted) {
+            continue;
+        }
         let epic_key = epic.key().ok_or_else(|| KeysError::EpicWithoutKey {
             epic: epic.slug.clone(),
         })?;
@@ -109,6 +133,12 @@ pub fn assign(repo_root: &Path) -> Result<Vec<Assigned>, KeysError> {
     }
     apply(repo_root, &plan)?;
     Ok(plan)
+}
+
+/// True when `initiative` or a child of it has the epic at `path`.
+fn has_epic(initiative: &Initiative, path: &str) -> bool {
+    initiative.epics.iter().any(|e| e.path == path)
+        || initiative.children.iter().any(|c| has_epic(c, path))
 }
 
 /// Writes every assignment, or none: all new contents are computed (and the files validated)

@@ -62,6 +62,9 @@ pub enum KitCommand {
     Keys {
         /// The root of the planning repo.
         dir: PathBuf,
+        /// Only the new stories of this epic (its path in the repo, as in the brief).
+        #[arg(long)]
+        epic: Option<String>,
     },
     /// Copy the kit's runtime into a planning copy and print the written paths.
     Provision {
@@ -136,6 +139,7 @@ mod tests {
             Some(Command::Kit(KitCommand::Provision { .. }))
         ));
         assert!(Cli::try_parse_from(["loom", "kit", "keys", "d"]).is_ok());
+        assert!(Cli::try_parse_from(["loom", "kit", "keys", "d", "--epic", "e"]).is_ok());
         assert!(Cli::try_parse_from(["loom", "kit", "schemas", "d"]).is_ok());
         assert!(Cli::try_parse_from(["loom", "kit", "hook", "nope"]).is_err());
         assert!(

@@ -236,6 +236,26 @@ fn keys_prints_key_and_path_per_new_story() -> TestResult {
 
 // AC: TU-04.2
 #[test]
+fn keys_with_an_epic_only_numbers_that_epic() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let from =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../loom-plan/tests/fixtures/keys/two-epics");
+    copy_tree(&from, dir.path())?;
+    let epic = "components/app/initiative-shop/tickets/epic-cart";
+    let out = loom()
+        .args(["kit", "keys", "--epic", epic])
+        .arg(dir.path())
+        .output()?;
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = String::from_utf8(out.stdout)?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].starts_with("ED-5 ") && lines[0].contains("epic-cart"));
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
 fn provision_prints_the_written_paths() -> TestResult {
     let dir = tempfile::tempdir()?;
     fs::create_dir_all(dir.path().join("_bmad"))?;
