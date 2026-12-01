@@ -83,6 +83,10 @@ fn hook_text(
     cwd: std::io::Result<PathBuf>,
     stdin: &mut impl Read,
 ) -> String {
+    // The whole input is read first, also when the role alone decides: a hook that exits without
+    // reading would leave its writer (Claude Code) with a broken pipe.
+    let mut input = Vec::new();
+    let read = stdin.read_to_end(&mut input);
     let role = match role {
         Ok(role) => role,
         Err(reason) => return hook::unusable(event, &reason).stdout,
@@ -95,8 +99,7 @@ fn hook_text(
             String::new()
         }
     };
-    let mut input = Vec::new();
-    if let Err(e) = stdin.read_to_end(&mut input) {
+    if let Err(e) = read {
         return fail(format!("cannot read stdin: {e}"));
     }
     let work = match cwd {
@@ -236,6 +239,24 @@ mod tests {
             );
             assert!(text.contains("bad"), "{text}");
         }
+    }
+
+    // AC: TU-04.4
+    #[test]
+    fn an_unusable_role_still_reads_the_whole_input() {
+        let mut input = std::io::Cursor::new(b"{\"hook_event_name\":\"Stop\"}".to_vec());
+        let text = hook_text(
+            Event::Stop,
+            Err("bad".into()),
+            Ok(PathBuf::new()),
+            &mut input,
+        );
+        assert!(text.contains("bad"), "{text}");
+        assert_eq!(
+            usize::try_from(input.position()),
+            Ok(input.get_ref().len()),
+            "the hook left input unread"
+        );
     }
 
     #[test]

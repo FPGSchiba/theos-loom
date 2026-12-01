@@ -60,9 +60,10 @@ pub(super) fn check(
     let other = count(&|e| e.template == Template::Other);
     let finals = count(&|e| e.allowed && e.template == Template::FinalReviewer);
     if count(&|e| e.allowed && e.template == Template::TaskImplementer) == 0 {
-        report.failures.push(Failure::new(
-            "no subagent built a task: execute the plan with subagent-driven-development, a task              implementer subagent per task (decision 0038)",
-        ));
+        report.failures.push(Failure::new(concat!(
+            "no subagent built a task: execute the plan with subagent-driven-development, ",
+            "a task implementer subagent per task (decision 0038)",
+        )));
     }
     if count(&|e| e.allowed && matches!(e.template, Template::TaskReviewer | Template::ReReview))
         == 0
