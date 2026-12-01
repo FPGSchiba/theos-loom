@@ -4,7 +4,7 @@
 //! and local edits cannot change what a commit says. The clone is bare, so it has no work tree.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use loom_run::git;
 
@@ -285,7 +285,13 @@ fn check_rev(rev: &str) -> Result<(), GateError> {
 
 /// A component name that stays one folder level under `clones/`.
 fn check_component(name: &str) -> Result<(), GateError> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+    let mut parts = Path::new(name).components();
+    let one_normal = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part == OsStr::new(name)
+    );
+    // `:` is a drive prefix (`C:x`) or an NTFS stream (`a:b`) on Windows.
+    if !one_normal || name.contains([':', '/', '\\']) {
         return Err(GateError::BadComponent(name.to_owned()));
     }
     Ok(())

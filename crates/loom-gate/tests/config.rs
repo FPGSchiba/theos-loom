@@ -455,7 +455,7 @@ fn weakening_loom_toml_requires_its_format() {
 #[tokio::test]
 async fn checkout_refuses_option_like_refspecs_and_odd_component_names() {
     let data = tempfile::tempdir().expect("tempdir");
-    for bad in ["", ".", "..", "a/b", "a\\b"] {
+    for bad in ["", ".", "..", "a/b", "a\\b", "C:x", "a:b"] {
         let error = Checkout::open_or_clone(data.path(), bad, "unused").await;
         assert!(error.is_err(), "{bad:?}");
     }
