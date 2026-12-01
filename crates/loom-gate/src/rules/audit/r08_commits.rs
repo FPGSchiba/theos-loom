@@ -1,10 +1,9 @@
 //! R8 (audit side): the last 50 commits of the default branch are Conventional Commits.
 
-use git_conventional::Commit;
-
 use crate::audit::{AuditInput, AuditRule};
 use crate::ports::BoxFuture;
 use crate::report::{RuleId, RuleResult};
+use crate::rules::common::not_conventional;
 
 /// How many commits of the default branch the audit looks at.
 const RECENT: usize = 50;
@@ -28,17 +27,7 @@ impl AuditRule for Commits {
                     );
                 }
             };
-            let reasons = commits
-                .iter()
-                .filter_map(|commit| {
-                    let error = Commit::parse(&commit.message).err()?;
-                    let subject = commit.message.lines().next().unwrap_or_default();
-                    Some(format!(
-                        "commit {} \"{subject}\" is not a Conventional Commit: {error}",
-                        commit.sha.get(..7).unwrap_or(&commit.sha)
-                    ))
-                })
-                .collect();
+            let reasons = commits.iter().filter_map(not_conventional).collect();
             RuleResult::fail(self.id(), reasons)
         })
     }

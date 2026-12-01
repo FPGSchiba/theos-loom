@@ -1,8 +1,9 @@
-//! TU-06.1: the contract document defines every rule the audit runs.
+//! TU-06.1: the contract document defines every rule the audit and the contract check run.
 
 use std::path::Path;
 
 use loom_gate::audit::AUDIT_RULES;
+use loom_gate::contract::CONTRACT_RULES;
 use loom_gate::report::RuleId;
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 
@@ -86,5 +87,11 @@ fn contract_document_defines_every_rule() -> Result<(), Box<dyn std::error::Erro
     }
     let registered: Vec<RuleId> = AUDIT_RULES.iter().map(|r| r.id()).collect();
     assert_eq!(registered, RuleId::ALL, "AUDIT_RULES is exactly R1..R12");
+    let contract: Vec<RuleId> = CONTRACT_RULES.iter().map(|r| r.id()).collect();
+    assert_eq!(
+        contract,
+        [RuleId::R4, RuleId::R5, RuleId::R6, RuleId::R7, RuleId::R8],
+        "CONTRACT_RULES is exactly R4..R8"
+    );
     Ok(())
 }

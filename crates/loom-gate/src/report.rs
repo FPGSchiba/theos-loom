@@ -214,6 +214,27 @@ impl Report {
         }
         out
     }
+
+    /// A Markdown list, one item per rule with its reasons nested: a check run's summary.
+    #[must_use]
+    pub fn markdown(&self) -> String {
+        let mut lines = Vec::new();
+        for result in &self.results {
+            lines.push(format!(
+                "- **{} {}**: {}\n",
+                result.rule,
+                result.rule.name(),
+                result.verdict
+            ));
+            lines.extend(
+                result
+                    .reasons
+                    .iter()
+                    .map(|reason| format!("  - {reason}\n")),
+            );
+        }
+        lines.concat()
+    }
 }
 
 #[cfg(test)]
@@ -274,6 +295,18 @@ mod tests {
         assert!(
             table.contains("R9  pass  Reproducible\n      - no known ecosystem\n"),
             "{table}"
+        );
+    }
+
+    #[test]
+    fn the_markdown_lists_rules_with_their_reasons_nested() {
+        let report = Report::new(vec![
+            RuleResult::pass(RuleId::R4),
+            RuleResult::fail(RuleId::R5, vec!["`CLAUDE.md` changed".to_owned()]),
+        ]);
+        assert_eq!(
+            report.markdown(),
+            "- **R4 Tests prove ACs**: pass\n- **R5 Protected paths**: FAIL\n  - `CLAUDE.md` changed\n"
         );
     }
 

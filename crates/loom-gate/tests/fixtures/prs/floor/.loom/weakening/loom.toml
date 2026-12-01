@@ -1,0 +1,6 @@
+format = 1
+
+[[threshold]]
+file = "gate/thresholds.toml"
+pointer = "/floor/pass"
+weaker = "lower"

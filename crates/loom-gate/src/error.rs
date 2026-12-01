@@ -4,7 +4,7 @@ use loom_run::git::GitError;
 
 use thiserror::Error;
 
-use crate::ports::GithubError;
+use crate::ports::{GithubError, PortError};
 
 /// Git or the file system failed while reading a repository.
 #[derive(Debug, Error)]
@@ -15,6 +15,9 @@ pub enum GateError {
     /// GitHub could not answer.
     #[error(transparent)]
     Github(#[from] GithubError),
+    /// Loom's records (the run behind a pull request, Jann's approvals) could not be read.
+    #[error(transparent)]
+    Records(#[from] PortError),
     /// A directory or file of the checkout could not be made.
     #[error("{path}: {source}")]
     Io {

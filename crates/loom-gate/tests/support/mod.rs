@@ -1,7 +1,8 @@
 //! Builds a git repository out of the passing fixture and overlays on it (spec §5.13).
 //!
 //! `fixtures/repos/pass` is a tree plus a `github.toml` of fake GitHub facts. An overlay
-//! (`fixtures/repos/overlays/<name>/`) changes it: its files replace the fixture's, a `.remove`
+//! (`fixtures/repos/overlays/<name>/`, or `fixtures/prs/<name>/` when named `prs/<name>`, the
+//! pull request fixtures of the contract) changes it: its files replace the fixture's, a `.remove`
 //! file lists paths to delete, and its `github.toml` is merged into the facts (tables merge,
 //! every other value replaces). The tree becomes a git repository in a temporary directory,
 //! committed through `loom_run::git` under a fixed author and author date.
@@ -191,14 +192,21 @@ fn copy_tree(from: &Path, to: &Path, top: bool) -> Result<(), FixtureError> {
         if entry.file_type().map_err(io(from))?.is_dir() {
             copy_tree(&entry.path(), &target, false)?;
         } else if !(top && (name == FACTS || name == REMOVE)) {
-            fs::copy(entry.path(), &target).map_err(io(&target))?;
+            // Read and write rather than `fs::copy`, which keeps the source's modification time
+            // on some systems: a file of the same size and time as the one it replaces would look
+            // unchanged to `git add`.
+            let content = fs::read(entry.path()).map_err(io(&entry.path()))?;
+            fs::write(&target, content).map_err(io(&target))?;
         }
     }
     Ok(())
 }
 
 fn apply_overlay(overlay: &str, into: &Path, facts: &mut toml::Table) -> Result<(), FixtureError> {
-    let root = fixtures_root().join("overlays").join(overlay);
+    let root = match overlay.strip_prefix("prs/") {
+        Some(name) => fixtures_root().join("../prs").join(name),
+        None => fixtures_root().join("overlays").join(overlay),
+    };
     if !root.is_dir() {
         return Err(FixtureError::Facts(format!("no overlay `{overlay}`")));
     }

@@ -6,6 +6,7 @@ use crate::audit::{AuditInput, AuditRule};
 use crate::plan_criteria::{criteria_of_story, known_criteria};
 use crate::ports::BoxFuture;
 use crate::report::{RuleId, RuleResult};
+use crate::rules::common::unknown_tag_reasons;
 use crate::tags::scan_tags;
 
 /// R4 Tests prove ACs.
@@ -38,20 +39,11 @@ impl AuditRule for AcTrace {
                 }
             }
             let known = known_criteria(plan.repo);
-            let mut reasons = Vec::new();
-            let mut tagged = BTreeSet::new();
-            for tag in &tags {
-                for id in &tag.ids {
-                    if known.contains(id) {
-                        tagged.insert(id.as_str());
-                    } else {
-                        reasons.push(format!(
-                            "{} line {}: the tag names `{id}`, which is no criterion of the project",
-                            tag.path, tag.line
-                        ));
-                    }
-                }
-            }
+            let mut reasons = unknown_tag_reasons(&tags, &known);
+            let tagged: BTreeSet<&str> = tags
+                .iter()
+                .flat_map(|tag| tag.ids.iter().map(String::as_str))
+                .collect();
             let component = plan.repo.components.iter().find(|c| c.id == plan.component);
             for story in &plan.merged_stories {
                 // A merged story the planning repo no longer has is not this rule's to judge.

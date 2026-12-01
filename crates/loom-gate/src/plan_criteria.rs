@@ -1,4 +1,4 @@
-//! The acceptance criteria of a planning repo: what R4 (and R7) look up in it.
+//! What R4 and R7 look up in a planning repo: acceptance criteria and forbidden paths.
 
 use std::collections::BTreeSet;
 
@@ -6,7 +6,7 @@ use loom_plan::{Component, Initiative, PlanningRepo, Story};
 
 /// A numbered criterion of a story: its id and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoryCriterion {
+pub struct StoryCriterion {
     /// The id, such as `ED-12.3`.
     pub id: String,
     /// The criterion's text, for a reason to quote.
@@ -46,6 +46,28 @@ pub(crate) fn criteria_of_story(component: &Component, key: &str) -> Option<Vec<
             })
             .collect(),
     )
+}
+
+/// The `forbidden_paths` globs of `component`'s `component.toml`, with the component's folder in
+/// the planning repo.
+///
+/// # Errors
+/// The reason, when the planning repo has no such component or its `component.toml` is missing
+/// or doesn't parse.
+pub(crate) fn forbidden_paths<'a>(
+    repo: &'a PlanningRepo,
+    component: &str,
+) -> Result<(&'a str, &'a [String]), String> {
+    let found = repo
+        .components
+        .iter()
+        .find(|c| c.id == component)
+        .ok_or_else(|| format!("the component `{component}` is not in the planning repo"))?;
+    let settings = found
+        .settings
+        .as_ref()
+        .ok_or_else(|| format!("{}/component.toml is missing or does not parse", found.path))?;
+    Ok((&found.path, &settings.component.forbidden_paths))
 }
 
 /// The id of every criterion of every story and epic in the planning repo.

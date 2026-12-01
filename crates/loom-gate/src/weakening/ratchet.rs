@@ -104,6 +104,8 @@ pub struct RatchetOutcome {
     pub rule_id: String,
     /// Which way its count may not move.
     pub direction: RatchetDirection,
+    /// The rule's `message`, for a reason to quote.
+    pub message: String,
     /// The total at the merge base.
     pub base: usize,
     /// The total at the head.
@@ -143,6 +145,7 @@ pub async fn count(
         .map(|rule| RatchetOutcome {
             rule_id: rule.rule_id.clone(),
             direction: rule.direction,
+            message: rule.message.clone(),
             base: 0,
             head: 0,
             lines: Vec::new(),
