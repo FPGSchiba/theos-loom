@@ -45,10 +45,10 @@ Questions to the decider (Jann):
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| Plan gaps raised | 2 (questions 13 and 14 below) |
+| Tokens (in / out) | n/a: the session's usage display isn't readable by the agent; Jann to add from `/cost` |
+| Cost (API-equivalent) | n/a: as above |
+| Wall time | 29 Nov – 1 Dec 2026, three sittings (paused overnight twice; one usage-limit stop) |
+| Plan gaps raised | 2 (questions 13 and 14 below); 15 and 16 were approvals of side effects |
 | Plan changes allowed | none to the plan text; Jann decided two fork changes the plan did not foresee (13) |
 
 Started 29 Nov 2026, session B. Fork PR: https://github.com/FPGSchiba/bmad-method/pull/1 (waits for
@@ -60,12 +60,25 @@ Questions to the decider (Jann) during implementation:
 |---|---|---|---|
 | 13 | The fork's CI runs pre-commit formatters on every file, which would rewrite the verbatim superpowers copy; upstream's `docs/` and `docs-site/` document the six removed skills (about 290 mentions) and the docs build validates links. Exclude `vendor/superpowers/` from pre-commit? What to do with the docs trees? | Exclude `vendor/superpowers/`. Delete `docs/` and `docs-site/` and their CI job; `CHANGELOG.md` stays. | to record (protected path, own PR) |
 | 14 | The permission system denied a subagent's edits for 13 as check-weakening. How to apply them? | Claude applies them in its own session, so each permission prompt reaches Jann. | – |
+| 15 | The gate's commit-msg check rejected commit messages already pushed (two `docs(trial)` scopes, a 73-character summary, then an upper-case start). Reword and force-push the phase branch? | Yes, each time (three message-only rewords, tree unchanged, `--force-with-lease`, before the PR opened). | – |
+| 16 | The full local gate needs uv 0.13.10. Update uv on this machine? | Yes. | – |
 
 Notes:
 - The fork's pytest has 14 tests that fail on Windows only (`WinError 1314`, symlinks need a
   privilege); they pass on the fork's `windows-latest` and `ubuntu-latest` CI.
 - `main` carried duplicate decision numbers 0027–0030 (P02's and P04's refinements both used them).
-  Not fixed here (protected path); for Jann.
+  Not fixed here (protected path); for Jann. Question 13 is decision 0032 (PR #26).
+- Implementation PR: #27, CI green on its first run. The kit pin stays on the fork branch
+  `loom-kit-1.0.0` until Jann merges the fork PR; then `kit-v1.0.0` is tagged on the merge commit
+  and the pin switches (plan Task B14).
+- Every task had a per-task review; 9 of 20 tasks needed one fix round, none more. Running the
+  real gate (Linux CI by hand, then the full local gate) found what per-task runs missed: commit
+  message rules, `// AC:` tag placement, a Linux-only clippy lint, the `loom` coverage drop and a
+  yanked `sha2`. Lesson for the loop: implementers must run `cargo xtask gate` before committing,
+  not only crate tests.
+- Gate issue for Jann (xtask, protected): in the full local gate, `xtask::db`'s own tests remove the
+  gate's PostgreSQL container while the workspace tests still use it, so `test` and `coverage`
+  fail locally ("connection refused" in `loom::crash`).
 
 ## Step 3: Review
 
