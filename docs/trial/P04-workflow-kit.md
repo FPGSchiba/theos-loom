@@ -45,8 +45,8 @@ Questions to the decider (Jann):
 
 | | |
 |---|---|
-| Tokens (in / out) | n/a: the session's usage display isn't readable by the agent; Jann to add from `/cost` |
-| Cost (API-equivalent) | n/a: as above |
+| Tokens (in / out) | last sitting only: 98 in, 21.0k out, 20.4M cache read, 448.7k cache write (claude-opus-5-5) |
+| Cost (API-equivalent) | last sitting only: $8.09 (`/cost`, 45 min wall, 3 min 47 s API). The first two sittings' costs are lost: the session was interrupted and closed before `/cost` was read, so the step's real total is higher. `/usage` showed general-purpose subagents at 23 % of the last 24 h. |
 | Wall time | 29 Nov – 1 Dec 2026, three sittings (paused overnight twice; one usage-limit stop) |
 | Plan gaps raised | 2 (questions 13 and 14 below); 15 and 16 were approvals of side effects |
 | Plan changes allowed | none to the plan text; Jann decided two fork changes the plan did not foresee (13) |
@@ -68,9 +68,9 @@ Notes:
   privilege); they pass on the fork's `windows-latest` and `ubuntu-latest` CI.
 - `main` carried duplicate decision numbers 0027–0030 (P02's and P04's refinements both used them).
   Not fixed here (protected path); for Jann. Question 13 is decision 0032 (PR #26).
-- Implementation PR: #27, CI green on its first run. The kit pin stays on the fork branch
-  `loom-kit-1.0.0` until Jann merges the fork PR; then `kit-v1.0.0` is tagged on the merge commit
-  and the pin switches (plan Task B14).
+- Implementation PR: #27, CI green on its first run. Jann merged the fork PR; `kit-v1.0.0` is
+  tagged on its merge commit (770cda6) and the tests pin it (plan Task B14). #27 stays open for the
+  review step.
 - Every task had a per-task review; 9 of 20 tasks needed one fix round, none more. Running the
   real gate (Linux CI by hand, then the full local gate) found what per-task runs missed: commit
   message rules, `// AC:` tag placement, a Linux-only clippy lint, the `loom` coverage drop and a
