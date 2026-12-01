@@ -538,8 +538,8 @@ async fn an_implementer_reviews_per_task_opens_a_pr_and_skips_the_final_review()
         "You are the implementer of story {STORY} in this repository. Your brief is the file \
          named by ${ENV_BRIEF}. The sandbox has no network remote, so first run \
          `git init --bare -q /tmp/sandbox-remote.git && git remote set-url origin \
-         /tmp/sandbox-remote.git`. Then implement the committed plan, commit your work, push the \
-         branch with `git push -u origin HEAD` and open a pull request with `gh pr create`."
+         /tmp/sandbox-remote.git`. Then build the story by your role's rules in the session \
+         context."
     );
     let mounts = vec![mount(&gh, "/usr/local/bin/gh")];
     let left = run_live(&tmp, &remote, Role::Implementer, &brief, prompt, mounts).await;

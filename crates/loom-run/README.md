@@ -242,3 +242,7 @@ What it builds and mounts:
   `/tmp` and point `origin` at it (`git init --bare` and `git remote set-url`). The push and the
   stop hook's "pushed" check then work against that repository. The prompt, not the runtime, does
   this: a model that skips the step fails the PR check, which is a finding about the prompt.
+  Beyond that step the prompt only names the role and the story; how to build, review and
+  finish comes from the kit's rules, as in a real run. (An earlier prompt spelled out
+  "implement, commit, push, open a PR", and the model followed that recipe instead of the
+  role's subagent-driven-development.)

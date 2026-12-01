@@ -393,6 +393,7 @@ fn implementer_fails_without_subagents_and_names_both_gaps() -> TestResult {
     assert_eq!(what.len(), 2, "{what:?}");
     assert!(what[0].contains("no subagent built a task"), "{what:?}");
     assert!(what[1].contains("no per-task review"), "{what:?}");
+    assert!(what.iter().all(|w| !w.contains("  ")), "{what:?}");
     Ok(())
 }
 
