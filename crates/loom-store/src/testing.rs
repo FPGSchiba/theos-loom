@@ -32,6 +32,15 @@ impl TestDb {
     /// # Errors
     /// Fails when the variable is not set or the server refuses.
     pub async fn create() -> Result<Self, StoreError> {
+        Self::create_with_pool_size(8).await
+    }
+
+    /// As [`TestDb::create`], with a pool of at most `max_connections`, for tests that hold many
+    /// databases at once.
+    ///
+    /// # Errors
+    /// Fails when the variable is not set or the server refuses.
+    pub async fn create_with_pool_size(max_connections: u32) -> Result<Self, StoreError> {
         let url = url_from(std::env::var(VARIABLE).ok())?;
         let admin = PgConnectOptions::from_str(&url)?;
         let name = format!("loom_test_{}", Uuid::new_v4().simple());
@@ -41,7 +50,7 @@ impl TestDb {
             .await?;
         conn.close().await?;
         let pool = PgPoolOptions::new()
-            .max_connections(8)
+            .max_connections(max_connections)
             .connect_with(admin.clone().database(&name))
             .await?;
         migrate(&pool).await?;
@@ -52,6 +61,13 @@ impl TestDb {
     #[must_use]
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The name of the throwaway database on the server of `LOOM_TEST_DATABASE_URL`, for a child
+    /// process that connects to it on its own.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Closes the pool and drops the database.

@@ -18,7 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-time = { version = "0.3", features = ["formatting"] }
+time = { workspace = true, features = ["formatting"] }
 tokio.workspace = true
 tokio-util.workspace = true
 ureq.workspace = true
@@ -35,5 +35,5 @@ rmcp.workspace = true
 loom-store = { path = "../loom-store" }
 tempfile.workspace = true
 globset.workspace = true
-time = { version = "0.3", features = ["parsing"] }
+time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["test-util"] }

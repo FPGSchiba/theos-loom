@@ -46,12 +46,15 @@ pub enum GitError {
 /// Runs `git <args>` (in `cwd` when given) and returns trimmed stdout.
 ///
 /// Prompts for credentials are off, so a missing credential fails instead of waiting.
-pub(crate) async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
+///
+/// # Errors
+/// [`GitError`] when git cannot start or exits with an error.
+pub async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
     execute(command(cwd, args, &[]), &display(args), None).await
 }
 
 /// How long fetching a mirror may take in all; the mirror's lock is held meanwhile.
-pub(crate) const FETCH_LIMIT: Duration = Duration::from_secs(300);
+pub const FETCH_LIMIT: Duration = Duration::from_secs(300);
 /// How long a first clone (a mirror, a kit version) may take in all; its lock is held
 /// meanwhile. Longer than [`FETCH_LIMIT`], as a first clone moves the whole history; a clone
 /// that is still moving data is not cut short by the low-speed limit alone, so this bounds a
@@ -77,12 +80,15 @@ const NETWORK_CONFIG: [(&str, &str); 4] = [
 /// stalled HTTPS transfer ends, and killed with [`GitError::TimedOut`] when it has not ended
 /// within `limit`. Every network call of Loom goes through here.
 ///
-/// On Unix, git runs in a process group of its own ([`procgroup`]): a time-out, or a cancel
+/// On Unix, git runs in a process group of its own (`procgroup`): a time-out, or a cancel
 /// that drops the call, kills that whole group, git and every process it started (its helpers
 /// `git-remote-https` and `index-pack`, and attached auto maintenance: `gc`, `repack`,
 /// `pack-objects`), so none of them works on a mirror after its lock is released. On Windows
 /// only git itself is killed; production runs on Linux.
-pub(crate) async fn run_network(
+///
+/// # Errors
+/// [`GitError`], among them [`GitError::TimedOut`] when `limit` passes.
+pub async fn run_network(
     cwd: Option<&Path>,
     args: &[&OsStr],
     limit: Duration,
@@ -122,7 +128,7 @@ fn display(args: &[&OsStr]) -> String {
 }
 
 /// Runs `command` (shown as `line` in errors), killed after `limit` when given. When the child
-/// leads a process group of its own ([`procgroup::isolate`]), a time-out or a drop of this
+/// leads a process group of its own (`procgroup::isolate`), a time-out or a drop of this
 /// future kills the whole group.
 async fn execute(
     mut command: Command,
@@ -200,7 +206,10 @@ async fn read_all(pipe: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>) -> s
 }
 
 /// Runs git with `&str` arguments, for the common case.
-pub(crate) async fn run_str(cwd: Option<&Path>, args: &[&str]) -> Result<String, GitError> {
+///
+/// # Errors
+/// As [`run`].
+pub async fn run_str(cwd: Option<&Path>, args: &[&str]) -> Result<String, GitError> {
     let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     run(cwd, &os).await
 }

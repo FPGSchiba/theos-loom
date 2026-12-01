@@ -3,6 +3,18 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod cause;
+mod epic;
+mod illegal;
+mod item;
+mod story;
+
+pub use cause::{Actor, Cause};
+pub use epic::{EpicStatus, EpicWork};
+pub use illegal::IllegalTransition;
+pub use item::{ItemKind, ItemRef, ItemSnapshot, ItemStatus};
+pub use story::{StoryStatus, StoryWork};
+
 /// Lifecycle state of an epic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -39,6 +51,36 @@ pub enum StoryState {
     Merged,
 }
 
+impl EpicState {
+    /// The kebab-case name, as serialized and stored.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Intake => "intake",
+            Self::Slicing => "slicing",
+            Self::Active => "active",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+        }
+    }
+}
+
+impl StoryState {
+    /// The kebab-case name, as serialized and stored.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Refining => "refining",
+            Self::Refined => "refined",
+            Self::Implementing => "implementing",
+            Self::InReview => "in-review",
+            Self::Blocked => "blocked",
+            Self::Merged => "merged",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EpicState, StoryState};
@@ -57,6 +99,7 @@ mod tests {
         for (state, name) in epics {
             let json = serde_json::to_string(&state)?;
             assert_eq!(json, format!("\"{name}\""));
+            assert_eq!(state.name(), name);
             assert_eq!(serde_json::from_str::<EpicState>(&json)?, state);
         }
         let stories = [
@@ -71,6 +114,7 @@ mod tests {
         for (state, name) in stories {
             let json = serde_json::to_string(&state)?;
             assert_eq!(json, format!("\"{name}\""));
+            assert_eq!(state.name(), name);
             assert_eq!(serde_json::from_str::<StoryState>(&json)?, state);
         }
         Ok(())
