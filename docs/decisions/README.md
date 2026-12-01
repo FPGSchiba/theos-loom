@@ -52,3 +52,4 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-01 | R6's weakening rules are data, ast-grep rules counted as ratchets: [0036](0036-weakening-rules-are-data.md). |
 | 2026-12-01 | The audit and the contract read repos through git, the App only for what git can't see: [0037](0037-the-contract-reads-repos-through-git.md). |
 | 2026-12-01 | The implementer check fails without a task implementer and a per-task review in the dispatch log: [0038](0038-the-implementer-check-requires-subagents.md). |
+| 2026-12-01 | The implementer's hook classifies subagent starts by each template's opening phrase, not by prose marker lines: [0039](0039-dispatches-are-classified-by-opening-phrase.md). |
