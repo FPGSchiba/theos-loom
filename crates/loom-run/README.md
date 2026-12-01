@@ -114,11 +114,13 @@ path outside the work tree, `git` or `gh` not running). `loom kit check` prints 
 The implementer's subagent starts are logged to `<git dir>/loom/dispatches.jsonl` (never
 committed): the role, the template, whether the hook allowed it, and the time. `dispatch::classify`
 tells which of the four superpowers prompt templates (`task-implementer`, `task-reviewer`,
-`re-review`, `final-reviewer`, else `other`) a subagent prompt was built from, by two marker lines
-per template that `Markers` reads from the kit's own copy of the template at run time: the lines
-under `prompt: |` of the first fenced block, trimmed, without `[placeholder]` lines, lines under
-30 characters, list items and headings, and lines another template shares. A template with no
-marker left is an error. Only the final reviewer is denied.
+`re-review`, `final-reviewer`, else `other`) a subagent prompt was built from, by the template's opening phrase, which `Openings`
+derives from the kit's own copy of the template at run time (decision 0039): the first line under
+`prompt: |` of the first fenced block, cut at the first `:`, `.`, `,` or `;`, at a word with `[`
+and at a single upper-case letter (`You are implementing Task`). A prompt matches when it holds
+the phrase, compared lower-cased with every run of whitespace as one space, so the controller's
+hard wraps and condensed prose do not matter. A phrase of fewer than three words, or two phrases
+where one holds the other, is an error. Only the final reviewer is denied.
 
 ### Provisioning
 

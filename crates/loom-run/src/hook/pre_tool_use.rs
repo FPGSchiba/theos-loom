@@ -8,7 +8,7 @@ use loom_core::kit::{DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS, Role, WORKER_DI
 use super::input::{HookInput, read_brief};
 use super::output::deny;
 use super::{HookEnv, HookOutput};
-use crate::dispatch::{self, Entry, Markers, Template};
+use crate::dispatch::{self, Entry, Openings, Template};
 
 /// The reason of a denied final review (spec R-u).
 const FINAL_REVIEW_DENIED: &str =
@@ -71,8 +71,8 @@ fn dispatch_denied(env: &HookEnv, input: &HookInput, work: &Path) -> Result<bool
         .plugin_root
         .as_deref()
         .ok_or("CLAUDE_PLUGIN_ROOT is not set, so subagent prompts cannot be classified")?;
-    let markers = Markers::from_kit(root).map_err(|e| e.to_string())?;
-    let template = dispatch::classify(&input.prompt()?, &markers);
+    let openings = Openings::from_kit(root).map_err(|e| e.to_string())?;
+    let template = dispatch::classify(&input.prompt()?, &openings);
     let denied = template == Template::FinalReviewer;
     let entry = Entry::now(Role::Implementer, template, !denied)
         .map_err(|e| format!("dispatch log: {e}"))?;
