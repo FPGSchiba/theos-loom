@@ -590,3 +590,55 @@ fn slicer_fails_closed_when_the_output_is_not_the_root_of_its_clone() -> TestRes
     assert_eq!(got.len(), 1, "{got:?}");
     Ok(())
 }
+
+/// A story file like `story-new-z` (read before any key is assigned) with another id and title, and
+/// the given front matter line in place of its `parent`.
+fn extra_story(
+    dir: &Path,
+    id: u32,
+    parent_line: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(fs::read_to_string(dir.join(NEW_Z))?
+        .replace("story-new-z", &format!("story-extra-{id}"))
+        .replace("id: 3\n", &format!("id: {id}\n"))
+        .replace("parent: epic-cart\n", parent_line))
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_passes_with_a_new_dropped_story_without_key_or_origin() -> TestResult {
+    let dir = planning_copy()?;
+    let dropped = extra_story(dir.path(), 11, "parent: epic-cart\nstatus: dropped\n")?;
+    loom_plan::keys::assign(dir.path(), Some(EPIC))?;
+    let rel = "components/app/initiative-shop/tickets/epic-cart/tickets/story-extra-11.md";
+    write(dir.path(), rel, &dropped)?;
+    commit_all(dir.path())?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert_eq!(got, Vec::<String>::new());
+    assert_eq!(fs::read_to_string(dir.path().join(rel))?, dropped);
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_fails_for_a_new_story_outside_the_brief_epic() -> TestResult {
+    let dir = planning_copy()?;
+    let outside = extra_story(dir.path(), 12, "")?;
+    loom_plan::keys::assign(dir.path(), Some(EPIC))?;
+    let rel = "components/app/backlog/story-extra-12.md";
+    write(dir.path(), rel, &outside)?;
+    commit_all(dir.path())?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert!(
+        got.iter().any(|f| f.contains(&format!(
+            "new story outside the brief's epic: {rel} (the slicer writes only into {EPIC})"
+        ))),
+        "{got:?}"
+    );
+    assert!(
+        !got.iter()
+            .any(|f| f.contains(rel) && f.contains("origin: sliced")),
+        "{got:?}"
+    );
+    Ok(())
+}

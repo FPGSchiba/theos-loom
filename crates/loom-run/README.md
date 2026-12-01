@@ -105,7 +105,7 @@ path outside the work tree, `git` or `gh` not running). `loom kit check` prints 
 | --- | --- |
 | refiner (R-k) | the design and plan files of the brief exist and are committed, and the plan quotes every criterion `<id> <text>` verbatim (line ends, trailing whitespace and indentation are normalised) |
 | implementer (R-l, R-u) | no uncommitted changes, `@{u}` equals `HEAD`, an open pull request for the branch (`gh pr view --json state,headRefName`), and no allowed final-reviewer start in the dispatch log. The note reads `per-task reviews: <n>, final review: none, <b> blocked, other: <o>` |
-| slicer (R-m) | the output directory (the planning copy) is a valid planning tree, every story of the brief's epic has a `key`, and every new story file says `origin: sliced` |
+| slicer (R-m) | the output directory (the planning copy) is a valid planning tree, every new story of the brief's epic that is not dropped has a `key` and says `origin: sliced`, and no new story sits outside that epic |
 
 `run_with` takes the pull request lookup as an argument: the one seam, so tests need no `gh`.
 

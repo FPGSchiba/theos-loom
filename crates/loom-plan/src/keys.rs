@@ -98,8 +98,8 @@ fn split_key(key: &Key) -> Option<(String, u64)> {
 /// is still taken across the whole project. `None` takes every new story of the repo.
 ///
 /// Here "new" means every keyless story that is not dropped. A caller that knows better which
-/// story files are new (the slicer's Stop hook, with the same set the slicer check uses) calls
-/// [`assign_only`] instead.
+/// story files are the slicer's (the Stop hook, with the set the slicer check requires keys on:
+/// new, in the brief's epic, not dropped) calls [`assign_only`] instead.
 ///
 /// # Errors
 /// [`KeysError`] when the repo cannot be read, `epic` is not in it, a new story's epic has no key,
@@ -108,8 +108,10 @@ pub fn assign(repo_root: &Path, epic: Option<&str>) -> Result<Vec<Assigned>, Key
     assign_among(repo_root, epic, None)
 }
 
-/// Like [`assign`], but only the keyless stories whose file is in `only` are new: a keyless story
-/// outside it (a draft the seed already held) is left untouched, with no key and no origin. The
+/// Like [`assign`], but only the keyless stories whose file is in `only` are given keys: a keyless
+/// story outside it (a draft the seed already held) is left untouched, with no key and no origin.
+/// The caller decides the set (for the slicer: new, in its epic, not dropped); dropped stories and
+/// stories outside `epic` are skipped here as well. The
 /// paths are relative to `repo_root` with `/` separators, as in [`Assigned::path`]. Numbering still
 /// counts the whole project.
 ///

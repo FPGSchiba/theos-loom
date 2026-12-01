@@ -829,3 +829,57 @@ fn slicer_stop_writes_nothing_when_the_output_is_not_the_clone_root() -> TestRes
     assert_eq!(snapshot(&inner)?, before);
     Ok(())
 }
+
+/// A story file like the fixture's `story-new-z`, with another id, title and `parent` line.
+fn extra_story(
+    plan: &Path,
+    id: u32,
+    parent_line: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(fs::read_to_string(plan.join(NEW_Z))?
+        .replace("story-new-z", &format!("story-extra-{id}"))
+        .replace("id: 3\n", &format!("id: {id}\n"))
+        .replace("parent: epic-cart\n", parent_line))
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_stop_passes_with_a_new_dropped_story_and_leaves_it_alone() -> TestResult {
+    let fx = Fixture::new(Role::Slicer)?;
+    let plan = planning_copy()?;
+    let rel = "components/app/initiative-shop/tickets/epic-cart/tickets/story-extra-11.md";
+    let dropped = extra_story(plan.path(), 11, "parent: epic-cart\nstatus: dropped\n")?;
+    fs::write(plan.path().join(rel), &dropped)?;
+    commit_all(plan.path())?;
+    let env = slicer_env(&fx, plan.path())?;
+    let _ = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    commit_all(plan.path())?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    assert_eq!(out.stdout, "");
+    assert_eq!(fs::read_to_string(plan.path().join(rel))?, dropped);
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_stop_names_a_new_story_outside_the_epic_and_does_not_key_it() -> TestResult {
+    let fx = Fixture::new(Role::Slicer)?;
+    let plan = planning_copy()?;
+    let rel = "components/app/backlog/story-extra-12.md";
+    let outside = extra_story(plan.path(), 12, "")?;
+    fs::create_dir_all(plan.path().join("components/app/backlog"))?;
+    fs::write(plan.path().join(rel), &outside)?;
+    commit_all(plan.path())?;
+    let env = slicer_env(&fx, plan.path())?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    let v = parse(&out.stdout)?;
+    assert_eq!(v["decision"], "block");
+    let reason = v["reason"].as_str().ok_or("no reason")?;
+    assert!(
+        reason.contains("new story outside the brief's epic:") && reason.contains(rel),
+        "{reason}"
+    );
+    assert!(!reason.contains("origin: sliced"), "{reason}");
+    assert_eq!(fs::read_to_string(plan.path().join(rel))?, outside);
+    Ok(())
+}

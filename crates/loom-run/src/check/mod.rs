@@ -18,7 +18,7 @@ use loom_core::kit::{Brief, Role};
 use thiserror::Error;
 
 pub use gh::PrView;
-pub(crate) use slicer::{new_paths, not_clone_root, output_dir};
+pub(crate) use slicer::{new_paths, not_clone_root, output_dir, slicer_stories};
 
 /// One thing the worker left undone.
 #[derive(Debug, Clone, PartialEq, Eq)]

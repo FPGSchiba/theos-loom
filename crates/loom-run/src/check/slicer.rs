@@ -1,5 +1,11 @@
-//! The slicer's check (R-m): the output is a valid planning tree, every new story of the brief's
-//! epic that is not dropped has a key, and every story file new against the planning copy says `origin: sliced`.
+//! The slicer's check (R-m): the output is a valid planning tree, and the slicer's stories carry a
+//! key and `origin: sliced`.
+//!
+//! "The slicer's stories" has one definition, [`slicer_stories`]: a story file new against the
+//! planning copy, inside the brief's epic, and not dropped. Those are the stories the Stop hook
+//! gives keys to and the check requires a key and `origin: sliced` on. A new dropped story of the
+//! epic needs neither; a new story outside the epic is a failure of its own (the slicer writes
+//! only into its epic). An older keyless draft is `loom plan check`'s business.
 //!
 //! The output directory is the planning copy: a git working copy, seeded with the planning repo
 //! and its root at the directory, a clone whose `origin/HEAD` is the seed. A story file is new when
@@ -13,7 +19,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use loom_core::kit::Brief;
-use loom_plan::{Epic, Initiative, Severity, Story};
+use loom_plan::{Epic, Initiative, PlanningRepo, Severity, Story};
 
 use super::{CheckError, Failure, Report, git, safe_path};
 
@@ -57,29 +63,6 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
         )));
     }
 
-    let mut epics = Vec::new();
-    for component in &repo.components {
-        if let Some(initiative) = &component.initiative {
-            collect_epics(initiative, &mut epics);
-        }
-    }
-    let new_files = new_paths(&out_dir)?;
-    if let Some(epic) = epics.iter().find(|e| e.path == epic_path) {
-        // Only the slicer's own new stories need a key; an older keyless draft is `loom plan
-        // check`'s business, and the Stop hook never keys it.
-        if let Ok(new) = &new_files {
-            for story in epic.stories.iter().filter(|s| needs_key(s, new)) {
-                report
-                    .failures
-                    .push(Failure::new(format!("story has no key: {}", story.path())));
-            }
-        }
-    } else {
-        report
-            .failures
-            .push(Failure::new(format!("epic not found: {epic_path}")));
-    }
-
     let dirty = uncommitted(&out_dir)?;
     if !dirty.is_empty() {
         report.failures.push(Failure::new(format!(
@@ -87,7 +70,7 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
             dirty.join(", ")
         )));
     }
-    let new_files = match new_files {
+    let new_files = match new_paths(&out_dir)? {
         Ok(paths) => paths,
         Err(why) => {
             report.failures.push(Failure::new(format!(
@@ -96,6 +79,77 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
             return Ok(report);
         }
     };
+    let Some(found) = slicer_stories(&repo, epic_path, &new_files) else {
+        report
+            .failures
+            .push(Failure::new(format!("epic not found: {epic_path}")));
+        return Ok(report);
+    };
+    for story in &found.to_key {
+        if story.key().is_none() {
+            report
+                .failures
+                .push(Failure::new(format!("story has no key: {}", story.path())));
+        }
+        if story
+            .file
+            .as_ref()
+            .is_some_and(|f| f.front.origin.is_none())
+        {
+            report.failures.push(Failure::new(format!(
+                "new story lacks `origin: sliced`: {}",
+                story.path()
+            )));
+        }
+    }
+    for path in &found.outside_epic {
+        report.failures.push(Failure::new(format!(
+            "new story outside the brief's epic: {path} (the slicer writes only into {epic_path})"
+        )));
+    }
+    Ok(report)
+}
+
+/// The new story files of a planning copy, sorted by the one rule of the slicer.
+pub(crate) struct SlicerStories<'a> {
+    /// The slicer's stories: new, inside the brief's epic, not dropped. They owe a key and
+    /// `origin: sliced`; the Stop hook gives them both.
+    pub(crate) to_key: Vec<&'a Story>,
+    /// Repo-relative paths of new story files outside the brief's epic (another epic, an
+    /// initiative or the backlog), whatever their status. The slicer must not write them.
+    pub(crate) outside_epic: Vec<String>,
+}
+
+impl SlicerStories<'_> {
+    /// The paths of [`Self::to_key`], with `/` separators, as `loom_plan::keys::assign_only` takes them.
+    pub(crate) fn to_key_paths(&self) -> BTreeSet<String> {
+        self.to_key
+            .iter()
+            .filter_map(|s| s.file.as_ref().map(|f| f.path.clone()))
+            .collect()
+    }
+}
+
+/// Sorts the story files in `new` (from [`new_paths`]) once, for the hook and the check alike. A new
+/// dropped story of the epic is neither to key nor outside. `None` when the epic at `epic_path` is
+/// not in the repo.
+pub(crate) fn slicer_stories<'a>(
+    repo: &'a PlanningRepo,
+    epic_path: &str,
+    new: &BTreeSet<String>,
+) -> Option<SlicerStories<'a>> {
+    let mut epics = Vec::new();
+    for component in &repo.components {
+        if let Some(initiative) = &component.initiative {
+            collect_epics(initiative, &mut epics);
+        }
+    }
+    let epic = epics.into_iter().find(|e| e.path == epic_path)?;
+    let in_epic: BTreeSet<&str> = epic
+        .stories
+        .iter()
+        .filter_map(|s| s.file.as_ref().map(|f| f.path.as_str()))
+        .collect();
     let mut stories = Vec::new();
     for component in &repo.components {
         stories.extend(&component.backlog);
@@ -103,16 +157,22 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
             collect_stories(initiative, &mut stories);
         }
     }
+    let mut found = SlicerStories {
+        to_key: Vec::new(),
+        outside_epic: Vec::new(),
+    };
     for story in stories {
         let Some(file) = &story.file else { continue };
-        if new_files.contains(&file.path) && file.front.origin.is_none() {
-            report.failures.push(Failure::new(format!(
-                "new story lacks `origin: sliced`: {}",
-                file.path
-            )));
+        if !new.contains(&file.path) {
+            continue;
+        }
+        if !in_epic.contains(file.path.as_str()) {
+            found.outside_epic.push(file.path.clone());
+        } else if !story.is_dropped() {
+            found.to_key.push(story);
         }
     }
-    Ok(report)
+    Some(found)
 }
 
 fn collect_epics<'a>(initiative: &'a Initiative, out: &mut Vec<&'a Epic>) {
@@ -150,20 +210,11 @@ pub(crate) fn not_clone_root(dir: &Path) -> Result<Option<String>, CheckError> {
     )))
 }
 
-/// True when the slicer owes `story` a key: it has none, is not dropped, and is new (its file is
-/// in `new`, from [`new_paths`]). This is the same set the Stop hook's key assignment covers
-/// (`loom_plan::keys::assign_only` skips dropped and keyed stories and takes only `new`).
-fn needs_key(story: &Story, new: &BTreeSet<String>) -> bool {
-    story.key().is_none()
-        && !story.is_dropped()
-        && story.file.as_ref().is_some_and(|f| new.contains(&f.path))
-}
-
 /// Story files new since the seed, with `/` separators: added between `merge-base HEAD
 /// origin/HEAD` and HEAD, or untracked. The inner `Err` says why the seed cannot be found.
 ///
-/// The one definition of "new": the check requires `origin: sliced` on these, and the Stop hook
-/// gives keys and origin to these and no other story.
+/// The one definition of "new"; [`slicer_stories`] sorts these into the slicer's stories and the
+/// ones outside its epic, for the check and the Stop hook alike.
 pub(crate) fn new_paths(dir: &Path) -> Result<Result<BTreeSet<String>, String>, CheckError> {
     let found = git::run(dir, &["merge-base", "HEAD", "origin/HEAD"])?;
     let base = found.stdout.trim().to_owned();
