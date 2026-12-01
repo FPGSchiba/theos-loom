@@ -6,9 +6,9 @@ Started: 1 Dec 2026, 11:21 WEST · Finished: <date, time>
 
 | | |
 |---|---|
-| Tokens (in / out) | n/a in-session: the session can't read `/cost`; Jann takes it from `/cost` at the end of the session. The builder-check subagent ran on Opus (110.0k tokens) |
-| Cost (API-equivalent) | n/a, as above |
-| Wall time | 1 Dec 2026, 11:21 to 12:06 WEST (about 45 min, including Jann's answers) |
+| Tokens (in / out) | From `/cost`: Opus 5.5 258 in + 17.6M cache read + 337.9k cache write / 130.8k out; Haiku 5.5 38.0k in / 2.8k out (2 web searches). The builder-check subagent ran on Opus (110.0k tokens) |
+| Cost (API-equivalent) | $8.62 (Opus $8.59, Haiku $0.03) |
+| Wall time | 53 min 49 s wall, 1 Dec 2026 from 11:21 WEST, including Jann's answers and the spec PR's conflict fix (API 20 min 30 s). Spec PR #28 merged by Jann |
 | Builder-check questions | 4 · 0 went to Jann (settled as rulings R-o, R-p widened, R-s with gitleaks in CI's test jobs via the companion PR, R-v no config file, R-w merge base) |
 
 Refined while P04's implementation was still open and before P05 was refined; Jann named P06
