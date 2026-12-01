@@ -1,5 +1,6 @@
 //! Key assignment for sliced stories (TU-04.2).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -322,5 +323,42 @@ origin: manual
             .iter()
             .any(|f| f.rule == Rule::Parse)
     );
+    Ok(())
+}
+
+const NEW_A: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-a.md";
+const NEW_Z: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-z.md";
+
+// AC: TU-04.2
+#[test]
+fn assign_only_leaves_keyless_stories_outside_the_set_untouched() -> TestResult {
+    let all = work_copy("new-stories")?;
+    let first = keys::assign(all.path(), None)?
+        .into_iter()
+        .next()
+        .ok_or("nothing assigned")?;
+    let dir = work_copy("new-stories")?;
+    let before = files_of(dir.path())?;
+    let only = BTreeSet::from([NEW_Z.to_owned()]);
+    let assigned = keys::assign_only(dir.path(), None, &only)?;
+    assert_eq!(assigned.len(), 1);
+    assert_eq!(assigned[0].path, NEW_Z);
+    // Numbering counts the whole project: z takes the first free number, as the first new story would unrestricted.
+    assert_eq!(assigned[0].key, first.key);
+    let a = Path::new(NEW_A);
+    let z = Path::new(NEW_Z);
+    for ((path, old), (_, new)) in before.iter().zip(files_of(dir.path())?.iter()) {
+        let path = path.to_string_lossy().replace('\\', "/");
+        if Path::new(&path) == a {
+            assert_eq!(old, new, "{path} must be untouched");
+        }
+        if Path::new(&path) == z {
+            let text = String::from_utf8(new.clone())?;
+            assert!(
+                text.contains(&format!("key: {}", first.key)) && text.contains("origin: sliced"),
+                "{text}"
+            );
+        }
+    }
     Ok(())
 }

@@ -138,7 +138,10 @@ fn collect_stories<'a>(initiative: &'a Initiative, out: &mut Vec<&'a Story>) {
 
 /// Story files new since the seed, with `/` separators: added between `merge-base HEAD
 /// origin/HEAD` and HEAD, or untracked. The inner `Err` says why the seed cannot be found.
-fn new_paths(dir: &Path) -> Result<Result<BTreeSet<String>, String>, CheckError> {
+///
+/// The one definition of "new": the check requires `origin: sliced` on these, and the Stop hook
+/// gives keys and origin to these and no other story.
+pub(crate) fn new_paths(dir: &Path) -> Result<Result<BTreeSet<String>, String>, CheckError> {
     let found = git::run(dir, &["merge-base", "HEAD", "origin/HEAD"])?;
     let base = found.stdout.trim().to_owned();
     if !found.ok || base.is_empty() {

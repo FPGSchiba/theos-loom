@@ -550,6 +550,7 @@ const EPIC: &str = "components/app/initiative-shop/tickets/epic-cart";
 const EPIC_FILE: &str = "components/app/initiative-shop/tickets/epic-cart/epic-cart.md";
 const NEW_A: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-a.md";
 const NEW_Z: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-new-z.md";
+const DRAFT: &str = "components/app/initiative-shop/tickets/epic-cart/tickets/story-draft.md";
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
@@ -587,6 +588,12 @@ fn commit_all(dir: &Path) -> TestResult {
 
 /// A planning copy whose two new stories are untracked files, as a slicer leaves it.
 fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    planning_copy_with(false)
+}
+
+/// [`planning_copy`]; with `seed_draft` the seed also holds a keyless story of the epic, as a
+/// decider's draft in a non-ready epic.
+fn planning_copy_with(seed_draft: bool) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
@@ -596,6 +603,12 @@ fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let new_z = fs::read_to_string(dir.path().join(NEW_Z))?;
     fs::remove_file(dir.path().join(NEW_A))?;
     fs::remove_file(dir.path().join(NEW_Z))?;
+    if seed_draft {
+        fs::write(
+            dir.path().join(DRAFT),
+            new_z.replace("story-new-z", "story-draft"),
+        )?;
+    }
     git(dir.path(), &["init", "-q"])?;
     commit_all(dir.path())?;
     // The seed: an `origin/HEAD` at the committed state, as in a clone of the planning repo.
@@ -657,6 +670,26 @@ fn slicer_stop_gives_committed_stories_keys_then_asks_for_a_commit() -> TestResu
     commit_all(plan.path())?;
     let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
     assert_eq!(out.stdout, "");
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_stop_leaves_a_keyless_story_of_the_seed_alone() -> TestResult {
+    let fx = Fixture::new(Role::Slicer)?;
+    let plan = planning_copy_with(true)?;
+    commit_all(plan.path())?;
+    let draft_before = fs::read(plan.path().join(DRAFT))?;
+    let env = slicer_env(&fx, plan.path())?;
+    let _ = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    assert_eq!(fs::read(plan.path().join(DRAFT))?, draft_before);
+    for added in [NEW_A, NEW_Z] {
+        let story = fs::read_to_string(plan.path().join(added))?;
+        assert!(
+            story.contains("key: ED-") && story.contains("origin: sliced"),
+            "{added}: {story}"
+        );
+    }
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 //! key of its epic's prefix and `origin: sliced`, inserted as two lines at the end of its front
 //! matter. Nothing else in the file changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -97,10 +97,37 @@ fn split_key(key: &Key) -> Option<(String, u64)> {
 /// are given keys; other epics are not looked at, whatever state they are in. The highest number
 /// is still taken across the whole project. `None` takes every new story of the repo.
 ///
+/// Here "new" means every keyless story that is not dropped. A caller that knows better which
+/// story files are new (the slicer's Stop hook, with the same set the slicer check uses) calls
+/// [`assign_only`] instead.
+///
 /// # Errors
 /// [`KeysError`] when the repo cannot be read, `epic` is not in it, a new story's epic has no key,
 /// or a file cannot be edited.
 pub fn assign(repo_root: &Path, epic: Option<&str>) -> Result<Vec<Assigned>, KeysError> {
+    assign_among(repo_root, epic, None)
+}
+
+/// Like [`assign`], but only the keyless stories whose file is in `only` are new: a keyless story
+/// outside it (a draft the seed already held) is left untouched, with no key and no origin. The
+/// paths are relative to `repo_root` with `/` separators, as in [`Assigned::path`]. Numbering still
+/// counts the whole project.
+///
+/// # Errors
+/// As [`assign`].
+pub fn assign_only(
+    repo_root: &Path,
+    epic: Option<&str>,
+    only: &BTreeSet<String>,
+) -> Result<Vec<Assigned>, KeysError> {
+    assign_among(repo_root, epic, Some(only))
+}
+
+fn assign_among(
+    repo_root: &Path,
+    epic: Option<&str>,
+    only: Option<&BTreeSet<String>>,
+) -> Result<Vec<Assigned>, KeysError> {
     let repo = read::read(repo_root)?;
     let index = Index::build(&repo);
     if let Some(wanted) = epic {
@@ -125,6 +152,9 @@ pub fn assign(repo_root: &Path, epic: Option<&str>) -> Result<Vec<Assigned>, Key
         let story = at.story;
         let Some(file) = &story.file else { continue };
         if story.key().is_some() || story.is_dropped() {
+            continue;
+        }
+        if only.is_some_and(|set| !set.contains(&file.path)) {
             continue;
         }
         let StoryHome::Epic(_, epic) = at.home else {

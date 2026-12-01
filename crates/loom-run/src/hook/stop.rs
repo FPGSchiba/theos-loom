@@ -70,11 +70,19 @@ fn failures(
         Err(e) => return Some(e),
     };
     if role == Role::Slicer {
+        // Only the stories the slicer added are new, by the one definition the slicer check uses
+        // (`check::new_paths`); a keyless draft the seed already held stays as it is.
         let assigned = check::output_dir(&brief, work)
             .map_err(|e| e.to_string())
-            .and_then(|dir| match brief.epic.as_deref() {
-                Some(epic) => loom_plan::keys::assign(&dir, Some(epic)).map_err(|e| e.to_string()),
-                None => Err("the slicer brief has no epic".to_owned()),
+            .and_then(|dir| {
+                let epic = brief
+                    .epic
+                    .as_deref()
+                    .ok_or_else(|| "the slicer brief has no epic".to_owned())?;
+                let new = check::new_paths(&dir)
+                    .map_err(|e| e.to_string())?
+                    .map_err(|why| format!("cannot tell which stories are new: {why}"))?;
+                loom_plan::keys::assign_only(&dir, Some(epic), &new).map_err(|e| e.to_string())
             });
         if let Err(e) = assigned {
             return Some(format!("cannot give the new stories their keys: {e}"));
