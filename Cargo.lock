@@ -1218,6 +1218,18 @@ dependencies = [
 [[package]]
 name = "loom-gate"
 version = "0.0.0"
+dependencies = [
+ "globset",
+ "loom-gate",
+ "loom-run",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+]
 
 [[package]]
 name = "loom-plan"

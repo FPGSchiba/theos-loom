@@ -50,7 +50,22 @@ pub enum GitError {
 /// # Errors
 /// [`GitError`] when git cannot start or exits with an error.
 pub async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
+    let raw = execute(command(cwd, args, &[]), &display(args), None).await?;
+    Ok(trimmed(&raw))
+}
+
+/// Runs `git <args>` (in `cwd` when given) and returns stdout as it is: not trimmed, not decoded.
+/// For file content, where a trailing newline or a byte that is not UTF-8 matters.
+///
+/// # Errors
+/// As [`run`].
+pub async fn run_bytes(cwd: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
     execute(command(cwd, args, &[]), &display(args), None).await
+}
+
+/// stdout as trimmed text.
+fn trimmed(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).trim().to_owned()
 }
 
 /// How long fetching a mirror may take in all; the mirror's lock is held meanwhile.
@@ -93,7 +108,8 @@ pub async fn run_network(
     args: &[&OsStr],
     limit: Duration,
 ) -> Result<String, GitError> {
-    execute(network_command(cwd, args), &display(args), Some(limit)).await
+    let raw = execute(network_command(cwd, args), &display(args), Some(limit)).await?;
+    Ok(trimmed(&raw))
 }
 
 /// The command [`run_network`] runs.
@@ -134,7 +150,7 @@ async fn execute(
     mut command: Command,
     line: &str,
     limit: Option<Duration>,
-) -> Result<String, GitError> {
+) -> Result<Vec<u8>, GitError> {
     let spawn_error = |source| GitError::Spawn {
         command: line.to_owned(),
         source,
@@ -170,7 +186,7 @@ async fn execute(
     .map_err(spawn_error)?;
     group.disarm();
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        Ok(output.stdout)
     } else {
         Err(GitError::Failed {
             command: line.to_owned(),
@@ -270,9 +286,24 @@ mod tests {
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "loom.inherited")
             .env("GIT_CONFIG_VALUE_0", "kept");
-        execute(command, &display(&args), Some(Duration::from_secs(30)))
+        let raw = execute(command, &display(&args), Some(Duration::from_secs(30)))
             .await
-            .expect("git config runs")
+            .expect("git config runs");
+        trimmed(&raw)
+    }
+
+    #[tokio::test]
+    async fn run_bytes_keeps_the_output_untouched() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let args = ["version".as_ref()];
+        let raw = run_bytes(Some(tmp.path()), &args).await.expect("git runs");
+        assert!(
+            raw.ends_with(
+                b"
+"
+            ),
+            "the trailing newline is kept"
+        );
     }
 
     #[tokio::test]

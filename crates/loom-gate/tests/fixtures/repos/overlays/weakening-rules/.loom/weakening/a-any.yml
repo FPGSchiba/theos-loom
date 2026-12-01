@@ -1,0 +1,6 @@
+id: ts-any
+language: typescript
+rule:
+  pattern: any
+metadata:
+  loom-ratchet: no-more

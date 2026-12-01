@@ -9,3 +9,22 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# The fakes of the ports (`loom_gate::testing`), for tests of this crate and of its users.
+testing = []
+
+[dependencies]
+globset.workspace = true
+loom-run = { path = "../loom-run" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+loom-gate = { path = ".", features = ["testing"] }
+tempfile.workspace = true
+tokio.workspace = true
