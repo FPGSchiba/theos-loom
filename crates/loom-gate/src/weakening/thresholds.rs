@@ -57,6 +57,22 @@ pub fn threshold_moved(
     }))
 }
 
+/// The number at the JSON Pointer `pointer` of `file`, whose content is `bytes`: what the audit
+/// checks of every threshold.
+///
+/// # Errors
+/// A reason: the file isn't TOML, JSON or YAML text that parses, the pointer doesn't resolve, or
+/// what it resolves to is not a number.
+pub fn threshold_number(file: &str, bytes: &[u8], pointer: &str) -> Result<f64, String> {
+    let document = parse(file, bytes)?;
+    let value = document
+        .pointer(pointer)
+        .ok_or_else(|| format!("{file}: the pointer `{pointer}` does not resolve"))?;
+    value
+        .as_f64()
+        .ok_or_else(|| format!("{file}: `{pointer}` is `{value}`, not a number"))
+}
+
 /// `bytes`, the content of `file`, parsed by the file's extension.
 fn parse(file: &str, bytes: &[u8]) -> Result<Value, String> {
     let text = as_text(bytes).ok_or_else(|| format!("{file}: the file is not UTF-8 text"))?;

@@ -13,4 +13,4 @@ mod thresholds;
 pub use builtin::BUILTIN_IDS;
 pub use load::load_rules;
 pub use ratchet::{Ratchet, RatchetDirection, RatchetOutcome, count};
-pub use thresholds::threshold_moved;
+pub use thresholds::{threshold_moved, threshold_number};

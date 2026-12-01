@@ -116,7 +116,7 @@ async fn audit_of_wgpu_fixture_passes_r12() -> TestResult {
 async fn audit_runs_the_registered_rules_in_order() -> TestResult {
     let report = audit(&built(&[]).await?).await?;
     let ran: Vec<RuleId> = report.results.iter().map(|r| r.rule).collect();
-    assert_eq!(ran, COVERED);
+    assert_eq!(ran, RuleId::ALL);
     Ok(())
 }
 

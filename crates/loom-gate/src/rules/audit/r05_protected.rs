@@ -1,0 +1,102 @@
+//! R5: `.loom/protected.toml` protects the gate, the agent instructions and the policy files.
+
+use std::path::Path;
+
+use crate::audit::{AuditInput, AuditRule};
+use crate::config::{PROTECTED_FILE, ProtectedToml};
+use crate::ports::BoxFuture;
+use crate::report::{RuleId, RuleResult};
+
+/// Globs every protected set covers, each with a sample path it must protect.
+const ALWAYS: [(&str, &str); 3] = [
+    (".loom/**", ".loom/checks.toml"),
+    ("CLAUDE.md", "CLAUDE.md"),
+    (".github/**", ".github/workflows/ci.yml"),
+];
+
+/// Files that must be protected wherever they are in the repo, by file name.
+const POLICY_NAMES: [&str; 9] = [
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "deny.toml",
+    "clippy.toml",
+    ".clippy.toml",
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    ".gitleaks.toml",
+    ".gitleaksignore",
+];
+
+/// R5 Protected paths.
+pub struct Protected;
+
+impl AuditRule for Protected {
+    fn id(&self) -> RuleId {
+        RuleId::R5
+    }
+
+    fn check<'a>(&'a self, input: &'a AuditInput<'a>) -> BoxFuture<'a, RuleResult> {
+        Box::pin(async move {
+            let protected = match &input.loom.protected {
+                Ok(protected) => protected,
+                Err(error) => return RuleResult::fail(self.id(), vec![error.to_string()]),
+            };
+            let mut reasons = Vec::new();
+            for (glob, sample) in ALWAYS {
+                if !protected.is_protected(sample) {
+                    reasons.push(format!(
+                        "{PROTECTED_FILE}: `{glob}` is not protected (`{sample}` must be)"
+                    ));
+                }
+            }
+            for path in input.files.iter().filter(|p| is_policy_file(p)) {
+                if !protected.is_protected(path) {
+                    reasons.push(format!(
+                        "{PROTECTED_FILE}: `{path}` exists and is not protected"
+                    ));
+                }
+            }
+            if let Err(reason) = workspace_lints(input, protected).await {
+                reasons.push(reason);
+            }
+            RuleResult::fail(self.id(), reasons)
+        })
+    }
+}
+
+/// Whether `path` is one of the policy files of the contract.
+fn is_policy_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    POLICY_NAMES.contains(&name)
+        || path == ".cargo/config.toml"
+        || path.ends_with("/.cargo/config.toml")
+        || (name.starts_with("eslint.config.") && name.len() > "eslint.config.".len())
+        || (name.starts_with("tsconfig")
+            && Path::new(name).extension().is_some_and(|e| e == "json"))
+}
+
+/// A root `Cargo.toml` with `[workspace.lints]` needs the table, or the whole file, protected.
+async fn workspace_lints(input: &AuditInput<'_>, protected: &ProtectedToml) -> Result<(), String> {
+    let Some(text) = input.read_text("Cargo.toml").await? else {
+        return Ok(());
+    };
+    // A Cargo.toml that does not parse has no table to protect.
+    let Ok(manifest) = text.parse::<toml::Table>() else {
+        return Ok(());
+    };
+    let has_lints = manifest
+        .get("workspace")
+        .and_then(|w| w.get("lints"))
+        .is_some();
+    let covered = protected.is_protected("Cargo.toml")
+        || protected
+            .tables()
+            .iter()
+            .any(|t| t.file == "Cargo.toml" && t.table == "workspace.lints");
+    if has_lints && !covered {
+        return Err(format!(
+            "{PROTECTED_FILE}: Cargo.toml has `[workspace.lints]` and neither the table (a `[[tables]]` entry for `workspace.lints`) nor the file is protected"
+        ));
+    }
+    Ok(())
+}

@@ -18,6 +18,7 @@ testing = []
 ast-grep-config.workspace = true
 ast-grep-core.workspace = true
 ast-grep-language.workspace = true
+git-conventional.workspace = true
 globset.workspace = true
 loom-plan = { path = "../loom-plan" }
 loom-run = { path = "../loom-run" }
@@ -34,3 +35,4 @@ tracing.workspace = true
 [dev-dependencies]
 loom-gate = { path = ".", features = ["testing"] }
 tokio.workspace = true
+pulldown-cmark.workspace = true

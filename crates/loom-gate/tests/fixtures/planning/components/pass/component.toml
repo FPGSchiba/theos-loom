@@ -1,0 +1,8 @@
+format = 1
+
+[component]
+id = "pass"
+name = "Pass"
+repo = "git@example.com:acme/pass.git"
+default_branch = "main"
+forbidden_paths = ["Cargo.lock"]

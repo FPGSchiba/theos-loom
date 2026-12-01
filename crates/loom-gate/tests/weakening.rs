@@ -559,7 +559,8 @@ async fn ratchet_no_fewer_fails_on_fewer() -> TestResult {
     assert_eq!((test.base, test.head), (1, 0));
     assert!(test.weakened());
     assert_eq!(test.direction, RatchetDirection::NoFewer);
-    assert_eq!(test.lines, [("src/lib.rs".to_owned(), 12)]);
+    // Line 13: the fixture's `#[test]`, below its `// AC:` tag.
+    assert_eq!(test.lines, [("src/lib.rs".to_owned(), 13)]);
     Ok(())
 }
 
