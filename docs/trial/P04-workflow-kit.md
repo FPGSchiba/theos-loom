@@ -100,9 +100,9 @@ minutes and was stopped); CI ran them on every push.
 
 | | |
 |---|---|
-| Tokens (in / out) | n/a: interactive session, to be filled from `/cost` |
-| Cost (API-equivalent) | n/a, same reason |
-| Wall time | 1 Dec 2026, about 11:20 to 12:30 (session clock) |
+| Tokens (in / out) | Opus 408 / 114.9k (18.3M cache read, 739.1k cache write); Sonnet 292 / 78.2k (11.8M cache read, 355.0k cache write); Haiku 116.1k / 11.8k (from `/cost`) |
+| Cost (API-equivalent) | $12.90 (Opus $10.04, Sonnet $2.85, Haiku $0.02); API time 29 min 56 s |
+| Wall time | 53 min 17 s (`/cost`, wall) |
 | CI green on first push | yes (every push of the loop green) |
 
 ## Verdict
@@ -114,4 +114,4 @@ minutes and was stopped); CI ran them on every push.
 
 | Tokens | Cost | Wall time | Jann's time |
 |---|---|---|---|
-| | | | |
+| n/a: only step 3 has numbers (above); steps 1 and 2 await `/cost` | n/a: step 3 $12.90; steps 1 and 2 not recorded | step 2: 29 Nov – 1 Dec, three sittings; step 3: 53 min | n/a: not measured |
