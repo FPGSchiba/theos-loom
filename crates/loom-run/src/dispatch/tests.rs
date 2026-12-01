@@ -196,6 +196,14 @@ implementation: go",
         classify("you are RE-REVIEWING one task's fix round.", &openings),
         Template::ReReview
     );
+    // CRLF line ends and extra indentation, as a prompt written on Windows or indented in YAML.
+    assert_eq!(
+        classify(
+            "  You are\r\n      implementing Task 2: count\r\n",
+            &openings
+        ),
+        Template::TaskImplementer
+    );
 }
 
 // AC: TU-04.6
