@@ -28,3 +28,9 @@ Loom's library for the domain and its state machines.
   does not know), with `Egress` events from the run's proxy in between, perhaps a
   `SpendMismatch`, and last `RunEnded` with its `StopCause`. `loom-run` produces them;
   `loom-store` keeps the raw stream they came from.
+- `component`: a component's status. `ComponentStatus` is `Active` or `Paused { causes }`; a
+  `PauseCause` is `Drift { rules }`, `Jann` or `RedMain`. `causes` is sorted by kind with at most
+  one per kind; build it through `with` (add or replace by kind) and `without` (remove a
+  `PauseKind`; the last one gives `Active`). `may_start(status, purpose)` lets any run start on
+  an active component, and only a compliance run on one paused by drift alone.
+  `ComponentRef` and `ComponentSnapshot` name a component and store its status.
