@@ -261,6 +261,13 @@ fn log(dir: &Path, template: Template, allowed: bool) -> TestResult {
     Ok(())
 }
 
+/// The dispatches of a plan built the way the implementer must (decision 0038): one task
+/// implementer and one task review.
+fn built_by_subagents(dir: &Path) -> TestResult {
+    log(dir, Template::TaskImplementer, true)?;
+    log(dir, Template::TaskReviewer, true)
+}
+
 fn pr(state: &str) -> impl Fn(&Path) -> Result<Option<PrView>, CheckError> {
     let state = state.to_owned();
     move |_| {
@@ -300,6 +307,7 @@ fn implementer_passes_and_notes_the_dispatches() -> TestResult {
 #[test]
 fn implementer_fails_without_an_upstream() -> TestResult {
     let dir = refined("d.md", "p.md")?;
+    built_by_subagents(dir.path())?;
     let report = implement(dir.path(), pr("OPEN"))?;
     assert_eq!(report.failures.len(), 1);
     assert!(
@@ -314,6 +322,7 @@ fn implementer_fails_without_an_upstream() -> TestResult {
 #[test]
 fn implementer_fails_for_a_dirty_tree_and_an_unpushed_commit() -> TestResult {
     let (dir, _remote) = pushed()?;
+    built_by_subagents(dir.path())?;
     write(dir.path(), "new.txt", "x")?;
     let report = implement(dir.path(), pr("OPEN"))?;
     assert_eq!(report.failures.len(), 1);
@@ -337,6 +346,7 @@ fn implementer_fails_for_a_dirty_tree_and_an_unpushed_commit() -> TestResult {
 #[test]
 fn implementer_fails_for_a_closed_or_missing_pr() -> TestResult {
     let (dir, _remote) = pushed()?;
+    built_by_subagents(dir.path())?;
     let report = implement(dir.path(), pr("CLOSED"))?;
     assert_eq!(report.failures.len(), 1);
     assert!(
@@ -357,6 +367,7 @@ fn implementer_fails_for_a_closed_or_missing_pr() -> TestResult {
 #[test]
 fn implementer_fails_with_an_allowed_final_reviewer() -> TestResult {
     let (dir, _remote) = pushed()?;
+    built_by_subagents(dir.path())?;
     log(dir.path(), Template::FinalReviewer, true)?;
     let report = implement(dir.path(), pr("OPEN"))?;
     assert_eq!(report.failures.len(), 1);
@@ -370,6 +381,61 @@ fn implementer_fails_with_an_allowed_final_reviewer() -> TestResult {
         "{:?}",
         report.notes
     );
+    Ok(())
+}
+
+// AC: TU-04.6
+#[test]
+fn implementer_fails_without_subagents_and_names_both_gaps() -> TestResult {
+    let (dir, _remote) = pushed()?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    let what: Vec<&str> = report.failures.iter().map(|f| f.what.as_str()).collect();
+    assert_eq!(what.len(), 2, "{what:?}");
+    assert!(what[0].contains("no subagent built a task"), "{what:?}");
+    assert!(what[1].contains("no per-task review"), "{what:?}");
+    Ok(())
+}
+
+// AC: TU-04.6
+#[test]
+fn implementer_fails_with_a_task_implementer_but_no_review() -> TestResult {
+    let (dir, _remote) = pushed()?;
+    log(dir.path(), Template::TaskImplementer, true)?;
+    log(dir.path(), Template::TaskReviewer, false)?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert!(
+        report.failures[0].what.contains("no per-task review"),
+        "{:?}",
+        report.failures
+    );
+    Ok(())
+}
+
+// AC: TU-04.6
+#[test]
+fn implementer_fails_with_reviews_but_no_task_implementer() -> TestResult {
+    let (dir, _remote) = pushed()?;
+    log(dir.path(), Template::TaskReviewer, true)?;
+    log(dir.path(), Template::TaskImplementer, false)?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert!(
+        report.failures[0].what.contains("no subagent built a task"),
+        "{:?}",
+        report.failures
+    );
+    Ok(())
+}
+
+// AC: TU-04.6
+#[test]
+fn implementer_passes_with_a_re_review_as_its_review() -> TestResult {
+    let (dir, _remote) = pushed()?;
+    log(dir.path(), Template::TaskImplementer, true)?;
+    log(dir.path(), Template::ReReview, true)?;
+    let report = implement(dir.path(), pr("OPEN"))?;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
     Ok(())
 }
 
