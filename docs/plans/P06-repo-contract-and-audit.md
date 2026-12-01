@@ -612,6 +612,10 @@ spec §5.10.
 - [ ] **Step 2:** → FAIL. **Step 3:** Implement.
 - [ ] **Step 4:** → PASS; `cargo tree -p loom-gate -i aws-lc-rs` prints nothing; `cargo deny
   --locked check` → PASS (if not: stop and ask Jann, risk 2).
+  **Plan change (implementation, 1 Dec 2026, allowed by Jann):** risk 2 was hit: `octocrab`'s
+  `jsonwebtoken` 10 pulls `rsa` 0.9 with RUSTSEC-2023-0071. Jann chose to ignore the advisory
+  with its reason (decision 0038), in the protected PR #31 that merges before this phase PR.
+  Until then `cargo deny` is run locally with that PR's `deny.toml` (`--config`).
 - [ ] **Step 5: The setup guide** in `crates/loom-gate/README.md`, section "Setting up the Loom
   GitHub App", written for Jann to follow without reading code (spec §5.10): create the App
   (GitHub → Settings → Developer settings → GitHub Apps → New; name; homepage = the repo URL;
