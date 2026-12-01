@@ -33,11 +33,26 @@ Questions to the decider (Jann):
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| Plan gaps raised | |
-| Plan changes allowed | |
+| Tokens (in / out) | n/a: Claude can't read `/cost`; Jann fills it in from the session's `/cost` |
+| Cost (API-equivalent) | n/a: as above |
+| Wall time | About 5 h 50 min, 1 Dec 2026 from 12:15 to 18:05 WEST, including a pause for the weekly usage limit (the Task 10 implementer stopped until the limit reset) and Jann's two answers |
+| Plan gaps raised | 2, both at plan risk 2 (Task 10, `cargo deny`): first `octocrab`'s `rsa` 0.9 (RUSTSEC-2023-0071), then, after the advisory database changed, `chrono` unmaintained, `crypto-bigint` and `curve25519-dalek` in its tree |
+| Plan changes allowed | 1: drop `octocrab`; the App client is built on `reqwest` and `jsonwebtoken` 9 on `ring` (decision 0039, PR #34). The first answer (ignore the advisory, PR #31) was replaced by it and #31 closed |
+
+Implementation ran with superpowers:subagent-driven-development: 14 tasks, an implementer and a
+task reviewer per task (Sonnet for most, Opus for Tasks 6, 9, 10 and 13 and their reviews), and
+fix rounds on Tasks 5, 9, 10 and 13. Two task reviews found Important issues that would have
+shipped: the App client counted hidden ruleset bypass actors as none and ignored classic
+protection without `enforce_admins` beside a ruleset (R3 failing open), and the after-merge poll
+used a shared clone's head as "last audited". Task 1 is the gate PR #29 (`.loom/` files and
+gitleaks in the test jobs), waiting for Jann.
+
+Questions to the decider (Jann) during implementation:
+
+| # | Question | Answer | Decision record |
+|---|---|---|---|
+| 11 | `octocrab` pulls `rsa` 0.9 with RUSTSEC-2023-0071 and `cargo deny` fails (plan risk 2): ignore the advisory, allow `aws-lc-rs` for JWTs, or an own signer on `ring`? | Ignore the advisory (recommended). | replaced by 0039 |
+| 12 | The advisory database now also flags `chrono` (unmaintained), `crypto-bigint` and `curve25519-dalek` in `octocrab`'s tree: drop `octocrab` for `reqwest` + `jsonwebtoken` 9, ignore all four, or keep `octocrab` with an own signer? | Drop `octocrab` (recommended). | 0039 |
 
 ## Step 3: Review
 
