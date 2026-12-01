@@ -28,11 +28,9 @@ impl ContractRule for AcTrace {
             return RuleResult::fail(self.id(), reasons);
         };
         match &plan.story_criteria {
-            None => reasons.push(format!(
-                "the run {} names the story {}, which the planning repo does not have",
-                run.run_id, run.story
-            )),
-            Some(criteria) => reasons.extend(
+            None => {}
+            Some(Err(reason)) => reasons.push(reason.clone()),
+            Some(Ok(criteria)) => reasons.extend(
                 criteria
                     .iter()
                     .filter(|c| !input.head_tag_ids.contains(&c.id))

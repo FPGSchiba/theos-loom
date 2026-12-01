@@ -16,9 +16,10 @@ use crate::weakening::{RatchetOutcome, count, load_rules, threshold_moved};
 pub struct PlanFacts {
     /// The id of every criterion of every story and epic of the project.
     pub project_criteria: BTreeSet<String>,
-    /// The criteria of the story of the run behind the PR; `None` for a PR of Jann's, or when
-    /// the planning repo has no story of the run record's key.
-    pub story_criteria: Option<Vec<StoryCriterion>>,
+    /// The criteria of the story of the run behind the PR, or why they can't be read (the
+    /// planning repo lacks the component, or the story the run record names); `None` for a PR
+    /// of Jann's.
+    pub story_criteria: Option<Result<Vec<StoryCriterion>, String>>,
     /// The component's `forbidden_paths` globs, or why they can't be read.
     pub forbidden: Result<Vec<String>, String>,
 }
@@ -102,7 +103,7 @@ pub async fn build_input(
     let changed_file_tags = changed_file_tags(checkout, &changes, &head).await?;
     let needs_head_tags = plan
         .as_ref()
-        .is_some_and(|p| p.story_criteria.as_ref().is_some_and(|c| !c.is_empty()));
+        .is_some_and(|p| matches!(&p.story_criteria, Some(Ok(c)) if !c.is_empty()));
     let head_tag_ids = if needs_head_tags {
         head_tag_ids(checkout, &head).await?
     } else {
@@ -130,8 +131,20 @@ pub async fn build_input(
 /// The planning repo's facts for the PR of `run` (none: Jann's).
 fn plan_facts(plan: &PlanContext<'_>, run: Option<&RunRecord>) -> PlanFacts {
     let component = plan.repo.components.iter().find(|c| c.id == plan.component);
-    let story_criteria =
-        run.and_then(|run| component.and_then(|c| criteria_of_story(c, &run.story)));
+    let story_criteria = run.map(|run| {
+        let component = component.ok_or_else(|| {
+            format!(
+                "the component `{}` of the run {} is not in the planning repo",
+                plan.component, run.run_id
+            )
+        })?;
+        criteria_of_story(component, &run.story).ok_or_else(|| {
+            format!(
+                "the run {} names the story {}, which the planning repo does not have",
+                run.run_id, run.story
+            )
+        })
+    });
     PlanFacts {
         project_criteria: known_criteria(plan.repo),
         story_criteria,

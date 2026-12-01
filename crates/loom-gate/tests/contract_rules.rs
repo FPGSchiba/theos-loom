@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use loom_gate::audit::PlanContext;
-use loom_gate::contract::{build_input, evaluate, post, to_check_run};
+use loom_gate::contract::{ContractInput, build_input, evaluate, post, to_check_run};
 use loom_gate::ports::PullRequestFacts;
 use loom_gate::repo::{Checkout, RepoId};
 use loom_gate::report::{Report, RuleId, RuleResult, Verdict};
@@ -139,13 +139,13 @@ impl Case {
 
     /// Runs the contract with the fixture planning repo.
     async fn report(&self) -> Res<Report> {
-        self.report_with(true).await
+        Ok(evaluate(&self.input(Some(&planning_dir())).await?))
     }
 
-    /// Runs the contract: publishes the head as `refs/pull/1/head`, clones the repository the
-    /// way Loom does and builds the input from the fakes and, when `planned`, the fixture
-    /// planning repo.
-    async fn report_with(&self, planned: bool) -> Res<Report> {
+    /// Builds the contract's input: publishes the head as `refs/pull/1/head`, clones the
+    /// repository the way Loom does and asks the fakes and, when given, the planning repo at
+    /// `planning`.
+    async fn input(&self, planning: Option<&Path>) -> Res<ContractInput> {
         let repo_path = &self.fixture.path;
         git::run_str(
             Some(repo_path),
@@ -155,9 +155,9 @@ impl Case {
         let data = tempfile::tempdir()?;
         let url = repo_path.to_string_lossy().into_owned();
         let checkout = Checkout::open_or_clone(data.path(), "pass", &url).await?;
-        let planning = loom_plan::read(&planning_dir())?;
-        let plan = planned.then(|| PlanContext {
-            repo: &planning,
+        let planning = planning.map(loom_plan::read).transpose()?;
+        let plan = planning.as_ref().map(|repo| PlanContext {
+            repo,
             component: "pass".to_owned(),
             merged_stories: BTreeSet::new(),
         });
@@ -173,8 +173,22 @@ impl Case {
             1,
         )
         .await?;
-        Ok(evaluate(&input))
+        Ok(input)
     }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> TestResult {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 fn result(report: &Report, rule: RuleId) -> Res<&RuleResult> {
@@ -276,6 +290,28 @@ async fn r04_contract_fails_when_story_unknown() -> TestResult {
         LOOM_BASELINE,
         &["ED-77", "planning repo"],
     )
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn r04_contract_fails_naming_a_component_the_planning_repo_lacks() -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    let planning = scratch.path().join("planning");
+    copy_dir(&planning_dir(), &planning)?;
+    std::fs::remove_dir_all(planning.join("components/pass"))?;
+    let case = Case::loom(&[], &["prs/docs-note"], &["docs: add a note"]).await?;
+    let report = evaluate(&case.input(Some(&planning)).await?);
+    let mut expected = LOOM_BASELINE;
+    expected[0] = Verdict::Fail;
+    expected[3] = Verdict::Fail;
+    assert_verdicts(&report, expected)?;
+    assert_reason(&report, RuleId::R4, &["component `pass`", "planning repo"])?;
+    let r4 = &result(&report, RuleId::R4)?.reasons;
+    assert!(
+        r4.iter().all(|r| !r.contains("names the story")),
+        "the story is not what is missing: {r4:?}"
+    );
+    Ok(())
 }
 
 // AC: TU-06.3
@@ -503,14 +539,35 @@ async fn broken_weakening_rule_fails_r6_only() -> TestResult {
 #[tokio::test]
 async fn moved_test_file_passes_r6_and_r4() -> TestResult {
     let case = Case::loom(&[], &["prs/moved-lib"], &["refactor: move the library"]).await?;
-    assert_verdicts(&case.report().await?, LOOM_BASELINE)
+    let input = case.input(Some(&planning_dir())).await?;
+    // The deleted file's test counts at the merge base, the added file's at the head (R-j).
+    let outcomes = input.ratchets.as_ref().map_err(|r| format!("{r:?}"))?;
+    let tests = outcomes
+        .iter()
+        .find(|o| o.rule_id == "rust-test")
+        .ok_or("no rust-test outcome")?;
+    assert_eq!((tests.base, tests.head), (1, 1), "{tests:?}");
+    assert_verdicts(&evaluate(&input), LOOM_BASELINE)
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn r06_contract_fails_when_test_file_deleted_without_approval() -> TestResult {
+    let case = Case::janns(&[], &["prs/delete-lib"], &["refactor: drop the library"]).await?;
+    let report = case.report().await?;
+    assert_only_fails(
+        &report,
+        RuleId::R6,
+        JANN_BASELINE,
+        &["rust-test", "src/lib.rs line 13", "approval"],
+    )
 }
 
 // AC: TU-06.3
 #[tokio::test]
 async fn without_a_planning_repo_r4_and_r7_do_not_apply() -> TestResult {
     let case = Case::loom(&[], &["prs/touch-lock"], &["build: touch the lock"]).await?;
-    let report = case.report_with(false).await?;
+    let report = evaluate(&case.input(None).await?);
     assert_verdicts(&report, JANN_BASELINE)?;
     assert_reason(&report, RuleId::R4, &["no planning repo"])?;
     assert_reason(&report, RuleId::R7, &["no planning repo"])
@@ -527,7 +584,20 @@ async fn r07_contract_fails_when_loom_pr_touches_forbidden() -> TestResult {
         &report,
         RuleId::R7,
         LOOM_BASELINE,
-        &["Cargo.lock", "forbidden"],
+        &["`Cargo.lock` matches the forbidden path `Cargo.lock`"],
+    )
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn r07_contract_fails_when_loom_pr_touches_a_path_a_wildcard_forbids() -> TestResult {
+    let case = Case::loom(&[], &["prs/touch-pnpm-lock"], &["build: touch the lock"]).await?;
+    let report = case.report().await?;
+    assert_only_fails(
+        &report,
+        RuleId::R7,
+        LOOM_BASELINE,
+        &["`web/pnpm-lock.yaml`", "`**/pnpm-lock.yaml`"],
     )
 }
 
