@@ -4,6 +4,26 @@ Loom's library for the repo contract (`docs/repo-contract.md`): the audit of a c
 default branch, the `loom-contract` check of a pull request, and the Loom GitHub App client that
 reads GitHub and posts check runs (`loom_gate::github`).
 
+## Library interfaces (P06)
+
+Other phases build on these:
+
+- `contract::{build_input, evaluate, post, ContractInput}`: `build_input` makes the one
+  `ContractInput` of a pull request, `evaluate(&ContractInput) -> Report` runs the registered
+  contract rules (R4 to R8), and `post(poster, repo, report, head_sha)` sends the report as the
+  check run `loom-contract`. P07's merge gate calls `evaluate` and `post`.
+- `audit`: the audit of a default branch (rules R1 to R12 in `rules::audit`).
+- `ports`: the seams to the outside world. `GithubReader` and `CheckPoster` are implemented by
+  `github::AppClient`; `RunLookup` (`run_for_pr`, returning the `RunRecord` behind a pull
+  request, `None` for Jann's own) and `ApprovalLookup` (`approved` for a head sha) are for P05
+  (runs) and P07 (approvals) to implement. Until then `loom` treats every PR as having no run and
+  no approval. R8 reads the commit trailers `Loom-Story: <key>` and `Loom-Run: <id>`; P05 must
+  write them on every commit a run makes.
+- `github::{AppConfig, AppClient}`: the Loom GitHub App client (`LOOM_GITHUB_APP_ID`,
+  `LOOM_GITHUB_APP_KEY_FILE`). It is built on `reqwest` and `jsonwebtoken` 9 (decision 0039), and
+  fails closed when GitHub hides a bypass.
+- `testing` (feature `testing`): fakes of the ports, for tests.
+
 ## Setting up the Loom GitHub App
 
 Loom talks to GitHub as its own GitHub App, never with your personal token. The App reads a
