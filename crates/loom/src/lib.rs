@@ -1,3 +1,10 @@
-//! The `loom` library: the server-side parts of the binary that tests and other crates reach.
+//! The `loom` library: the server-side parts of the binary that tests and other crates reach, and
+//! the commands that talk to GitHub (`audit_cmd`, `contract_cmd`).
 
+pub mod audit_cmd;
+pub mod cli;
+pub mod contract_cmd;
+pub mod gate_config;
+pub mod gate_deps;
+pub mod gate_target;
 pub mod state_sync;

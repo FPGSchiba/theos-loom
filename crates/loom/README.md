@@ -1,7 +1,7 @@
 # loom
 
 Loom's binary for the server and CLI, and a library (`loom::state_sync`).
-For now the binary has the `plan` commands; with no subcommand it prints its help and exits 0.
+For now the binary has the `plan`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
 
 ## Library: `state_sync`
 
@@ -57,6 +57,29 @@ note[epic-incomplete] components/app/initiative-checkout/tickets/epic-search/epi
 
 Writes the JSON schema of every front-matter type (`<name>.schema.json`) into the existing
 directory `<dir>` and lists the files. Exit 0, or 2 when `<dir>` can't be written.
+
+## `loom audit <repo>` and `loom contract <repo> <pr>`
+
+The repo contract (`docs/repo-contract.md`) from the command line. `<repo>` is a component id
+when `--plan <planning-repo>` is given (its repository, default branch, stories and forbidden
+paths come from the planning repo), else `owner/name` (cloned from GitHub; the default branch is
+the one the clone's `HEAD` names). `--data-dir <dir>` (env `LOOM_DATA_DIR`, default `.loom-data`)
+holds the clones; `--json` prints the report as JSON instead of the table. `loom contract` posts
+the check run `loom-contract` only with `--post`.
+
+There is no config file (R-v). The Loom GitHub App comes from the environment (R-r):
+`LOOM_GITHUB_APP_ID` and `LOOM_GITHUB_APP_KEY_FILE` (the path of the key, see
+[`loom-gate`](../loom-gate/README.md)). With `--plan`, R4's merged stories come from the state
+store when `LOOM_DATABASE_URL` is set; without it the set is empty and the log says so.
+Until P05 and P07 there are no run records and no approvals: every PR is treated as having no
+run, and none is approved. Exit codes: 0 no rule fails, 1 a rule fails, 2 the repository, the
+plan or GitHub can't be read, the App is not installed on the repository or its key file is
+missing (the message names the repository and the missing piece, never the key).
+
+Library entries: `loom::audit_cmd::run(args, deps, out)` and `loom::contract_cmd::run(...)` take a
+`loom::gate_deps::Deps` (GitHub, run records, approvals, merged stories, clone URL), so tests
+inject the fakes of `loom_gate::testing`; `execute` builds the production `Deps` from the
+environment. Tests: `tests/audit_cli.rs`, `tests/contract_cli.rs`.
 
 ## Logging
 
