@@ -1,13 +1,16 @@
 //! `loom-plan`: the planning repo reader and validation.
 
+pub mod brief;
 mod check;
 mod directives;
 pub mod finding;
 pub mod graph;
 pub(crate) mod index;
+pub mod keys;
 pub mod mirror;
 pub mod model;
 pub(crate) mod parse;
+pub mod paths;
 mod read;
 pub mod repo;
 pub mod schema;

@@ -1,0 +1,4 @@
+# The pinned workflow kit the TU-04 tests fetch from GitHub (decision 0014: tests pull pinned
+# things). `version` is a released `kit-v*` tag of the fork (R-q); Loom checks it against the manifest.
+repository = "https://github.com/FPGSchiba/bmad-method"
+version = "kit-v1.0.0"

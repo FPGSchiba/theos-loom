@@ -14,6 +14,7 @@ mod support;
 #[path = "support/world.rs"]
 mod world;
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -126,6 +127,8 @@ async fn a_podman_that_is_not_rootless_is_refused() {
         workspace: tmp.path().to_owned(),
         kit: tmp.path().to_owned(),
         env: Vec::new(),
+        vars: BTreeMap::default(),
+        mounts: Vec::new(),
     };
 
     let result = PodmanLauncher::new(&config).start(&ctx).await;

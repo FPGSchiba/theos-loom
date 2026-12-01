@@ -37,15 +37,7 @@ pub fn schemas() -> Vec<(&'static str, Schema)> {
 /// # Errors
 /// Fails when `dir` can't be written.
 pub fn write_schemas(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut written = Vec::new();
-    for (name, schema) in schemas() {
-        let mut text = serde_json::to_string_pretty(&schema).map_err(std::io::Error::other)?;
-        text.push('\n');
-        let path = dir.join(format!("{name}.schema.json"));
-        std::fs::write(&path, text)?;
-        written.push(path);
-    }
-    Ok(written)
+    loom_core::schema_files::write_schemas(dir, &schemas(), ".schema.json")
 }
 
 /// Reads the YAML front matter of a Markdown file as JSON, so it can be checked against a schema.

@@ -11,7 +11,7 @@ use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::chunks::ChunkWriter;
-use crate::config::{RunConfig, RunSpec};
+use crate::config::{RunConfig, RunSpec, SpecError};
 use crate::deadline::sleep_until_some;
 use crate::kit::{Kit, KitError};
 use crate::launcher::{LaunchContext, LaunchError, Launcher, Session};
@@ -30,6 +30,9 @@ const UPDATE_MESSAGE_CHARS: usize = 500;
 /// A step of the run failed; the run ends as `Failed` and the error is logged.
 #[derive(Debug, Error)]
 pub(super) enum StepError {
+    /// The spec cannot be run.
+    #[error(transparent)]
+    Spec(#[from] SpecError),
     /// The clone could not be made.
     #[error(transparent)]
     Workspace(#[from] WorkspaceError),
@@ -122,12 +125,14 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
     }
 
     async fn try_steps(&mut self) -> Result<StopCause, StepError> {
+        self.spec.validate(&self.config)?;
         let workspace = Workspace::prepare(&self.config, self.id, &self.spec).await?;
         let work = workspace.path().to_owned();
         let kit = Kit::prepare(&self.config, &self.spec.kit).await?;
         self.emit(RunEvent::Kit {
             repository: self.spec.kit.repository.clone(),
             version: self.spec.kit.version.clone(),
+            kit_version: kit.manifest_version().to_owned(),
         })
         .await;
         let ctx = LaunchContext {
@@ -135,6 +140,8 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             workspace: work,
             kit: kit.path().to_owned(),
             env: self.config.credentials.clone(),
+            vars: self.spec.env.clone(),
+            mounts: self.spec.mounts.clone(),
         };
         self.launching = true;
         let mut session = self.launcher.start(&ctx).await?;

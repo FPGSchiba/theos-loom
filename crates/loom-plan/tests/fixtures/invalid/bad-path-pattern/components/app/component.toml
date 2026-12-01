@@ -1,0 +1,8 @@
+format = 1
+
+[component]
+id = "app"
+name = "Web shop"
+repo = "git@example.com:shop/app.git"
+default_branch = "main"
+spec_path = "docs/{nope}.md"

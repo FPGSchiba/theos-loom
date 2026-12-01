@@ -68,6 +68,27 @@ A finding has a severity (`error` or `note`), a rule, a path, an optional line a
 | `epic-incomplete` | An epic without goal, scope or requirement line. An epic without stories is valid. |
 | `story-without-acs` | A story, spike or bug without numbered criteria. |
 | `missing-key` | An epic or story without a `key`. |
+| `bad-path-pattern` | A `spec_path` or `plan_path` with an unknown placeholder, an unclosed `{`, or an absolute or `..` result. |
+
+## Paths, brief and keys (the workflow kit, phase P04)
+
+- `paths`: the design and plan path patterns of a story. `spec_path` and `plan_path` of a
+  `component.toml` are repo-relative patterns with the placeholders `{key}`, `{slug}` (the story
+  file's stem without `story-`, `spike-` or `bug-`) and `{story}` (`{key}-{slug}`). Defaults:
+  `DEFAULT_SPEC_PATH` = `docs/specs/stories/{story}.md`, `DEFAULT_PLAN_PATH` =
+  `docs/plans/{story}.md`. `expand(pattern, key, slug)` fails on an unknown placeholder, an
+  unclosed `{`, an absolute result or a `..` component (`PathPatternError`).
+- `brief::for_story(repo, key, role)` builds the `loom_core::kit::Brief` of a refiner or
+  implementer: the story's key, title, file and numbered criteria, and the design and plan paths of
+  its component. `brief::for_slicer(repo, epic_key, output_dir)` builds a slicer's. `BriefError`
+  names an unknown story or epic, a story without a file with numbered criteria, the slicer role
+  given to `for_story`, and a bad path pattern.
+- `keys::assign(repo_root) -> Vec<Assigned>` gives every story file without a `key` the next free
+  key of its epic's prefix (one above the highest number of that prefix in the project, counting
+  the keys given earlier in the call) and `origin: sliced`, as the last two lines of its front
+  matter; nothing else in the file changes. It is all or nothing: when an epic has no key, or a key
+  whose number cannot be counted from, or a file has no front matter, nothing is written
+  (`KeysError`). A new story outside an epic is skipped with a warning.
 
 ## Add a rule
 
