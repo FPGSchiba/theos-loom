@@ -45,6 +45,7 @@ its precedents the same way (umbrella §5.4).
 | 2026-11-29 | The overlay is injected per role; its logic lives in Loom's binary; the implementer's final review is blocked and logged: [0029](0029-the-overlay-is-injected-and-its-logic-lives-in-loom.md). |
 | 2026-11-29 | The fork is a standalone repo from v7.0.0, and every change to it waits for Jann: [0030](0030-the-fork-is-a-standalone-repo-and-jann-merges-it.md). |
 | 2026-11-29 | Timestamps use the `time` crate; `chrono` is unmaintained and refused by `cargo deny`: [0031](0031-timestamps-with-time.md). |
+| 2026-11-29 | The kit drops upstream's docs site and leaves its superpowers copy unformatted: [0032](0032-the-kit-drops-upstream-docs-and-leaves-its-superpowers-copy-unformatted.md). |
 | 2026-12-01 | P06 builds the contract behind interfaces, and the Loom GitHub App now: [0033](0033-contract-behind-interfaces-and-the-app-now.md). |
 | 2026-12-01 | A component pause carries its causes; a drift pause clears itself when an audit passes: [0034](0034-a-component-pause-with-causes.md). |
 | 2026-12-01 | Loom pushes compliance stories to the planning repo; automatic repair comes later: [0035](0035-loom-pushes-compliance-stories.md). |
