@@ -55,8 +55,10 @@ pub enum RunEvent {
     Kit {
         /// The kit's repository.
         repository: String,
-        /// The pinned version.
+        /// The pinned ref (a tag or a branch).
         version: String,
+        /// The version the kit's manifest says.
+        kit_version: String,
     },
     /// The CLI version the run used (T14).
     CliVersion {
@@ -180,6 +182,7 @@ mod tests {
             RunEvent::Kit {
                 repository: "r".into(),
                 version: "v1".into(),
+                kit_version: "1.0.0".into(),
             },
             RunEvent::CliVersion {
                 version: "1.2.3".into(),

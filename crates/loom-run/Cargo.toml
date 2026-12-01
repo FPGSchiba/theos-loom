@@ -12,11 +12,13 @@ workspace = true
 
 [dependencies]
 loom-core = { path = "../loom-core" }
+loom-plan = { path = "../loom-plan" }
 http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
+time = { workspace = true, features = ["formatting"] }
 tokio.workspace = true
 tokio-util.workspace = true
 ureq.workspace = true
@@ -29,6 +31,9 @@ toml.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+rmcp.workspace = true
 loom-store = { path = "../loom-store" }
 tempfile.workspace = true
+globset.workspace = true
+time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,1 @@
+{"session_id":"s1","transcript_path":"/t.jsonl","cwd":"/work","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Skill","tool_input":{"skill":"bmad-code-review","args":"x"},"tool_use_id":"toolu_01"}

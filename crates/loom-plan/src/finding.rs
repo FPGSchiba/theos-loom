@@ -41,11 +41,13 @@ pub enum Rule {
     StoryWithoutAcs,
     /// An epic or story without a `key`.
     MissingKey,
+    /// A `spec_path` or `plan_path` that cannot be expanded.
+    BadPathPattern,
 }
 
 impl Rule {
     /// Every rule, in declaration order.
-    pub const ALL: [Rule; 12] = [
+    pub const ALL: [Rule; 13] = [
         Rule::Parse,
         Rule::UnknownKey,
         Rule::Layout,
@@ -58,6 +60,7 @@ impl Rule {
         Rule::EpicIncomplete,
         Rule::StoryWithoutAcs,
         Rule::MissingKey,
+        Rule::BadPathPattern,
     ];
 
     /// The kebab-case name; the one place the names are written.
@@ -76,6 +79,7 @@ impl Rule {
             Rule::EpicIncomplete => "epic-incomplete",
             Rule::StoryWithoutAcs => "story-without-acs",
             Rule::MissingKey => "missing-key",
+            Rule::BadPathPattern => "bad-path-pattern",
         }
     }
 }

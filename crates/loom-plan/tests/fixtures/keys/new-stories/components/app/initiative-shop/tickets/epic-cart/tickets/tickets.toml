@@ -1,0 +1,26 @@
+[[entry]]
+id = 1
+type = "story"
+title = "story-old-a"
+covers = ["R1"]
+key = "ED-3"
+
+[[entry]]
+id = 2
+type = "story"
+title = "story-old-b"
+covers = ["R1"]
+key = "ED-7"
+
+[[entry]]
+id = 3
+type = "story"
+title = "story-new-z"
+covers = ["R1"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "story-new-a"
+covers = ["R1"]
+

@@ -1,11 +1,14 @@
 //! `loom-run`: containers, worktrees and Claude Code runs.
 
 pub mod caps;
+pub mod check;
 pub mod chunks;
 pub mod config;
 mod deadline;
+pub mod dispatch;
 pub mod egress;
 pub mod git;
+pub mod hook;
 mod ident;
 pub mod kit;
 pub mod launcher;
@@ -14,6 +17,7 @@ mod locks;
 pub mod podman;
 pub mod prices;
 mod procgroup;
+pub mod provision;
 mod pump;
 mod remove;
 pub mod runner;

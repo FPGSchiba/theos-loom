@@ -13,7 +13,9 @@ use super::{BoxFuture, Exec, LaunchContext, LaunchError, Launcher, Session};
 /// Runs `program` as a local process, in the run's clone, with `KIT_DIR` set to the kit.
 ///
 /// The child inherits Loom's environment (it runs on Loom's own machine), plus the variables
-/// given with [`LocalLauncher::with_env`]. Its `Debug` shows their names, never their values.
+/// given with [`LocalLauncher::with_env`] and the run's own `env` ([`LaunchContext::vars`]). Its
+/// `Debug` shows the launcher's variable names, never their values. There is no container, so
+/// the run's `mounts` are ignored: a local run reads such files from their host paths.
 #[derive(Clone)]
 pub struct LocalLauncher {
     program: PathBuf,
@@ -83,6 +85,7 @@ impl LocalSession {
         command
             .args(args)
             .current_dir(&self.ctx.workspace)
+            .envs(&self.ctx.vars)
             .env("KIT_DIR", &self.ctx.kit)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         let program = self.program.display().to_string();

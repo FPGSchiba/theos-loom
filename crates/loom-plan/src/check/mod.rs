@@ -3,6 +3,7 @@
 //! A rule is one module with a `check(&Context) -> Vec<Finding>` function and one line in
 //! [`RULES`].
 
+mod bad_path_pattern;
 mod context;
 mod cycles;
 mod directives;
@@ -30,6 +31,7 @@ pub(crate) const RULES: &[RuleFn] = &[
     story_without_acs::check,
     missing_key::check,
     directives::check,
+    bad_path_pattern::check,
 ];
 
 /// Checks `repo`: what reading found plus every rule's findings, errors before notes, then by

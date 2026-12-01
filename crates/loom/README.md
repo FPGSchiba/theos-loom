@@ -1,7 +1,7 @@
 # loom
 
 Loom's binary for the server and CLI, and a library (`loom::state_sync`, `loom::audit_task`).
-For now the binary has the `plan`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
+The binary has the `plan`, `kit`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
 
 ## Library: `state_sync`
 
@@ -108,6 +108,22 @@ Library entries: `loom::audit_cmd::run(args, deps, out)` and `loom::contract_cmd
 inject the fakes of `loom_gate::testing`; `execute` builds the production `Deps` from the
 environment. Tests: `tests/audit_cli.rs`, `tests/contract_cli.rs`; the audit task's in
 `tests/audit_task.rs`, with a clock the test moves by hand.
+
+## `loom kit ...`
+
+The commands of the workflow kit (phase P04); the kit's hooks and the controller call them. The
+library code is in `loom-core`, `loom-plan` and `loom-run`, see their READMEs. Exit codes follow
+`loom plan`: 0 success, 1 findings, 2 the command could not run (message on stderr).
+
+| Command | Does | Exit |
+| --- | --- | --- |
+| `loom kit hook <session-start\|pre-tool-use\|stop>` | handles a Claude Code hook: JSON on stdin, the answer as JSON on stdout. Reads `LOOM_ROLE`, `LOOM_BRIEF` and `CLAUDE_PLUGIN_ROOT`; without a role it prints nothing | always 0; in worker mode a failure of the hook itself is a denial or a block on stdout |
+| `loom kit check --role <role> --brief <file> --work <dir>` | runs the role's end-of-run check and prints `fail: <what>` and `note: <text>` lines | 0 pass, 1 failures, 2 unreadable brief or the check could not be made |
+| `loom kit keys <dir>` | gives every new story of the planning repo at `<dir>` its key and prints `<key> <path>` per story | 0, or 2 when nothing could be assigned (nothing is written) |
+| `loom kit provision <dir> --kit <kit-dir>` | copies the kit's `BMad` runtime scripts into the planning copy `<dir>` and prints the written paths | 0, or 2 |
+| `loom kit schemas <dir>` | writes `brief.json`, `ask-decider.json` and `decider-reply.json` into the existing directory `<dir>` and prints the paths | 0, or 2 when `<dir>` can't be written |
+
+`<role>` is `slicer`, `refiner` or `implementer`; an unknown role is a usage error (exit 2).
 
 ## Logging
 

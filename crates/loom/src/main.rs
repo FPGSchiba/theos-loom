@@ -1,5 +1,6 @@
-//! `loom`: the server and CLI. For now it has the `plan`, `audit` and `contract` commands.
+//! `loom`: the server and CLI. For now it has the `plan`, `kit`, `audit` and `contract` commands.
 
+mod kit_cmd;
 mod plan_cmd;
 mod report;
 
@@ -67,6 +68,9 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Some(Command::Contract(args)) => {
             runtime()?.block_on(contract_cmd::execute(&args, &process_env, &mut out))?
+        }
+        Some(Command::Kit(command)) => {
+            kit_cmd::run(command, &mut io::stdin().lock(), &mut out, &mut err)?
         }
     };
     out.flush()?;

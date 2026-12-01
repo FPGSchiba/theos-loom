@@ -34,3 +34,25 @@ Loom's library for the domain and its state machines.
   `PauseKind`; the last one gives `Active`). `may_start(status, purpose)` lets any run start on
   an active component, and only a compliance run on one paused by drift alone.
   `ComponentRef` and `ComponentSnapshot` name a component and store its status.
+
+- `kit`: the contract between Loom and the workflow kit (phase P04). Both sides agree on these
+  and nothing else.
+  - `Role`: `slicer`, `refiner`, `implementer` (kebab-case on the wire, `Display`/`FromStr`).
+  - `Brief` (`BriefStory`, `BriefCriterion`): the run brief a worker reads from the file
+    `LOOM_BRIEF` names. `format` is `BRIEF_FORMAT` (1), `role`, `decider_tool`; a refiner or
+    implementer brief adds `story`, `design_path` and `plan_path` (repo-relative), a slicer brief
+    `output_dir` (absolute, in the container) and `epic` (repo-relative). Unknown fields are
+    refused. `loom-plan` builds it.
+  - `AskDecider` (`AskKind`: `question` or `approval`; `AskOption`) and `DeciderReply`
+    (`Outcome`: `answered`, `approved`, `returned`, `escalated`; `DecidedBy`: `decider`,
+    `stand-in`, `jann`): the input and the reply of the MCP tool `DECIDER_TOOL`
+    (`mcp__loom__ask_decider`). The decider itself is a later phase.
+  - `WORKER_DISALLOWED_TOOLS`: `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`, the tools that
+    wait for a human. `REMOVED_SKILLS`: the six `BMad` skills the kit removes. `LOOM_POINTER`: the
+    sentence the kit says to any request to build, implement, test or review code.
+  - `ENV_ROLE` (`LOOM_ROLE`) and `ENV_BRIEF` (`LOOM_BRIEF`): the environment variables of a worker
+    run. Without a role the kit's hooks do nothing (a planning session).
+  - `schemas()`: the JSON Schemas `brief`, `ask-decider` and `decider-reply`; `loom kit schemas`
+    writes them.
+- `schema_files`: `write_schemas(dir, schemas, suffix)`, the one writer every `schemas` command
+  uses (pretty JSON, LF, trailing newline).

@@ -161,15 +161,19 @@ a real model is built in P04 and run once after its review.
   0024) followed by its text exactly as `loom_plan`'s criteria parser returns it (bold title,
   citation, Given/When/Then lines, line breaks kept); only leading indentation and trailing
   spaces are normalised. The brief carries the id and that text. — Cost if wrong: a matching rule.
-- **R-l The implementer check**: the work tree is clean, the branch is pushed, and an open PR
-  exists for it (`gh pr view --json state,headRefName`). The implementer's rules say to skip the
+- **R-l The implementer check**: the work tree is clean, the branch is pushed, an open PR
+  exists for it (`gh pr view --json state,headRefName`), and the dispatch log (R-u) holds at least
+  one allowed task-implementer start and one allowed task-reviewer or re-review start (decision
+  0038: the first live run built its tasks without subagents). The implementer's rules say to skip the
   whole-branch final review of subagent-driven-development and finish with
   finishing-a-development-branch's "push and create a pull request" option, without enabling
   auto-merge (Loom's App does that, P07). — Cost if wrong: a review that costs tokens twice.
 - **R-u The final review is blocked and every subagent start is logged** (Jann, after the spec
   draft: "Can we have it present some evidence?"). In the implementer role, the pre-tool-use hook
   watches every subagent start (the `Agent`/`Task` tool). It classifies the prompt by the
-  superpowers template it was built from, by fixed marker lines taken from the copied templates:
+  superpowers template it was built from, by one opening phrase per template taken from the copied
+  templates (decision 0039: the prompt block's first line, cut at its first `:`, `.`, `,`, `;` or
+  placeholder; a prompt matches when it contains the phrase, ignoring case and line breaks):
   `subagent-driven-development/implementer-prompt.md` (task implementer),
   `task-reviewer-prompt.md` (task reviewer), `re-review-prompt.md` (re-review) and
   `requesting-code-review/code-reviewer.md` (the whole-branch final reviewer, which
@@ -177,10 +181,11 @@ a real model is built in P04 and run once after its review.
   denied with the reason "the whole-branch review is Loom's review service (P07); finish with the
   PR". Every start, allowed or denied, is appended to `.git/loom/dispatches.jsonl` (role,
   template, allowed, time; never committed). `loom kit check --role implementer` reports from it
-  ("per-task reviews: 6, final review: none, 1 blocked"), and P05 can put that line in the run
+  ("per-task reviews: 6, final review: none, 1 blocked") and fails without a task implementer or a
+  per-task review in it (R-l, decision 0038), and P05 can put that line in the run
   record and the PR description: facts the hook recorded, not the model's own account. A test
-  fails when a re-copied superpowers changes a template so that its marker no longer matches. —
-  Cost if wrong: a marker to update, shown by that test.
+  fails when a re-copied superpowers changes a template so that its opening phrase changes. —
+  Cost if wrong: a phrase to update, shown by that test.
 - **R-m The slicer**: BMad's PO slice workflow, on a writable copy of the planning repo (the
   brief's output folder; P05 seeds it). It writes stories with the PO's own `tickets.py` (`add`,
   `pull`), then refines each one with numbered Given/When/Then criteria (a pulled story has only a
@@ -356,7 +361,7 @@ one `mcp__loom__ask_decider` call; `loom kit check --role refiner` passes on the
 event names the kit's version. A second case runs an implementer from that design and plan and
 checks that a PR-creating command ran (against a sandbox remote; the stub `gh` records it) and that
 the dispatch log shows per-task reviews and no allowed final review; it also shows whether the
-marker matched the real prompts (R-u). Jann runs it with `cargo nextest run -p loom-run --run-ignored only kit_live` on a Linux
+opening phrases matched the real prompts (R-u). Jann runs it with `cargo nextest run -p loom-run --run-ignored only -E 'binary(kit_live)'` on a Linux
 box with Podman.
 
 ### 5.9 Order of the work
@@ -377,7 +382,7 @@ box with Podman.
 | TU-04.3 | The pinned kit has none of the removed skills' folders, its manifest lists none, `retired.toml` lists all six, `roster.toml` has no member for them, `bmod.toml` lists none of them and no update source in `bmod.toml` or `modules.toml` names bmad-code-org, and the `bmad` agent's routing text holds the Loom pointer. `loom kit hook pre-tool-use` denies a `Skill` call naming a removed skill in every role. |
 | TU-04.4 | `loom kit hook pre-tool-use` denies `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` in every role, with a reason naming `mcp__loom__ask_decider`, and stays silent without a role; `WORKER_DISALLOWED_TOOLS` holds the three; `session-start` emits `common.md` and the role's file, under 10,000 characters, and `common.md` routes questions (`kind: question`) and approvals (`kind: approval`) to the tool; the kit's shims, run with `bash` and without `LOOM_ROLE`, exit 0 with no output; with `LOOM_ROLE` and no `loom`, they deny or block. |
 | TU-04.5 | The pinned kit's manifest has a semver version equal to its tag's; `Kit::prepare` reads it and refuses a `kit-v*` ref whose manifest disagrees; a run's `Kit` event carries `kit_version`; `session-start` prints it. |
-| TU-04.6 | `loom kit check --role refiner` passes on a fixture work tree with the design and plan at the default paths and at custom `spec_path`/`plan_path` patterns, with every criterion verbatim; it fails, naming the gap, for a missing file, an uncommitted file, a missing criterion and a paraphrased one. `--role implementer` passes with a pushed branch and an open PR (a fake `gh`) and fails without either. In the implementer role the pre-tool-use hook denies a subagent start built from the copied `code-reviewer.md`, allows ones built from the task templates, and logs each; the check reports the counts from the log; every template's marker matches the pinned kit's copy. `implementer.md` says to skip the final whole-branch review and to finish with a PR; the refiner's stop hook blocks on a failing check. |
+| TU-04.6 | `loom kit check --role refiner` passes on a fixture work tree with the design and plan at the default paths and at custom `spec_path`/`plan_path` patterns, with every criterion verbatim; it fails, naming the gap, for a missing file, an uncommitted file, a missing criterion and a paraphrased one. `--role implementer` passes with a pushed branch, an open PR (a fake `gh`) and a dispatch log with a task implementer and a per-task review, and fails without any one of them (decision 0038). In the implementer role the pre-tool-use hook denies a subagent start built from the copied `code-reviewer.md`, allows ones built from the task templates, and logs each; the check reports the counts from the log; every template's opening phrase matches the pinned kit's copy (decision 0039). `implementer.md` says to skip the final whole-branch review and to finish with a PR; the refiner's stop hook blocks on a failing check. |
 
 ## 7. Interfaces other phases use
 
@@ -406,7 +411,7 @@ box with Podman.
 - **Two repos in one phase.** The fork PR waits for Jann, and the implementation PR's last pin
   waits for that. The plan orders the work so nothing waits idle.
 - **A paraphrased final-review prompt.** The controller fills the template, and could rewrite it
-  so that no marker matches. The log then shows it as `other`, and the check reports every `other`
+  so that its opening phrase no longer matches. The log then shows it as `other`, and the check reports every `other`
   reviewer-like start, so it is visible, not silent. The live test shows how real prompts match.
 - **Upstream v7.0.0 is hours old.** A v7.0.1 may follow soon; pulling it is a later story.
 
