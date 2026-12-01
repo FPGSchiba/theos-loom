@@ -84,14 +84,26 @@ Notes:
 
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | 0 | 2 | 2 | 3 fixed, 1 ruled. Fixed: key assignment ran over the whole planning copy, so any keyless draft epic blocked every slicer run (scoped to the brief's epic, `--epic`); the slicer's `origin: sliced` check took "new" from `git status`, so it saw nothing once the slicer committed, and the hook's key edits stayed uncommitted (new = added since `merge-base HEAD origin/HEAD`, uncommitted changes fail); the refiner's "verbatim" criterion was a substring match (whole lines now). Ruled: plan-check errors outside the slicer's epic still fail it (the planning repo's own check keeps `main` clean). |
+| 2 | 0 | 3 | 0 | 3 fixed: key assignment wrote a second `origin:` line when the slicer had written one (parse error); the slicer check passed silently when the output folder was a subfolder of its clone (must be the root); `slicer.rs` held raw NUL bytes, so git and GitHub showed it as binary and the PR showed none of its code. |
+| 3 | 0 | 1 | 1 | 1 fixed, 1 ruled. Fixed: the hook stamped `origin: sliced` on keyless drafts already in the seed (the hook now keys only the stories the slicer added). Ruled: rename detection lets a rewritten story under a similar name count as renamed, not new (`--no-renames` would flag every `git mv`; the decider reviews the slicing PR). |
+| 4 | 0 | 1 | 2 | 2 fixed, 1 ruled. Fixed: a regression from round 3 — the check still demanded keys on seed drafts and dropped stories the hook never keys, so such runs could never pass; the hook now checks the clone root before writing anything. Ruled: PreToolUse only checks that `LOOM_BRIEF` is set (an unreadable brief is reported at SessionStart and blocks at Stop). |
+| 5 | 0 | 1 | 0 | Fixed in the last wave: the check demanded `origin: sliced` on new dropped stories and on new stories outside the epic, which the hook never stamps. Third variant of one class (directive 3): the hook and the check now share one classification (`slicer_stories`), and a story outside the epic fails with its own message. |
+| Targeted | 0 | 0 | 2 | Nothing worth fixing; 2 ruled: the Stop hook reads the planning copy three times (time only); a line break in `assign_only`'s doc comment. |
+
+Process notes: rounds 3–5 found variants of one problem — the slicer's Stop hook and its check
+each decided on their own which stories are "the slicer's". Fixing the instance each round let the
+next variant through; the last wave fixed the class (one function both use). Lesson for the loop:
+when a fix narrows a set in one place, the reviewer brief should ask where else that set is
+computed. Fix agents could not run the PostgreSQL tests or the full gate locally (the gate ran 35
+minutes and was stopped); CI ran them on every push.
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| CI green on first push | yes / no |
+| Tokens (in / out) | n/a: interactive session, to be filled from `/cost` |
+| Cost (API-equivalent) | n/a, same reason |
+| Wall time | 1 Dec 2026, about 11:20 to 12:30 (session clock) |
+| CI green on first push | yes (every push of the loop green) |
 
 ## Verdict
 
