@@ -1,5 +1,5 @@
-//! The slicer's check (R-m): the output is a valid planning tree, every story of the brief's epic
-//! has a key, and every story file new against the planning copy says `origin: sliced`.
+//! The slicer's check (R-m): the output is a valid planning tree, every new story of the brief's
+//! epic that is not dropped has a key, and every story file new against the planning copy says `origin: sliced`.
 //!
 //! The output directory is the planning copy: a git working copy, seeded with the planning repo
 //! and its root at the directory, a clone whose `origin/HEAD` is the seed. A story file is new when
@@ -39,16 +39,9 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
         .as_deref()
         .ok_or(CheckError::MissingField { field: "epic" })?;
 
-    // Git names paths from the top of the clone, the plan reader from `out_dir`; they only agree
-    // when the output folder is that top (`--show-prefix` is empty there).
-    let prefix = git::run_ok(&out_dir, &["rev-parse", "--show-prefix"])?;
-    if !prefix.trim().is_empty() {
+    if let Some(why) = not_clone_root(&out_dir)? {
         let mut report = Report::default();
-        report.failures.push(Failure::new(format!(
-            "the output folder is not the root of its clone: {} is inside it at {}",
-            out_dir.display(),
-            prefix.trim().trim_end_matches('/')
-        )));
+        report.failures.push(Failure::new(why));
         return Ok(report);
     }
 
@@ -70,9 +63,12 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
             collect_epics(initiative, &mut epics);
         }
     }
+    let new_files = new_paths(&out_dir)?;
     if let Some(epic) = epics.iter().find(|e| e.path == epic_path) {
-        for story in &epic.stories {
-            if story.key().is_none() {
+        // Only the slicer's own new stories need a key; an older keyless draft is `loom plan
+        // check`'s business, and the Stop hook never keys it.
+        if let Ok(new) = &new_files {
+            for story in epic.stories.iter().filter(|s| needs_key(s, new)) {
                 report
                     .failures
                     .push(Failure::new(format!("story has no key: {}", story.path())));
@@ -91,7 +87,7 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
             dirty.join(", ")
         )));
     }
-    let new_files = match new_paths(&out_dir)? {
+    let new_files = match new_files {
         Ok(paths) => paths,
         Err(why) => {
             report.failures.push(Failure::new(format!(
@@ -134,6 +130,33 @@ fn collect_stories<'a>(initiative: &'a Initiative, out: &mut Vec<&'a Story>) {
     for child in &initiative.children {
         collect_stories(child, out);
     }
+}
+
+/// Why the output folder is not the root of its clone, or `None` when it is.
+///
+/// Git names paths from the top of the clone, the plan reader from `dir`; they only agree when
+/// the output folder is that top (`--show-prefix` is empty there). The check and the Stop hook
+/// both ask this before they read or edit anything.
+pub(crate) fn not_clone_root(dir: &Path) -> Result<Option<String>, CheckError> {
+    let prefix = git::run_ok(dir, &["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim();
+    if prefix.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "the output folder is not the root of its clone: {} is inside it at {}",
+        dir.display(),
+        prefix.trim_end_matches('/')
+    )))
+}
+
+/// True when the slicer owes `story` a key: it has none, is not dropped, and is new (its file is
+/// in `new`, from [`new_paths`]). This is the same set the Stop hook's key assignment covers
+/// (`loom_plan::keys::assign_only` skips dropped and keyed stories and takes only `new`).
+fn needs_key(story: &Story, new: &BTreeSet<String>) -> bool {
+    story.key().is_none()
+        && !story.is_dropped()
+        && story.file.as_ref().is_some_and(|f| new.contains(&f.path))
 }
 
 /// Story files new since the seed, with `/` separators: added between `merge-base HEAD

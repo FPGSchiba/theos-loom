@@ -588,12 +588,15 @@ fn commit_all(dir: &Path) -> TestResult {
 
 /// A planning copy whose two new stories are untracked files, as a slicer leaves it.
 fn planning_copy() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-    planning_copy_with(false)
+    planning_copy_with(None)
 }
 
 /// [`planning_copy`]; with `seed_draft` the seed also holds a keyless story of the epic, as a
-/// decider's draft in a non-ready epic.
-fn planning_copy_with(seed_draft: bool) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+/// decider's draft in a non-ready epic, with the given extra front matter lines (such as
+/// `status: dropped`).
+fn planning_copy_with(
+    seed_draft: Option<&str>,
+) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
@@ -603,10 +606,24 @@ fn planning_copy_with(seed_draft: bool) -> Result<tempfile::TempDir, Box<dyn std
     let new_z = fs::read_to_string(dir.path().join(NEW_Z))?;
     fs::remove_file(dir.path().join(NEW_A))?;
     fs::remove_file(dir.path().join(NEW_Z))?;
-    if seed_draft {
+    if let Some(extra) = seed_draft {
         fs::write(
             dir.path().join(DRAFT),
-            new_z.replace("story-new-z", "story-draft"),
+            new_z
+                .replace("story-new-z", "story-draft")
+                .replace(
+                    "id: 3
+", "id: 9
+",
+                )
+                .replace(
+                    "parent: epic-cart
+",
+                    &format!(
+                        "parent: epic-cart
+{extra}"
+                    ),
+                ),
         )?;
     }
     git(dir.path(), &["init", "-q"])?;
@@ -677,7 +694,7 @@ fn slicer_stop_gives_committed_stories_keys_then_asks_for_a_commit() -> TestResu
 #[test]
 fn slicer_stop_leaves_a_keyless_story_of_the_seed_alone() -> TestResult {
     let fx = Fixture::new(Role::Slicer)?;
-    let plan = planning_copy_with(true)?;
+    let plan = planning_copy_with(Some(""))?;
     commit_all(plan.path())?;
     let draft_before = fs::read(plan.path().join(DRAFT))?;
     let env = slicer_env(&fx, plan.path())?;
@@ -730,5 +747,85 @@ fn slicer_stop_blocks_when_the_keys_cannot_be_assigned() -> TestResult {
         reason.starts_with("cannot give the new stories their keys:"),
         "{reason}"
     );
+    Ok(())
+}
+
+/// The second Stop output, and the seed story's bytes before and after the first run.
+type StopRun = (String, Vec<u8>, Vec<u8>);
+
+/// Every file of a tree with its bytes.
+type Snapshot = Vec<(PathBuf, Vec<u8>)>;
+
+/// Runs the Stop hook on a planning copy that holds a keyless story of the seed, commits what the
+/// hook left, and returns the second hook output with the seed story's bytes before and after.
+fn stop_with_seed_story(extra: &str) -> Result<StopRun, Box<dyn std::error::Error>> {
+    let fx = Fixture::new(Role::Slicer)?;
+    let plan = planning_copy_with(Some(extra))?;
+    commit_all(plan.path())?;
+    let before = fs::read(plan.path().join(DRAFT))?;
+    let env = slicer_env(&fx, plan.path())?;
+    let _ = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    commit_all(plan.path())?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    let after = fs::read(plan.path().join(DRAFT))?;
+    Ok((out.stdout, before, after))
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_stop_passes_with_a_dropped_keyless_story_in_the_seed() -> TestResult {
+    let (stdout, before, after) = stop_with_seed_story(
+        "status: dropped
+",
+    )?;
+    assert_eq!(stdout, "");
+    assert_eq!(before, after);
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_stop_passes_with_a_keyless_draft_in_the_seed() -> TestResult {
+    let (stdout, before, after) = stop_with_seed_story("")?;
+    assert_eq!(stdout, "");
+    assert_eq!(before, after);
+    Ok(())
+}
+
+// AC: TU-04.2
+#[test]
+fn slicer_stop_writes_nothing_when_the_output_is_not_the_clone_root() -> TestResult {
+    let fx = Fixture::new(Role::Slicer)?;
+    let top = tempfile::tempdir()?;
+    git(top.path(), &["init", "-q"])?;
+    let inner = top.path().join("planning");
+    copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE), &inner)?;
+    let snapshot = |dir: &Path| -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let mut files = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for entry in fs::read_dir(d)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else {
+                    files.push((path.clone(), fs::read(&path)?));
+                }
+            }
+        }
+        files.sort();
+        Ok(files)
+    };
+    let before = snapshot(&inner)?;
+    let env = slicer_env(&fx, &inner)?;
+    let out = hook::handle(Event::Stop, &env, &fx.input("stop.json")?);
+    let v = parse(&out.stdout)?;
+    assert_eq!(v["decision"], "block");
+    let reason = v["reason"].as_str().ok_or("no reason")?;
+    assert!(
+        reason.contains("the output folder is not the root of its clone"),
+        "{reason}"
+    );
+    assert_eq!(snapshot(&inner)?, before);
     Ok(())
 }

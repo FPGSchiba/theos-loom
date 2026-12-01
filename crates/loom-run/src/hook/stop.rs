@@ -75,6 +75,10 @@ fn failures(
         let assigned = check::output_dir(&brief, work)
             .map_err(|e| e.to_string())
             .and_then(|dir| {
+                // Never edit a copy the check is about to reject.
+                if let Some(why) = check::not_clone_root(&dir).map_err(|e| e.to_string())? {
+                    return Err(why);
+                }
                 let epic = brief
                     .epic
                     .as_deref()
