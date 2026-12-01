@@ -95,11 +95,32 @@ impl AppClient {
         {
             return Ok(token.secret.clone());
         }
-        let token = self.new_token(installation.id).await?;
+        let token = match self.new_token(installation.id).await {
+            Ok(token) => token,
+            Err(error) => {
+                // A reinstalled App or a removed installation: look it up again next time.
+                if matches!(
+                    error,
+                    GithubError::Api {
+                        status: 401 | 404,
+                        ..
+                    }
+                ) {
+                    installations.remove(repo);
+                }
+                return Err(error);
+            }
+        };
         let secret = token.secret.clone();
         tracing::debug!(%repo, installation = installation.id, expires_at = %token.expires_at, "got an installation token");
         installation.token = Some(token);
         Ok(secret)
+    }
+
+    /// Forgets `repo`'s installation and token, after GitHub refused the token (401): the next
+    /// call looks both up again, so a revoked token or a reinstall needs no restart.
+    pub(super) async fn forget(&self, repo: &RepoId) {
+        self.installations.0.lock().await.remove(repo);
     }
 
     /// The id of the App's installation on `repo`.

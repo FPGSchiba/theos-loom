@@ -95,5 +95,20 @@ async fn reads_sandbox_protection() -> TestResult {
         settings.allow_squash_merge || settings.allow_merge_commit || settings.allow_rebase_merge,
         "{settings:?}"
     );
+    // The sandbox has one ruleset on its default branch (README, step 4), so the App read it.
+    let protection = &github.protection;
+    assert!(
+        protection.exists,
+        "the sandbox's default branch has no ruleset: add the one of the README's step 4 ({protection:?})"
+    );
+    // What GitHub shows the App of the ruleset's bypass actors: this assertion is how we learn
+    // whether the App's permissions let audit R3 see them at all.
+    assert!(
+        protection.bypass_unknown.is_empty(),
+        "GitHub hides the bypass actors of the rulesets {:?} from the App, so audit R3 fails on \
+         every repository with a ruleset; report this (the App's Administration permission \
+         decides it)",
+        protection.bypass_unknown
+    );
     Ok(())
 }

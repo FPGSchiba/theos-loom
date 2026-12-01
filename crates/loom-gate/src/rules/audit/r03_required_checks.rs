@@ -72,10 +72,6 @@ impl AuditRule for RequiredChecks {
                     !settings.allow_rebase_merge,
                     "the repository allows rebase merges",
                 ),
-                (
-                    !protection.bypass_possible,
-                    "administrators or other actors can bypass the protection (a ruleset has bypass actors, or classic `enforce_admins` is off)",
-                ),
             ];
             reasons.extend(
                 flags
@@ -83,6 +79,18 @@ impl AuditRule for RequiredChecks {
                     .filter(|(ok, _)| !ok)
                     .map(|(_, reason)| reason.to_owned()),
             );
+            if protection.bypass_unknown.is_empty() {
+                if protection.bypass_possible {
+                    reasons.push("administrators or other actors can bypass the protection (a ruleset has bypass actors, or classic `enforce_admins` is off)".to_owned());
+                }
+            } else {
+                // Failing closed: an actor the App can't see may bypass the protection.
+                reasons.extend(protection.bypass_unknown.iter().map(|name| {
+                    format!(
+                        "the App cannot see the bypass actors of ruleset `{name}`, so it can't tell that nobody can bypass it (GitHub shows them only to callers that may edit the ruleset)"
+                    )
+                }));
+            }
             if let Some(methods) = &protection.allowed_merge_methods {
                 let others: Vec<&str> = methods
                     .iter()

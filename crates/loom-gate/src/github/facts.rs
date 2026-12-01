@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::app::AppClient;
-use super::protection::{self, Classic, Rule, Ruleset};
+use super::protection::{self, Classic, Rule, Ruleset, RulesetBypass};
 use crate::ports::{
     CheckRunFact, GithubError, GithubFacts, Protection, PullRequestFacts, RepoSettings,
 };
@@ -56,9 +56,6 @@ struct Run {
     status: String,
     #[serde(default)]
     conclusion: Option<String>,
-    /// RFC 3339 in UTC (`2026-01-01T00:00:00Z`), so the text sorts as the time does.
-    #[serde(default)]
-    started_at: Option<String>,
     #[serde(default)]
     html_url: Option<String>,
     #[serde(default)]
@@ -140,13 +137,13 @@ impl AppClient {
     /// protection, merged.
     async fn protection(&self, repo: &RepoId, branch: &str) -> Result<Protection, GithubError> {
         let rules = self.rules(repo, branch).await?;
-        let ruleset_bypass = self.ruleset_bypass(repo, &rules).await?;
+        let bypass = self.ruleset_bypass(repo, &rules).await?;
         let route = format!(
             "/repos/{}/{}/branches/{branch}/protection",
             repo.owner, repo.name
         );
         let classic: Option<Classic> = self.get_optional(repo, &route).await?;
-        Ok(protection::merge(&rules, ruleset_bypass, classic.as_ref()))
+        Ok(protection::merge(&rules, bypass, classic.as_ref()))
     }
 
     /// Every rule in force on `branch`, from every ruleset that targets it.
@@ -171,30 +168,33 @@ impl AppClient {
         Ok(rules)
     }
 
-    /// Whether a ruleset the `rules` come from has bypass actors.
+    /// What the rulesets the `rules` come from say about bypassing them.
     ///
-    /// GitHub shows a ruleset's bypass actors only to callers that may edit it; when it leaves
-    /// them out, none are counted and a warning says so.
-    async fn ruleset_bypass(&self, repo: &RepoId, rules: &[Rule]) -> Result<bool, GithubError> {
+    /// GitHub shows a ruleset's bypass actors only to callers that may edit it; a ruleset that
+    /// hides them is named in `hidden`, and the protection counts as one that can be bypassed.
+    async fn ruleset_bypass(
+        &self,
+        repo: &RepoId,
+        rules: &[Rule],
+    ) -> Result<RulesetBypass, GithubError> {
         let ids: BTreeSet<u64> = rules.iter().filter_map(|r| r.ruleset_id).collect();
-        let mut bypass = false;
+        let mut bypass = RulesetBypass::default();
         for id in ids {
             let route = format!("/repos/{}/{}/rulesets/{id}", repo.owner, repo.name);
             let ruleset: Ruleset = self.get_json(repo, &route, &()).await?;
             if let Some(actors) = ruleset.bypass_actors {
-                bypass |= !actors.is_empty();
+                bypass.visible |= !actors.is_empty();
             } else {
-                tracing::warn!(
-                    %repo,
-                    ruleset = id,
-                    "GitHub does not show this ruleset's bypass actors to the Loom App; none are counted"
-                );
+                let name = ruleset.name.unwrap_or_else(|| id.to_string());
+                tracing::warn!(%repo, ruleset = %name, "GitHub does not show this ruleset's bypass actors to the Loom App; it counts as bypassable");
+                bypass.hidden.push(name);
             }
         }
         Ok(bypass)
     }
 
-    /// Every check run on `head_sha`, oldest first: by start time, then by id.
+    /// Every check run on `head_sha`, oldest first: by id, which GitHub hands out rising (a run's
+    /// start time is whatever its poster set).
     async fn check_runs(
         &self,
         repo: &RepoId,
@@ -218,7 +218,7 @@ impl AppClient {
                 break;
             }
         }
-        runs.sort_by(|a, b| (&a.started_at, a.id).cmp(&(&b.started_at, b.id)));
+        runs.sort_by_key(|run| run.id);
         Ok(runs
             .into_iter()
             .map(|run| CheckRunFact {

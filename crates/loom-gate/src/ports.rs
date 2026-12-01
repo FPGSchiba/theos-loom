@@ -116,8 +116,14 @@ pub struct Protection {
     pub linear_history: bool,
     /// The merge methods a ruleset allows, when one restricts them.
     pub allowed_merge_methods: Option<Vec<String>>,
-    /// Administrators or other actors can bypass the protection.
+    /// Administrators or other actors can bypass the protection, or may: a ruleset whose bypass
+    /// actors the App can't see counts as one that has some (the audit fails closed).
     pub bypass_possible: bool,
+    /// The rulesets in force whose bypass actors the App can't see, by name (or id when it has
+    /// none). GitHub shows a ruleset's bypass actors only to callers that may edit it. Each one
+    /// makes `bypass_possible` true; audit R3 names them as its reason.
+    #[serde(default)]
+    pub bypass_unknown: Vec<String>,
 }
 
 /// A check run on a commit.
@@ -142,8 +148,9 @@ pub struct GithubFacts {
     pub settings: RepoSettings,
     /// The protection of the default branch.
     pub protection: Protection,
-    /// The check runs on the commit that was asked for, oldest first (by start time, then id),
-    /// so the last run of a name is its latest (audit R11 relies on this order).
+    /// The check runs on the commit that was asked for, oldest first (by id, which GitHub hands
+    /// out rising; a run's start time is whatever its poster set), so the last run of a name is
+    /// its latest (audit R11 relies on this order).
     #[serde(default)]
     pub check_runs: Vec<CheckRunFact>,
 }

@@ -62,8 +62,11 @@ struct PullRequestRule {
 /// A ruleset, for its bypass actors (`GET /repos/{o}/{r}/rulesets/{id}`).
 #[derive(Debug, Deserialize)]
 pub(crate) struct Ruleset {
-    /// The actors that can bypass it. GitHub leaves the field out when the caller may not see
-    /// them.
+    /// The ruleset's name.
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    /// The actors that can bypass it. GitHub leaves the field out (or sends `null`) when the
+    /// caller may not see them.
     #[serde(default)]
     pub(crate) bypass_actors: Option<Vec<serde_json::Value>>,
 }
@@ -104,6 +107,15 @@ struct ClassicCheck {
     app_id: Option<i64>,
 }
 
+/// What the rulesets in force say about bypassing them.
+#[derive(Debug, Default)]
+pub(crate) struct RulesetBypass {
+    /// A ruleset lists bypass actors.
+    pub(crate) visible: bool,
+    /// The rulesets whose bypass actors the App can't see, by name (or id).
+    pub(crate) hidden: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct Enabled {
     #[serde(default)]
@@ -114,14 +126,19 @@ fn enabled(flag: Option<&Enabled>) -> bool {
     flag.is_some_and(|f| f.enabled)
 }
 
-/// The one view of `rules` (with `ruleset_bypass`: a ruleset they come from has bypass actors)
-/// and `classic` (none: the branch has no classic protection).
+/// The one view of `rules` (with `bypass`: what their rulesets say about bypassing them) and
+/// `classic` (none: the branch has no classic protection).
 ///
 /// A requirement holds when either source sets it; the required checks are both sources' (each
 /// pair of name and source once, rulesets first); the merge methods are those every restricting
-/// ruleset allows. Bypass is possible when a ruleset has bypass actors, or when classic
-/// protection is the only source and does not apply to administrators.
-pub(crate) fn merge(rules: &[Rule], ruleset_bypass: bool, classic: Option<&Classic>) -> Protection {
+/// ruleset allows. Bypass is possible when a ruleset has bypass actors or hides them (failing
+/// closed), or when classic protection does not apply to administrators (`enforce_admins` off),
+/// whatever the rulesets say.
+pub(crate) fn merge(
+    rules: &[Rule],
+    bypass: RulesetBypass,
+    classic: Option<&Classic>,
+) -> Protection {
     let mut protection = Protection {
         exists: !rules.is_empty() || classic.is_some(),
         required_checks: Vec::new(),
@@ -131,14 +148,15 @@ pub(crate) fn merge(rules: &[Rule], ruleset_bypass: bool, classic: Option<&Class
         deletion_blocked: false,
         linear_history: false,
         allowed_merge_methods: None,
-        bypass_possible: ruleset_bypass,
+        bypass_possible: bypass.visible || !bypass.hidden.is_empty(),
+        bypass_unknown: bypass.hidden,
     };
     for rule in rules {
         apply_rule(&mut protection, &rule.kind);
     }
     if let Some(classic) = classic {
         apply_classic(&mut protection, classic);
-        if rules.is_empty() && !enabled(classic.enforce_admins.as_ref()) {
+        if !enabled(classic.enforce_admins.as_ref()) {
             protection.bypass_possible = true;
         }
     }
@@ -229,7 +247,7 @@ mod tests {
                 {"type": "merge_queue", "ruleset_id": 2, "parameters": {"merge_method": "SQUASH"}}
             ]"#,
         );
-        let protection = merge(&rules, false, None);
+        let protection = merge(&rules, RulesetBypass::default(), None);
         assert_eq!(
             protection.allowed_merge_methods,
             Some(vec!["squash".to_owned()])
@@ -248,7 +266,7 @@ mod tests {
                 "allow_force_pushes": {"enabled": true}}"#,
         )
         .expect("classic parses");
-        let protection = merge(&[], false, Some(&classic));
+        let protection = merge(&[], RulesetBypass::default(), Some(&classic));
         assert_eq!(
             protection.required_checks,
             vec![RequiredCheck {
@@ -270,9 +288,34 @@ mod tests {
                 "checks": [{"context": "gate", "app_id": -1}]}}"#,
         )
         .expect("classic parses");
-        let protection = merge(&[], false, Some(&classic));
+        let protection = merge(&[], RulesetBypass::default(), Some(&classic));
         assert_eq!(protection.required_checks.len(), 1);
         assert_eq!(protection.required_checks[0].app_id, None);
         assert!(protection.strict);
+    }
+
+    // AC: TU-06.3
+    #[test]
+    fn classic_without_enforce_admins_can_be_bypassed_even_beside_a_ruleset() {
+        let rules = rules(r#"[{"type": "deletion", "ruleset_id": 1}]"#);
+        let lax: Classic = serde_json::from_str(r#"{"enforce_admins": {"enabled": false}}"#)
+            .expect("classic parses");
+        assert!(merge(&rules, RulesetBypass::default(), Some(&lax)).bypass_possible);
+        let strict: Classic = serde_json::from_str(r#"{"enforce_admins": {"enabled": true}}"#)
+            .expect("classic parses");
+        assert!(!merge(&rules, RulesetBypass::default(), Some(&strict)).bypass_possible);
+    }
+
+    // AC: TU-06.3
+    #[test]
+    fn a_hidden_ruleset_makes_bypass_possible_and_is_named() {
+        let rules = rules(r#"[{"type": "deletion", "ruleset_id": 1}]"#);
+        let bypass = RulesetBypass {
+            visible: false,
+            hidden: vec!["main rules".to_owned()],
+        };
+        let protection = merge(&rules, bypass, None);
+        assert!(protection.bypass_possible);
+        assert_eq!(protection.bypass_unknown, vec!["main rules".to_owned()]);
     }
 }

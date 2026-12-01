@@ -115,7 +115,8 @@ fn check_run_json(id: u64, name: &str, started_at: &str, app_id: u64) -> Value {
     })
 }
 
-/// 101 check runs on `abc123` over two pages, newest first as GitHub lists them.
+/// 101 check runs on `abc123` over two pages, newest first as GitHub lists them. Their
+/// `started_at` runs backwards (a poster may set any start time): only the id gives the order.
 async fn mount_paged_runs(server: &MockServer) {
     let runs: Vec<Value> = (0..101_u64)
         .rev()
@@ -123,7 +124,7 @@ async fn mount_paged_runs(server: &MockServer) {
             check_run_json(
                 i + 1,
                 if i % 2 == 0 { "gate" } else { "loom-contract" },
-                &format!("2026-01-01T00:{:02}:{:02}Z", i / 60, i % 60),
+                &format!("2026-01-01T00:{:02}:{:02}Z", (100 - i) / 60, (100 - i) % 60),
                 if i % 2 == 0 { 15368 } else { APP_ID },
             )
         })
@@ -297,8 +298,10 @@ async fn repo_facts_merges_ruleset_and_classic() -> TestResult {
             deletion_blocked: true,
             linear_history: true,
             allowed_merge_methods: Some(vec!["squash".to_owned()]),
-            // `enforce_admins` is off, but a ruleset without bypass actors applies too.
-            bypass_possible: false,
+            // Classic `enforce_admins` is off: administrators can bypass the classic protection,
+            // whatever the ruleset says.
+            bypass_possible: true,
+            bypass_unknown: Vec::new(),
         }
     );
     Ok(())
@@ -385,6 +388,7 @@ async fn repo_facts_without_any_protection() -> TestResult {
             linear_history: false,
             allowed_merge_methods: None,
             bypass_possible: false,
+            bypass_unknown: Vec::new(),
         }
     );
     assert_eq!(facts.check_runs, Vec::new());
@@ -443,6 +447,7 @@ async fn classic_protection_alone_without_enforce_admins_can_be_bypassed() -> Te
             linear_history: false,
             allowed_merge_methods: None,
             bypass_possible: true,
+            bypass_unknown: Vec::new(),
         }
     );
     Ok(())
@@ -740,5 +745,161 @@ fn a_pem_that_holds_no_rsa_key_is_refused_when_the_client_is_made() -> TestResul
         "{error:?}"
     );
     assert!(!error.to_string().contains("AAECAwQFBgcICQ"), "{error}");
+    Ok(())
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn a_ruleset_whose_bypass_actors_are_hidden_fails_closed() -> TestResult {
+    let server = MockServer::start().await;
+    mount_installation(&server).await;
+    mount_get(&server, "/repos/acme/widget", 200, settings_json()).await;
+    mount_get(
+        &server,
+        "/repos/acme/widget/rules/branches/main",
+        200,
+        json!([
+            { "type": "deletion", "ruleset_id": 3 },
+            { "type": "non_fast_forward", "ruleset_id": 4 },
+            { "type": "required_linear_history", "ruleset_id": 5 }
+        ]),
+    )
+    .await;
+    // GitHub leaves the field out, or sends null, to callers that may not edit the ruleset.
+    mount_get(
+        &server,
+        "/repos/acme/widget/rulesets/3",
+        200,
+        json!({ "id": 3, "name": "main rules" }),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/repos/acme/widget/rulesets/4",
+        200,
+        json!({ "id": 4, "bypass_actors": null }),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/repos/acme/widget/rulesets/5",
+        200,
+        json!({ "id": 5, "name": "history", "bypass_actors": [] }),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/repos/acme/widget/branches/main/protection",
+        404,
+        json!({ "message": "Branch not protected" }),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/repos/acme/widget/commits/abc123/check-runs",
+        200,
+        json!({ "total_count": 0, "check_runs": [] }),
+    )
+    .await;
+    let (_dir, key) = key_file()?;
+    let facts = client(&server, key)?
+        .repo_facts(&repo(), "main", "abc123")
+        .await?;
+    assert!(facts.protection.bypass_possible);
+    assert_eq!(
+        facts.protection.bypass_unknown,
+        vec!["main rules".to_owned(), "4".to_owned()]
+    );
+    Ok(())
+}
+
+/// The installation lookup, expected `times` times, with no token mock.
+async fn mount_installation_lookup(server: &MockServer, times: u64) {
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/widget/installation"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": INSTALLATION })))
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+fn token_json() -> Value {
+    json!({ "token": TOKEN, "expires_at": "2099-01-01T00:00:00Z" })
+}
+
+fn pull_json() -> Value {
+    json!({
+        "number": 7, "title": "t", "body": "b",
+        "base": { "ref": "main", "sha": "s1" }, "head": { "ref": "f", "sha": "s2" }
+    })
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn a_refused_token_request_drops_the_installation() -> TestResult {
+    let server = MockServer::start().await;
+    mount_installation_lookup(&server, 2).await;
+    // The App was reinstalled: the old installation's token is refused once.
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/installations/{INSTALLATION}/access_tokens"
+        )))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "message": "Not Found" })))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/installations/{INSTALLATION}/access_tokens"
+        )))
+        .respond_with(ResponseTemplate::new(201).set_body_json(token_json()))
+        .mount(&server)
+        .await;
+    mount_get(&server, "/repos/acme/widget/pulls/7", 200, pull_json()).await;
+    let (_dir, key) = key_file()?;
+    let client = client(&server, key)?;
+    let first = client.pull_request(&repo(), 7).await;
+    assert!(
+        matches!(first, Err(GithubError::Api { status: 404, .. })),
+        "{first:?}"
+    );
+    // The next call looks the installation up again instead of reusing the dead one.
+    client.pull_request(&repo(), 7).await?;
+    Ok(())
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn a_401_from_github_drops_the_token() -> TestResult {
+    let server = MockServer::start().await;
+    mount_installation_lookup(&server, 2).await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/installations/{INSTALLATION}/access_tokens"
+        )))
+        .respond_with(ResponseTemplate::new(201).set_body_json(token_json()))
+        .expect(2)
+        .mount(&server)
+        .await;
+    // The token was revoked: GitHub refuses it once.
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/widget/pulls/7"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({ "message": "Bad credentials" })),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_get(&server, "/repos/acme/widget/pulls/7", 200, pull_json()).await;
+    let (_dir, key) = key_file()?;
+    let client = client(&server, key)?;
+    let first = client.pull_request(&repo(), 7).await;
+    assert!(
+        matches!(first, Err(GithubError::Api { status: 401, .. })),
+        "{first:?}"
+    );
+    client.pull_request(&repo(), 7).await?;
     Ok(())
 }

@@ -64,6 +64,12 @@ component.
    changes** choose **Create a new branch for this commit and start a pull request**. Create the
    pull request. Note its number (the `#N` after its title): that is the sandbox PR.
 3. Leave the pull request open.
+4. Give the default branch one ruleset: the repository → **Settings** → **Rules** →
+   **Rulesets** → **New ruleset** → **New branch ruleset**. Name it `sandbox-main`, set
+   **Enforcement status** to **Active**, under **Target branches** click **Add target** →
+   **Include default branch**, tick **Restrict deletions**, leave **Bypass list** empty, and click
+   **Create**. The live test reads this ruleset back to learn whether GitHub shows the App who
+   may bypass it.
 
 ### 5. Install the App on the sandbox
 
@@ -139,7 +145,11 @@ It runs two tests, ignored in normal runs and in CI because they need your App:
   sandbox PR, posts it as the `loom-contract` check run, reads the check runs of the PR's head
   back and checks that the newest `loom-contract` was posted by your App.
 - `reads_sandbox_protection` reads the sandbox's settings, the rules and branch protection of
-  its default branch, and its check runs, all through the App.
+  its default branch, and its check runs, all through the App. It checks that it found the
+  ruleset of step 4, and that GitHub showed the App the ruleset's bypass list. GitHub shows that
+  list only to callers that may edit the ruleset. If it hides it from the App, the audit treats
+  every ruleset as one somebody may bypass (it fails closed), and this test fails with a message
+  that says so.
 
 **What success looks like.** nextest ends with `2 tests run: 2 passed`. On GitHub, open the
 sandbox pull request → **Checks** tab (or the checks list at the bottom of the conversation):
@@ -157,6 +167,8 @@ Whether it passed or failed doesn't matter here; that it is there, from the App,
 | `GitHub answered 401: ...`                                 | The App id and the key don't belong together (step 3), or your clock is far off. |
 | `GitHub answered 403: Resource not accessible by integration` | A permission from step 1 is missing. After changing permissions, accept them on the installation (GitHub asks on the App's installation page). |
 | `GitHub answered 404: ...` on the pull request             | `LOOM_LIVE_SANDBOX_PR` is not a pull request of the sandbox. |
+| `the sandbox's default branch has no ruleset`              | Step 4.4: add the ruleset. |
+| `GitHub hides the bypass actors of the rulesets [...] from the App` | Not a setup mistake: with its current permissions the App can't see who may bypass a ruleset. Pass the message on; whether the App gets more permission is decided separately. |
 
 ### Rotating the key
 
@@ -164,7 +176,15 @@ Do this when the key may have leaked, or on a schedule you choose:
 
 1. App settings page → **Private keys** → **Generate a private key**. A second key appears; both
    work.
-2. Replace the file at `LOOM_GITHUB_APP_KEY_FILE` with the new one (as in step 6) and restart Loom.
+2. Replace the file at `LOOM_GITHUB_APP_KEY_FILE` with the new one and restart Loom. The
+   commands of step 6 do it; on Windows add `-Force` so the old file is overwritten:
+
+   ```powershell
+   Move-Item -Force "$HOME\Downloads\<app-name>.*.private-key.pem" "$HOME\.loom\github-app.pem"
+   icacls "$HOME\.loom\github-app.pem" /inheritance:r /grant:r "${env:USERNAME}:R"
+   ```
+
+   (On Linux or macOS, `mv` overwrites; run the `chmod 600` again.)
 3. Run the live test (step 8) to see that the new key works.
 4. Back on the App's settings page, click **Delete** next to the old key. From now on the old key
    is useless.

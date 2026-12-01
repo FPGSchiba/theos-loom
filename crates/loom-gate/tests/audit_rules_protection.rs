@@ -304,6 +304,24 @@ async fn r03_fails_when_bypass_possible() -> TestResult {
 
 // AC: TU-06.2
 #[tokio::test]
+async fn r03_fails_when_the_app_cannot_see_a_rulesets_bypass_actors() -> TestResult {
+    let report = r03_with(|f| {
+        f.protection.bypass_possible = true;
+        f.protection.bypass_unknown = vec!["main rules".to_owned()];
+    })
+    .await?;
+    assert_fails(
+        &report,
+        RuleId::R3,
+        &["cannot see the bypass actors", "ruleset `main rules`"],
+    )?;
+    // The ruleset is the reason; the generic one about administrators is not repeated.
+    assert_eq!(result(&report, RuleId::R3)?.reasons.len(), 1);
+    Ok(())
+}
+
+// AC: TU-06.2
+#[tokio::test]
 async fn r03_fails_with_one_reason_per_broken_setting() -> TestResult {
     let report = r03_with(|f| {
         f.protection.strict = false;

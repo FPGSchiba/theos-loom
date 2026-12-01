@@ -62,8 +62,10 @@ impl AppClient {
         query: &Q,
     ) -> Result<T, GithubError> {
         let token = self.token(repo).await?;
-        self.send(self.http.get(self.url(route)).query(query), &token)
-            .await
+        let answer = self
+            .send(self.http.get(self.url(route)).query(query), &token)
+            .await;
+        self.forget_on_401(repo, answer).await
     }
 
     /// `GET route` as `repo`'s installation; `None` when GitHub answers 404.
@@ -87,7 +89,21 @@ impl AppClient {
         body: &B,
     ) -> Result<T, GithubError> {
         let token = self.token(repo).await?;
-        self.send(self.http.post(self.url(route)).json(body), &token)
-            .await
+        let answer = self
+            .send(self.http.post(self.url(route)).json(body), &token)
+            .await;
+        self.forget_on_401(repo, answer).await
+    }
+
+    /// `answer`, after forgetting `repo`'s token when GitHub refused it.
+    async fn forget_on_401<T>(
+        &self,
+        repo: &RepoId,
+        answer: Result<T, GithubError>,
+    ) -> Result<T, GithubError> {
+        if matches!(answer, Err(GithubError::Api { status: 401, .. })) {
+            self.forget(repo).await;
+        }
+        answer
     }
 }
