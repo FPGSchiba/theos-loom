@@ -614,8 +614,11 @@ spec §5.10.
   --locked check` → PASS (if not: stop and ask Jann, risk 2).
   **Plan change (implementation, 1 Dec 2026, allowed by Jann):** risk 2 was hit: `octocrab`'s
   `jsonwebtoken` 10 pulls `rsa` 0.9 with RUSTSEC-2023-0071. Jann chose to ignore the advisory
-  with its reason (decision 0038), in the protected PR #31 that merges before this phase PR.
-  Until then `cargo deny` is run locally with that PR's `deny.toml` (`--config`).
+  with its reason, in the protected PR #31. The advisory database then flagged more of
+  `octocrab`'s tree (`chrono` unmaintained, `crypto-bigint`, `curve25519-dalek`), and Jann chose
+  to drop `octocrab`: the client is built on `reqwest` (rustls on `ring`) with typed `serde`
+  models, and `jsonwebtoken` 9 signs RS256 on `ring` (decision 0039, PR #34, replacing #31 and
+  ruling R-q). `cargo deny --locked check` passes with `deny.toml` unchanged.
 - [ ] **Step 5: The setup guide** in `crates/loom-gate/README.md`, section "Setting up the Loom
   GitHub App", written for Jann to follow without reading code (spec §5.10): create the App
   (GitHub → Settings → Developer settings → GitHub Apps → New; name; homepage = the repo URL;
