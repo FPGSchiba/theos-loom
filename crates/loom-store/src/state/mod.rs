@@ -12,6 +12,7 @@ mod verify;
 pub use crash_points::CRASH_POINTS;
 pub use listen::StateListener;
 use loom_core::state::{Actor, Cause, EpicState, ItemRef, ItemStatus, StoryState};
+pub(crate) use rows::{name_of, parse_name};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
