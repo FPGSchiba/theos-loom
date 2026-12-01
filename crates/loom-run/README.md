@@ -205,6 +205,8 @@ cargo build -p loom                           # the `loom` binary the shims call
 cargo nextest run -p loom-run --run-ignored only -E 'binary(kit_live)'
 ```
 
+One case alone: add it to the filter, e.g. `-E 'binary(kit_live) & test(an_implementer)'`.
+
 What it builds and mounts:
 
 - **The stub `ask_decider` server** is the example `examples/stub_decider.rs` (an `rmcp` stdio
@@ -225,8 +227,12 @@ What it builds and mounts:
   in a Debian trixie container, so it must be built against a glibc no newer than trixie's (2.41):
   build it on the same Debian base, or set `LOOM_LIVE_BIN` to a musl build
   (`cargo build -p loom --target x86_64-unknown-linux-musl`).
-- The run keeps its clone (`keep_run_dirs`); the test prints its path, the dispatch log, the
-  stub decider's calls and the stub `gh`'s calls, so a failure can be read afterwards.
+- **What stays after a run.** The test's temporary directory is kept, also when the test fails,
+  and the run keeps its clone (`keep_run_dirs`). Next to the clone the test writes
+  `events.jsonl`, every event of the run as one JSON line (the whole stream: the test database
+  that holds the raw stream is dropped at the end of the run). It prints the paths of both, every
+  tool call (with the skill or subagent it names), the dispatch log, the stub decider's calls and
+  the stub `gh`'s calls. The directories stay under `/tmp` until you remove them.
 - **The sandbox** is a tiny shell project (`cart.sh`, `test.sh`), because the image has no Rust
   toolchain. The refiner case refines the `valid` planning fixture's story `APP-2`. The implementer
   case is independent of it: it commits a design and a plan of its own into the sandbox remote.
