@@ -162,6 +162,29 @@ fn refiner_fails_for_a_missing_or_paraphrased_criterion() -> TestResult {
 
 // AC: TU-04.6
 #[test]
+fn refiner_fails_for_a_criterion_with_extra_text_around_it() -> TestResult {
+    let dir = refined("d.md", "p.md")?;
+    let trailing = plan_text(
+        "
+",
+    )
+    .replace("grows", "grows and shrinks");
+    let leading = plan_text(
+        "
+",
+    )
+    .replace("- ED-12.1", "- XED-12.1");
+    for plan in [trailing, leading] {
+        write(dir.path(), "p.md", &plan)?;
+        commit_all(dir.path())?;
+        let got = failures(&refiner_brief("d.md", "p.md"), dir.path())?;
+        assert_eq!(got, ["plan lacks ED-12.1 verbatim"], "{plan}");
+    }
+    Ok(())
+}
+
+// AC: TU-04.6
+#[test]
 fn refiner_passes_for_a_crlf_plan() -> TestResult {
     let dir = refined("d.md", "p.md")?;
     write(dir.path(), "p.md", &plan_text("\r\n"))?;
