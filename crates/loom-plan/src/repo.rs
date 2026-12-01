@@ -8,8 +8,9 @@ pub use story::{LeafFile, PlanFile, Story};
 
 use crate::finding::Finding;
 use crate::model::{
-    AfterRef, Breakdown, ComponentToml, ContainerStatus, DecisionRecord, DirectiveFile, DocFront,
-    Document, EpicAfter, EpicFront, EpicRow, InitiativeFront, Key, LoomMark, LoomToml, StateMirror,
+    AfterRef, Breakdown, ComponentMirror, ComponentToml, ContainerStatus, DecisionRecord,
+    DirectiveFile, DocFront, Document, EpicAfter, EpicFront, EpicRow, InitiativeFront, Key,
+    LoomMark, LoomToml, StateMirror,
 };
 use crate::parse::body::{EpicBody, RequirementLine};
 
@@ -30,6 +31,8 @@ pub struct PlanningRepo {
     pub decisions: Vec<DecisionRecord>,
     /// `_state/<component>/<name>.toml`, by path.
     pub state_mirrors: Vec<StateMirrorFile>,
+    /// `_state/<component>/component.toml`, by path.
+    pub component_mirrors: Vec<ComponentMirrorFile>,
     /// Free-form files (R-e), by path.
     pub documents: Vec<Document>,
     /// Plan files whose `ticket` joins no leaf or entry of their folder (R2), kept so a rule can
@@ -59,6 +62,17 @@ pub struct StateMirrorFile {
     pub name: String,
     /// The contents.
     pub mirror: StateMirror,
+}
+
+/// One `_state/<component>/component.toml`.
+#[derive(Debug, Clone)]
+pub struct ComponentMirrorFile {
+    /// Repo-relative path.
+    pub path: String,
+    /// The component folder it sits in.
+    pub component: String,
+    /// The contents.
+    pub mirror: ComponentMirror,
 }
 
 /// One `components/<id>/` folder.

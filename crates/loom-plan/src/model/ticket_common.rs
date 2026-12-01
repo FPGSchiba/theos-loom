@@ -87,6 +87,8 @@ pub enum PlanStatus {
 pub enum Origin {
     /// Written by Loom's slicing.
     Sliced,
+    /// Written by the compliance audit to fix drift from the repo contract.
+    Compliance,
 }
 
 /// A YAML or TOML value the PO writes as a number or as text (`covers`, `estimate`).

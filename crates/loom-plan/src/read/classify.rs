@@ -38,6 +38,11 @@ pub(crate) enum FileKind {
     ProjectDirectives,
     /// `decisions/NNNN-<slug>.md`.
     Decision,
+    /// `_state/<component>/component.toml`.
+    ComponentMirror {
+        /// The component folder name.
+        component: String,
+    },
     /// `_state/<component>/<name>.toml`.
     StateMirror {
         /// The component folder name.
@@ -139,6 +144,9 @@ pub(crate) fn classify(segments: &[&str], components: &BTreeSet<String>) -> File
         ["vision.md"] => FileKind::Vision,
         ["directives", "project.md"] => FileKind::ProjectDirectives,
         ["decisions", name] if looks_like_decision(name) => FileKind::Decision,
+        ["_state", component, "component.toml"] => FileKind::ComponentMirror {
+            component: (*component).to_owned(),
+        },
         ["_state", component, name] if name.strip_suffix(".toml").is_some() => {
             FileKind::StateMirror {
                 component: (*component).to_owned(),
@@ -330,6 +338,16 @@ mod tests {
             FileKind::Document
         );
         assert_eq!(kind("canon/story-old.md"), FileKind::Document);
+        assert_eq!(
+            kind("_state/app/component.toml"),
+            FileKind::ComponentMirror {
+                component: "app".to_owned()
+            }
+        );
+        assert!(matches!(
+            kind("_state/app/APP-1.toml"),
+            FileKind::StateMirror { .. }
+        ));
     }
 
     #[test]

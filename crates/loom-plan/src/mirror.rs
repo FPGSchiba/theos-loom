@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use loom_core::component::ComponentSnapshot;
 use loom_core::state::{EpicState, ItemKind, ItemSnapshot, ItemStatus, StoryState};
 
-use crate::model::{Format, Key, StateMirror};
+use crate::model::{ComponentMirror, Format, Key, StateMirror};
 use crate::repo::{Initiative, PlanningRepo, Story};
 
 /// The keys the repo has: epics per component, stories per component and epic (`None` for
@@ -144,4 +145,39 @@ pub fn render(items: &[ItemSnapshot], repo: &PlanningRepo) -> BTreeMap<String, S
 
 fn path(component: &str, name: &str) -> String {
     format!("_state/{component}/{name}.toml")
+}
+
+/// Renders `_state/<component>/component.toml` for each of `components`: repo-relative `/` paths
+/// to file text.
+///
+/// Only components of the repo's project that have a folder in `repo` are rendered (a status of a
+/// removed component is left out). The output depends on the set of snapshots only.
+#[must_use]
+pub fn render_components(
+    components: &[ComponentSnapshot],
+    repo: &PlanningRepo,
+) -> BTreeMap<String, String> {
+    let Some(settings) = &repo.settings else {
+        return BTreeMap::new();
+    };
+    components
+        .iter()
+        .filter(|snapshot| snapshot.component.project == settings.project.id)
+        .filter(|snapshot| {
+            repo.components
+                .iter()
+                .any(|c| c.id == snapshot.component.component)
+        })
+        .filter_map(|snapshot| {
+            let component = &snapshot.component.component;
+            let path = path(component, "component");
+            match ComponentMirror::new(snapshot.status.clone()).render() {
+                Ok(text) => Some((path, text)),
+                Err(error) => {
+                    tracing::error!(%path, %error, "a component mirror did not serialize");
+                    None
+                }
+            }
+        })
+        .collect()
 }
