@@ -81,11 +81,31 @@ impl Fixture {
     /// # Errors
     /// [`FixtureError`].
     pub async fn build(name: &str, overlays: &[&str]) -> Result<Self, FixtureError> {
+        Self::build_with(name, overlays, &[]).await
+    }
+
+    /// As [`Fixture::build`], with `extra` files (path, content) written after the overlays,
+    /// for content a test must assemble itself and no commit may hold (a fake secret).
+    ///
+    /// # Errors
+    /// [`FixtureError`].
+    pub async fn build_with(
+        name: &str,
+        overlays: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Result<Self, FixtureError> {
         let dir = tempfile::tempdir().map_err(io(Path::new("tempdir")))?;
         let path = dir.path().join("repo");
         let mut facts = load_base(name, &path)?;
         for overlay in overlays {
             apply_overlay(overlay, &path, &mut facts)?;
+        }
+        for (file, content) in extra {
+            let target = path.join(file);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(io(parent))?;
+            }
+            fs::write(&target, content).map_err(io(&target))?;
         }
         init(&path).await?;
         let head = commit(&path, "chore: fixture", true).await?;

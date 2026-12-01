@@ -1,7 +1,10 @@
 //! The errors of the crate.
 
 use loom_run::git::GitError;
+
 use thiserror::Error;
+
+use crate::ports::GithubError;
 
 /// Git or the file system failed while reading a repository.
 #[derive(Debug, Error)]
@@ -9,6 +12,9 @@ pub enum GateError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// GitHub could not answer.
+    #[error(transparent)]
+    Github(#[from] GithubError),
     /// A directory or file of the checkout could not be made.
     #[error("{path}: {source}")]
     Io {

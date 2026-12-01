@@ -19,11 +19,13 @@ ast-grep-config.workspace = true
 ast-grep-core.workspace = true
 ast-grep-language.workspace = true
 globset.workspace = true
+loom-plan = { path = "../loom-plan" }
 loom-run = { path = "../loom-run" }
 regex.workspace = true
 serde-saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
@@ -31,5 +33,4 @@ tracing.workspace = true
 
 [dev-dependencies]
 loom-gate = { path = ".", features = ["testing"] }
-tempfile.workspace = true
 tokio.workspace = true

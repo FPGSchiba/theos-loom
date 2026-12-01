@@ -52,6 +52,12 @@ impl Checkout {
         Self { path: path.into() }
     }
 
+    /// The folder of the repository.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The clone of `component` in `<data_dir>/clones/<component>`: opened when it is there,
     /// otherwise cloned (bare) from `url`.
     ///

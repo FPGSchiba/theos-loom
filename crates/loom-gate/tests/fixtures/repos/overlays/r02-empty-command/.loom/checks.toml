@@ -1,0 +1,8 @@
+[[check]]
+name = "rust"
+command = "cargo test --locked"
+roles = ["secrets"]
+
+[[check]]
+name = "web"
+command = ""
