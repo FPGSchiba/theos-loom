@@ -1,8 +1,10 @@
 //! R8 (contract side): the title and every commit are Conventional Commits, and a Loom PR's
-//! commits and body carry the trailers of its run (ruling R-k).
+//! commits and body carry the trailers of its story and of one of its runs (ruling R-k,
+//! decision 0042).
 //! Merge commits are not judged: the input's commit list leaves them out (decision 0041).
 
 use git_conventional::Commit;
+use loom_core::run::RunId;
 
 use crate::contract::{ContractInput, ContractRule};
 use crate::ports::RunRecord;
@@ -55,24 +57,43 @@ impl ContractRule for CommitForm {
     }
 }
 
-/// The reasons `whose` trailers, as `values` gives them by token, don't name `run`'s story and
-/// run: a missing trailer, or one that names another.
+/// The reasons `whose` trailers, as `values` gives them by token, don't fit `run`: a missing
+/// trailer, a `Loom-Story` other than the record's story, a `Loom-Run` that isn't a run id or
+/// isn't one of the record's runs (decision 0042).
 fn trailer_reasons(
     whose: &str,
     values: impl Fn(&str) -> Vec<String>,
     run: &RunRecord,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
-    for (token, want) in [(STORY_TRAILER, &run.story), (RUN_TRAILER, &run.run_id)] {
-        let found = values(token);
-        if found.is_empty() {
-            reasons.push(format!("{whose} lacks the trailer `{token}: {want}`"));
+    let story = &run.story;
+    let stories = values(STORY_TRAILER);
+    if stories.is_empty() {
+        reasons.push(format!(
+            "{whose} lacks the trailer `{STORY_TRAILER}: {story}`"
+        ));
+    }
+    reasons.extend(stories.iter().filter(|value| *value != story).map(|value| {
+        format!("{whose} has `{STORY_TRAILER}: {value}`; the run record says `{story}`")
+    }));
+    let runs = values(RUN_TRAILER);
+    if runs.is_empty() {
+        reasons.push(format!(
+            "{whose} lacks the trailer `{RUN_TRAILER}: <run id>` (a run of {story}: {})",
+            run.runs_text()
+        ));
+    }
+    for value in &runs {
+        match value.parse::<RunId>() {
+            Err(_) => reasons.push(format!(
+                "{whose} has `{RUN_TRAILER}: {value}`, which isn't a run id"
+            )),
+            Ok(id) if !run.runs.contains(&id) => reasons.push(format!(
+                "{whose} has `{RUN_TRAILER}: {value}`, which is not one of the runs of {story} in the run record ({})",
+                run.runs_text()
+            )),
+            Ok(_) => {}
         }
-        reasons.extend(
-            found.iter().filter(|value| *value != want).map(|value| {
-                format!("{whose} has `{token}: {value}`; the run record says `{want}`")
-            }),
-        );
     }
     reasons
 }

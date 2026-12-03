@@ -7,6 +7,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+use loom_core::run::RunId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -172,13 +173,24 @@ pub struct PullRequestFacts {
     pub head_sha: String,
 }
 
-/// The run behind a pull request, as Loom's records have it.
+/// The runs behind a pull request, as Loom's records have them. A story's PR holds the commits
+/// of every run of that story (the refiner's, the implementer's, a retry's), so the record
+/// lists them all (decision 0042).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRecord {
-    /// The run's id.
-    pub run_id: String,
     /// The story's key, such as `ED-12`.
     pub story: String,
+    /// The runs of that story that worked on the PR.
+    pub runs: Vec<RunId>,
+}
+
+impl RunRecord {
+    /// The runs, comma-separated, for reasons.
+    #[must_use]
+    pub fn runs_text(&self) -> String {
+        let ids: Vec<String> = self.runs.iter().map(ToString::to_string).collect();
+        ids.join(", ")
+    }
 }
 
 /// A check run for Loom's App to post.

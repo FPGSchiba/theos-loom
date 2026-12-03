@@ -47,8 +47,8 @@ impl ContractRule for Forbidden {
                     .filter(|change| matcher.is_match(&change.path))
                     .map(|change| {
                         format!(
-                            "`{}` matches the forbidden path `{glob}` of component.toml; the run {} may not change it",
-                            change.path, run.run_id
+                            "`{}` matches the forbidden path `{glob}` of component.toml; a Loom run of {} may not change it",
+                            change.path, run.story
                         )
                     }),
             );

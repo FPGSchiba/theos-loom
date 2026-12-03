@@ -135,14 +135,15 @@ fn plan_facts(plan: &PlanContext<'_>, run: Option<&RunRecord>) -> PlanFacts {
     let story_criteria = run.map(|run| {
         let component = component.ok_or_else(|| {
             format!(
-                "the component `{}` of the run {} is not in the planning repo",
-                plan.component, run.run_id
+                "the component `{}` of the story {} is not in the planning repo",
+                plan.component, run.story
             )
         })?;
         criteria_of_story(component, &run.story).ok_or_else(|| {
             format!(
-                "the run {} names the story {}, which the planning repo does not have",
-                run.run_id, run.story
+                "the run record names the story {} (runs {}), which the planning repo does not have",
+                run.story,
+                run.runs_text()
             )
         })
     });

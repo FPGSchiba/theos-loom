@@ -13,6 +13,7 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use loom_core::run::RunId;
 use loom_gate::audit::PlanContext;
 use loom_gate::contract::{ContractInput, build_input, evaluate, post, to_check_run};
 use loom_gate::ports::PullRequestFacts;
@@ -26,7 +27,12 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 type TestResult = Res<()>;
 
 const STORY: &str = "ED-1";
-const RUN: &str = "run-1";
+/// The run that opened the PR.
+const RUN: &str = "6f1c3e0a-5b7d-4c2e-9a10-000000000001";
+/// A second run of the same story on the same PR (the refiner's, or a retry).
+const RUN_2: &str = "6f1c3e0a-5b7d-4c2e-9a10-000000000002";
+/// A run id the run record doesn't list.
+const OTHER_RUN: &str = "6f1c3e0a-5b7d-4c2e-9a10-0000000000ff";
 const CONTRACT: [RuleId; 5] = [RuleId::R4, RuleId::R5, RuleId::R6, RuleId::R7, RuleId::R8];
 
 /// What a Loom PR on the passing fixture gives: every rule passes.
@@ -96,7 +102,7 @@ impl Case {
         Ok(Self {
             fixture,
             pr,
-            runs: FakeRuns::none().with_run(1, RUN, story),
+            runs: FakeRuns::none().with_run(1, story, &[RUN.parse()?, RUN_2.parse::<RunId>()?]),
             approvals: FakeApprovals::none(),
         })
     }
@@ -724,17 +730,121 @@ async fn r08_contract_still_fails_a_plain_commit_after_a_merge() -> TestResult {
 
 // AC: TU-06.3
 #[tokio::test]
+async fn r08_contract_passes_commits_of_two_runs_of_the_story() -> TestResult {
+    // Decision 0042: a story PR holds the commits of every run of its story.
+    let mut case = Case::loom(&[], &["prs/docs-note"], &["docs: add a note"]).await?;
+    let message = format!(
+        "docs: one more
+
+{}",
+        trailers(STORY, RUN_2)
+    );
+    case.commit_paths(
+        &[(
+            "docs/more.md",
+            "More.
+",
+        )],
+        &message,
+    )
+    .await?;
+    case.pr.body = format!(
+        "What the runs did.
+
+{}
+Loom-Run: {RUN_2}
+",
+        trailers(STORY, RUN)
+    );
+    assert_verdicts(&case.report().await?, LOOM_BASELINE)
+}
+
+// AC: TU-06.3
+#[tokio::test]
 async fn r08_contract_fails_when_trailer_names_other_run() -> TestResult {
     let mut case = Case::loom(&[], &["prs/docs-note"], &["docs: add a note"]).await?;
-    let message = format!("docs: one more\n\n{}", trailers(STORY, "run-2"));
-    case.commit_paths(&[("docs/more.md", "More.\n")], &message)
-        .await?;
+    let message = format!(
+        "docs: one more
+
+{}",
+        trailers(STORY, OTHER_RUN)
+    );
+    case.commit_paths(
+        &[(
+            "docs/more.md",
+            "More.
+",
+        )],
+        &message,
+    )
+    .await?;
     let report = case.report().await?;
     assert_only_fails(
         &report,
         RuleId::R8,
         LOOM_BASELINE,
-        &[&case.pr.head_sha[..7], "Loom-Run", "run-2", RUN],
+        &[
+            &case.pr.head_sha[..7],
+            "Loom-Run",
+            OTHER_RUN,
+            "not one of the runs",
+        ],
+    )
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn r08_contract_fails_when_loom_run_is_no_run_id() -> TestResult {
+    let mut case = Case::loom(&[], &["prs/docs-note"], &["docs: add a note"]).await?;
+    let message = format!(
+        "docs: one more
+
+{}",
+        trailers(STORY, "run-2")
+    );
+    case.commit_paths(
+        &[(
+            "docs/more.md",
+            "More.
+",
+        )],
+        &message,
+    )
+    .await?;
+    let report = case.report().await?;
+    assert_only_fails(
+        &report,
+        RuleId::R8,
+        LOOM_BASELINE,
+        &[&case.pr.head_sha[..7], "Loom-Run: run-2", "isn't a run id"],
+    )
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn r08_contract_fails_when_a_commit_names_another_story() -> TestResult {
+    let mut case = Case::loom(&[], &["prs/docs-note"], &["docs: add a note"]).await?;
+    let message = format!(
+        "docs: one more
+
+{}",
+        trailers("ED-2", RUN)
+    );
+    case.commit_paths(
+        &[(
+            "docs/more.md",
+            "More.
+",
+        )],
+        &message,
+    )
+    .await?;
+    let report = case.report().await?;
+    assert_only_fails(
+        &report,
+        RuleId::R8,
+        LOOM_BASELINE,
+        &[&case.pr.head_sha[..7], "Loom-Story", "ED-2", STORY],
     )
 }
 

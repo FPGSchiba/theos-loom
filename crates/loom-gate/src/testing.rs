@@ -6,6 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use loom_core::run::RunId;
+
 use crate::ports::{
     ApprovalLookup, BoxFuture, CheckPoster, CheckRunPost, GithubError, GithubFacts, GithubReader,
     PortError, PullRequestFacts, RunLookup, RunRecord,
@@ -135,14 +137,14 @@ impl FakeRuns {
         Self::default()
     }
 
-    /// Pull request `pr` was opened by `run_id`, for story `story`.
+    /// Pull request `pr` is the PR of story `story`, worked on by `runs`.
     #[must_use]
-    pub fn with_run(mut self, pr: u64, run_id: &str, story: &str) -> Self {
+    pub fn with_run(mut self, pr: u64, story: &str, runs: &[RunId]) -> Self {
         self.runs.insert(
             pr,
             RunRecord {
-                run_id: run_id.to_owned(),
                 story: story.to_owned(),
+                runs: runs.to_vec(),
             },
         );
         self
@@ -298,7 +300,7 @@ mod tests {
 
     #[tokio::test]
     async fn runs_and_approvals_answer_per_pull_request_and_head() {
-        let runs = FakeRuns::none().with_run(3, "run-1", "ED-12");
+        let runs = FakeRuns::none().with_run(3, "ED-12", &[RunId::new()]);
         assert_eq!(
             runs.run_for_pr(&repo(), 3)
                 .await
