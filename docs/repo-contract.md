@@ -261,9 +261,11 @@ PR titles and commit messages are Conventional Commits. A Loom PR's commits and 
 trailers that name its story and run.
 
 **Check (contract):** the PR title, and the message of every commit between the merge base and the
-head, parse as Conventional Commits (`git-conventional`). For a Loom PR, every commit and the PR
-body carry `Loom-Story: <key>` and `Loom-Run: <run id>`, equal to the run record's story key and
-run id.
+head except merge commits (a commit with more than one parent, such as GitHub's "Update branch"),
+parse as Conventional Commits (`git-conventional`). For a Loom PR, every such commit and the PR body
+carry `Loom-Story: <key>` and `Loom-Run: <run id>`: the story key is the run record's, and the run
+id is a run id (a UUID) of one of the runs the run record lists for that story (a story PR holds
+commits of several runs: the refiner's, the implementer's, a retry's).
 
 **Check (audit):** the last 50 commits of the default branch (fewer if the branch has fewer) are
 Conventional Commits.
@@ -271,8 +273,8 @@ Conventional Commits.
 **Fails when:**
 1. (contract) the title isn't a Conventional Commit;
 2. (contract) a commit message isn't one (the commit is named);
-3. (contract) a commit or the body of a Loom PR lacks a trailer, or a trailer names another story or
-   run than the run record;
+3. (contract) a commit or the body of a Loom PR lacks a trailer, a `Loom-Run` isn't a run id, or a
+   trailer names another story than the run record or a run that isn't one of its runs;
 4. (audit) a recent default-branch commit isn't a Conventional Commit.
 
 ### R9 Reproducible
