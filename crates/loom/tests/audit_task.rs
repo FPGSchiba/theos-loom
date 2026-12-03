@@ -251,7 +251,9 @@ async fn setup(start: &[(&str, GithubFacts)]) -> Result<Setup, TestError> {
     let mut repos = BTreeMap::new();
     for id in ["web", "prot", "chk"] {
         let repo = Repo::pass()?;
-        // Loom's own clone, made as `Checkout::open_or_clone` makes it, from the local fixture.
+        // Loom's own clone, made as `Checkout::open_or_clone` makes it: its origin is the
+        // component's URL, which git rewrites to the local fixture.
+        let clone = clones.join(id);
         gate_fixture::git(
             &clones,
             &[
@@ -259,9 +261,13 @@ async fn setup(start: &[(&str, GithubFacts)]) -> Result<Setup, TestError> {
                 "--bare",
                 "-q",
                 &repo.path.to_string_lossy(),
-                &clones.join(id).to_string_lossy(),
+                &clone.to_string_lossy(),
             ],
         )?;
+        let url = format!("git@example.com:{PROJECT}/{id}.git");
+        gate_fixture::git(&clone, &["config", "remote.origin.url", &url])?;
+        let rewrite = format!("url.{}.insteadOf", repo.path.to_string_lossy());
+        gate_fixture::git(&clone, &["config", &rewrite, &url])?;
         repos.insert(id, repo);
     }
     let github = Arc::new(Github::default());

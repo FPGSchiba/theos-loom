@@ -20,8 +20,6 @@ use crate::gate_deps::Deps;
 pub struct Target {
     /// The repository on GitHub.
     pub repo: RepoId,
-    /// The folder name of its clone under `<data-dir>/clones/`.
-    pub clone_name: String,
     /// Where to clone it from.
     pub url: String,
     /// The component's id, when there is a planning repo.
@@ -51,7 +49,6 @@ pub fn resolve(arg: &str, plan: Option<&PlanningRepo>) -> Result<Target> {
         let repo: RepoId = arg.parse()?;
         return Ok(Target {
             url: format!("https://github.com/{repo}.git"),
-            clone_name: format!("{}-{}", repo.owner, repo.name),
             repo,
             component: None,
             branch: None,
@@ -73,7 +70,6 @@ pub fn resolve(arg: &str, plan: Option<&PlanningRepo>) -> Result<Target> {
         .with_context(|| format!("the repository of the component `{arg}`"))?;
     Ok(Target {
         repo,
-        clone_name: component.id.clone(),
         url: settings.repo.clone(),
         component: Some(component.id.clone()),
         branch: Some(settings.default_branch.clone()),
@@ -92,13 +88,17 @@ pub async fn open(target: &Target, deps: &Deps) -> Result<Checkout> {
     Ok(checkout)
 }
 
-/// The clone of `target`, opened or made under the data folder, as it is: not fetched.
+/// The clone of `target`, opened or made under the data folder, as it is: not fetched. A
+/// component's clone is its own; without a planning repo the clone is the repository's.
 ///
 /// # Errors
 /// git can't clone.
 pub async fn clone_of(target: &Target, deps: &Deps) -> Result<Checkout> {
     let url = deps.clone_url.as_deref().unwrap_or(&target.url);
-    Ok(Checkout::open_or_clone(&deps.data_dir, &target.clone_name, url).await?)
+    Ok(match &target.component {
+        Some(component) => Checkout::open_or_clone(&deps.data_dir, component, url).await?,
+        None => Checkout::open_or_clone_repo(&deps.data_dir, &target.repo, url).await?,
+    })
 }
 
 /// The default branch: the plan's, else the branch the clone's `HEAD` names.
@@ -166,7 +166,7 @@ mod tests {
     fn a_plain_argument_is_owner_slash_name() -> Result<()> {
         let target = resolve("acme/pass", None)?;
         assert_eq!(target.url, "https://github.com/acme/pass.git");
-        assert_eq!(target.clone_name, "acme-pass");
+        assert_eq!(target.component, None);
         assert!(resolve("pass", None).is_err());
         Ok(())
     }

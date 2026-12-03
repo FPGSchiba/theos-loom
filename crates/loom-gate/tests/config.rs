@@ -3,7 +3,7 @@
 mod support;
 
 use loom_gate::config::{CheckRole, ChecksToml, LoomToml, ProtectedToml, Weaker, read_loom_files};
-use loom_gate::repo::{ChangeKind, Checkout};
+use loom_gate::repo::{ChangeKind, Checkout, RepoId};
 use support::Fixture;
 
 const OWN_CHECKS: &str = include_str!("../../../.loom/checks.toml");
@@ -459,8 +459,110 @@ async fn checkout_refuses_option_like_refspecs_and_odd_component_names() {
         let error = Checkout::open_or_clone(data.path(), bad, "unused").await;
         assert!(error.is_err(), "{bad:?}");
     }
+    for (owner, name) in [("..", "x"), ("a", ".."), (".", "x"), ("a", ".")] {
+        let repo = RepoId {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        };
+        let error = Checkout::open_or_clone_repo(data.path(), &repo, "unused").await;
+        assert!(error.is_err(), "{repo}");
+    }
     assert!(!data.path().join("clones").exists(), "nothing was made");
+    assert!(!data.path().join("github").exists(), "nothing was made");
     let checkout = Checkout::at(data.path());
     assert!(checkout.fetch(&["--upload-pack=x"]).await.is_err());
     assert!(checkout.fetch(&[""]).await.is_err());
+}
+
+/// A commit on a new branch `name` of the repository at `path`.
+async fn commit_on(path: &std::path::Path, name: &str) -> Result<(), loom_run::git::GitError> {
+    loom_run::git::run_str(Some(path), &["switch", "-q", "-c", name]).await?;
+    loom_run::git::run_str(
+        Some(path),
+        &[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "feat: moved",
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn a_reused_clone_follows_the_repository_when_it_moves() {
+    let old = Fixture::build("pass", &[]).await.expect("fixture");
+    let new = Fixture::build("pass", &[]).await.expect("fixture");
+    commit_on(&new.path, "moved").await.expect("commit");
+    let data = tempfile::tempdir().expect("tempdir");
+    let old_url = old.path.to_str().expect("utf-8 path");
+    let new_url = new.path.to_str().expect("utf-8 path");
+    Checkout::open_or_clone(data.path(), "pass", old_url)
+        .await
+        .expect("clone");
+
+    // The component's repository moved: the clone is pointed at the new one and fetches it.
+    let moved = Checkout::open_or_clone(data.path(), "pass", new_url)
+        .await
+        .expect("open");
+    let origin = loom_run::git::run_str(Some(moved.path()), &["remote", "get-url", "origin"])
+        .await
+        .expect("origin");
+    assert_eq!(origin, new_url);
+    moved
+        .fetch(&["+refs/heads/*:refs/heads/*"])
+        .await
+        .expect("fetch");
+    assert!(
+        moved.resolve("moved").await.is_ok(),
+        "the new repository's branch"
+    );
+}
+
+// AC: TU-06.2
+#[tokio::test]
+async fn clones_of_repositories_and_components_never_share_a_folder() {
+    let one = Fixture::build("pass", &[]).await.expect("fixture");
+    let two = Fixture::build("pass", &[]).await.expect("fixture");
+    commit_on(&two.path, "two").await.expect("commit");
+    let data = tempfile::tempdir().expect("tempdir");
+    let one_url = one.path.to_str().expect("utf-8 path");
+    let two_url = two.path.to_str().expect("utf-8 path");
+    // `a-b/c` and `a/b-c` once both became `a-b-c`; `a-b-c` is also a component id.
+    let first = RepoId {
+        owner: "a-b".to_owned(),
+        name: "c".to_owned(),
+    };
+    let second = RepoId {
+        owner: "a".to_owned(),
+        name: "b-c".to_owned(),
+    };
+    let first = Checkout::open_or_clone_repo(data.path(), &first, one_url)
+        .await
+        .expect("clone");
+    let second = Checkout::open_or_clone_repo(data.path(), &second, two_url)
+        .await
+        .expect("clone");
+    let component = Checkout::open_or_clone(data.path(), "a-b-c", one_url)
+        .await
+        .expect("clone");
+    let folders = [first.path(), second.path(), component.path()];
+    for (i, a) in folders.iter().enumerate() {
+        for b in &folders[i + 1..] {
+            assert!(!a.starts_with(b) && !b.starts_with(a), "{a:?} and {b:?}");
+        }
+    }
+    second
+        .fetch(&["+refs/heads/*:refs/heads/*"])
+        .await
+        .expect("fetch");
+    assert!(second.resolve("two").await.is_ok(), "its own repository");
+    assert!(first.resolve("two").await.is_err(), "not the other's");
 }

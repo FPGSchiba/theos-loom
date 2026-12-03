@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use loom_run::git;
 
+use super::RepoId;
 use crate::GateError;
 
 /// A path that differs between two commits.
@@ -59,7 +60,8 @@ impl Checkout {
     }
 
     /// The clone of `component` in `<data_dir>/clones/<component>`: opened when it is there,
-    /// otherwise cloned (bare) from `url`.
+    /// otherwise cloned (bare) from `url`. An opened clone whose `origin` is not `url` (the
+    /// component's repository moved) is pointed at `url`.
     ///
     /// # Errors
     /// [`GateError`] when the folder can't be made or git fails.
@@ -70,8 +72,46 @@ impl Checkout {
     ) -> Result<Self, GateError> {
         check_component(component)?;
         let path = data_dir.join("clones").join(component);
+        Self::open_or_clone_at(path, component, url).await
+    }
+
+    /// The clone of the GitHub repository `repo`, for a command without a planning repo, in
+    /// `<data_dir>/github/<owner>/<name>`: apart from the components' clones, so no repository
+    /// shares a folder with a component or another repository. Opened or cloned as
+    /// [`Checkout::open_or_clone`] does.
+    ///
+    /// # Errors
+    /// [`GateError`] when the owner or name is no folder name, the folder can't be made or git
+    /// fails.
+    pub async fn open_or_clone_repo(
+        data_dir: &Path,
+        repo: &RepoId,
+        url: &str,
+    ) -> Result<Self, GateError> {
+        check_component(&repo.owner)?;
+        check_component(&repo.name)?;
+        let path = data_dir.join("github").join(&repo.owner).join(&repo.name);
+        Self::open_or_clone_at(path, &repo.to_string(), url).await
+    }
+
+    /// Opens the clone at `path`, pointing its `origin` at `url`, or clones `url` there.
+    async fn open_or_clone_at(path: PathBuf, label: &str, url: &str) -> Result<Self, GateError> {
         if path.join("HEAD").is_file() {
-            return Ok(Self { path });
+            let checkout = Self { path };
+            // The URL as configured: `url.<base>.insteadOf` rewrites apply to it alike.
+            let origin = checkout
+                .git(&["config", "--get", "remote.origin.url"])
+                .await?;
+            if origin != url {
+                tracing::info!(
+                    clone = label,
+                    "the repository moved: pointing the clone at it"
+                );
+                checkout
+                    .git(&["remote", "set-url", "--", "origin", url])
+                    .await?;
+            }
+            return Ok(checkout);
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| GateError::Io {
@@ -79,7 +119,7 @@ impl Checkout {
                 source,
             })?;
         }
-        tracing::info!(component, "cloning the component's repository");
+        tracing::info!(clone = label, "cloning the repository");
         let args: [&OsStr; 6] = [
             "clone".as_ref(),
             "--bare".as_ref(),
