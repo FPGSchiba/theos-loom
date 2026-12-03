@@ -464,6 +464,57 @@ async fn r05_fails_when_an_except_glob_unprotects_the_loom_folder() -> TestResul
 
 // AC: TU-06.2
 #[tokio::test]
+async fn r05_fails_when_only_named_files_of_the_folders_are_protected() -> TestResult {
+    // The tracked `.loom/` and `.github/` files are protected; a weakening rule added later isn't.
+    let report = r05_with(
+        "protected = [\".loom/checks.toml\", \".loom/protected.toml\", \"CLAUDE.md\", \".github/workflows/*\"]
+",
+    )
+    .await?;
+    assert_fails(
+        &report,
+        RuleId::R5,
+        &[".loom/**", ".loom/weakening/loom.toml"],
+    )?;
+    assert_fails(&report, RuleId::R5, &[".github/**", ".github/x"])
+}
+
+// AC: TU-06.2
+#[tokio::test]
+async fn r05_fails_when_an_except_glob_unprotects_the_weakening_folder() -> TestResult {
+    let report = r05_with(
+        "protected = [\"CLAUDE.md\", \".loom/**\", \".github/**\", \"rust-toolchain.toml\"]
+except = [\".loom/weakening/**\"]
+",
+    )
+    .await?;
+    assert_fails(&report, RuleId::R5, &[".loom/**", ".loom/weakening/"])
+}
+
+// AC: TU-06.2
+#[tokio::test]
+async fn r05_fails_for_a_tracked_loom_file_the_set_leaves_out() -> TestResult {
+    let protected = "protected = [\"CLAUDE.md\", \".loom/*.toml\", \".loom/weakening/**\", \".github/**\", \"rust-toolchain.toml\", \"web/tsconfig*.json\"]
+";
+    let fixture = built_with(&[
+        (".loom/protected.toml", protected),
+        (
+            ".loom/notes/policy.md",
+            "Notes.
+",
+        ),
+    ])
+    .await?;
+    let report = audit_plain(&fixture).await?;
+    assert_fails(
+        &report,
+        RuleId::R5,
+        &[".loom/notes/policy.md", ".loom/**", "not protected"],
+    )
+}
+
+// AC: TU-06.2
+#[tokio::test]
 async fn r05_fails_when_deny_toml_unprotected() -> TestResult {
     let fixture = built_with(&[("deny.toml", "[advisories]\n")]).await?;
     let report = audit_plain(&fixture).await?;

@@ -7,11 +7,39 @@ use crate::config::{PROTECTED_FILE, ProtectedToml};
 use crate::ports::BoxFuture;
 use crate::report::{RuleId, RuleResult};
 
-/// Globs every protected set covers, each with a sample path it must protect.
-const ALWAYS: [(&str, &str); 3] = [
-    (".loom/**", ".loom/checks.toml"),
-    ("CLAUDE.md", "CLAUDE.md"),
-    (".github/**", ".github/workflows/ci.yml"),
+/// A glob every protected set covers.
+struct Required {
+    /// The glob, as the contract names it.
+    glob: &'static str,
+    /// The folder it covers: every file the commit tracks under it must be protected.
+    folder: Option<&'static str>,
+    /// Paths that must be protected whether the commit tracks them or not, so that a file added
+    /// later is covered too.
+    samples: &'static [&'static str],
+}
+
+/// The globs every protected set covers (`.loom/**`, `CLAUDE.md`, `.github/**`).
+const ALWAYS: [Required; 3] = [
+    Required {
+        glob: ".loom/**",
+        folder: Some(".loom/"),
+        samples: &[
+            ".loom/checks.toml",
+            ".loom/protected.toml",
+            ".loom/weakening/loom.toml",
+            ".loom/weakening/x.yml",
+        ],
+    },
+    Required {
+        glob: "CLAUDE.md",
+        folder: None,
+        samples: &["CLAUDE.md"],
+    },
+    Required {
+        glob: ".github/**",
+        folder: Some(".github/"),
+        samples: &[".github/workflows/ci.yml", ".github/x"],
+    },
 ];
 
 /// Files that must be protected wherever they are in the repo, by file name.
@@ -42,12 +70,8 @@ impl AuditRule for Protected {
                 Err(error) => return RuleResult::fail(self.id(), vec![error.to_string()]),
             };
             let mut reasons = Vec::new();
-            for (glob, sample) in ALWAYS {
-                if !protected.is_protected(sample) {
-                    reasons.push(format!(
-                        "{PROTECTED_FILE}: `{glob}` is not protected (`{sample}` must be)"
-                    ));
-                }
+            for required in &ALWAYS {
+                reasons.extend(required_reasons(required, &input.files, protected));
             }
             for path in input.files.iter().filter(|p| is_policy_file(p)) {
                 if !protected.is_protected(path) {
@@ -62,6 +86,35 @@ impl AuditRule for Protected {
             RuleResult::fail(self.id(), reasons)
         })
     }
+}
+
+/// The reasons `protected` falls short of `required`: a sample it leaves out, or a file the
+/// commit tracks under the required folder that it leaves out.
+fn required_reasons(
+    required: &Required,
+    files: &[String],
+    protected: &ProtectedToml,
+) -> Vec<String> {
+    let glob = required.glob;
+    let mut reasons: Vec<String> = required
+        .samples
+        .iter()
+        .filter(|sample| !protected.is_protected(sample))
+        .map(|sample| format!("{PROTECTED_FILE}: `{glob}` is not protected (`{sample}` must be)"))
+        .collect();
+    if let Some(folder) = required.folder {
+        reasons.extend(
+            files
+                .iter()
+                .filter(|path| path.starts_with(folder))
+                .filter(|path| !required.samples.contains(&path.as_str()))
+                .filter(|path| !protected.is_protected(path))
+                .map(|path| {
+                    format!("{PROTECTED_FILE}: `{path}` is under `{glob}` and is not protected")
+                }),
+        );
+    }
+    reasons
 }
 
 /// Whether `path` is one of the policy files of the contract.
