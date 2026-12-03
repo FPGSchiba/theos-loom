@@ -10,12 +10,13 @@ mod world;
 mod world_ops;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use common::{BRANCH, TestError};
 use gate_fixture::{APP_ID, Repo, facts};
-use loom::audit_task::{AuditConfig, AuditTask, DriftOutcome};
+use loom::audit_task::{AuditConfig, AuditTask, AuditTaskError, DriftOutcome};
 use loom::gate_deps::{Deps, PgMergedStories};
 use loom::state_sync::{BoxFuture, Clock, FlushOutcome, StateSync, SyncConfig, SystemClock};
 use loom_core::component::{
@@ -199,7 +200,7 @@ fn component_toml(id: &str) -> String {
 struct Setup {
     _db: TestDb,
     world: World,
-    _data: tempfile::TempDir,
+    data: tempfile::TempDir,
     repos: BTreeMap<&'static str, Repo>,
     github: Arc<Github>,
     components: ComponentStore,
@@ -289,29 +290,19 @@ async fn setup(start: &[(&str, GithubFacts)]) -> Result<Setup, TestError> {
     sync.flush().await?;
 
     let clock = ManualClock::at(SystemTime::UNIX_EPOCH + Duration::from_secs(DAY + 2 * 3600));
-    let deps = Deps {
-        github: github.clone(),
-        poster: Arc::new(FakeGithub::default()),
-        runs: Arc::new(FakeRuns::none()),
-        approvals: Arc::new(FakeApprovals::none()),
-        merged: Arc::new(PgMergedStories::new(states.clone())),
-        app_id: APP_ID,
-        secret_scan: SecretScan::from_path(),
-        data_dir: data.path().to_path_buf(),
-        clone_url: None,
-    };
-    let task = Arc::new(AuditTask::new(
-        world.sync.clone(),
-        deps,
-        components.clone(),
-        states.clone(),
-        clock.clone(),
-        AuditConfig::default(),
+    let task = Arc::new(task_of(
+        &world,
+        &data,
+        &github,
+        &components,
+        &states,
+        &clock,
+        SecretScan::from_path(),
     ));
     Ok(Setup {
         _db: db,
         world,
-        _data: data,
+        data,
         repos,
         github,
         components,
@@ -322,7 +313,66 @@ async fn setup(start: &[(&str, GithubFacts)]) -> Result<Setup, TestError> {
     })
 }
 
+/// A task over the setup's world whose R10 runs gitleaks as `secret_scan` says.
+fn task_of(
+    world: &World,
+    data: &tempfile::TempDir,
+    github: &Arc<Github>,
+    components: &ComponentStore,
+    states: &StateStore,
+    clock: &Arc<ManualClock>,
+    secret_scan: SecretScan,
+) -> AuditTask {
+    let deps = Deps {
+        github: github.clone(),
+        poster: Arc::new(FakeGithub::default()),
+        runs: Arc::new(FakeRuns::none()),
+        approvals: Arc::new(FakeApprovals::none()),
+        merged: Arc::new(PgMergedStories::new(states.clone())),
+        app_id: APP_ID,
+        secret_scan,
+        data_dir: data.path().to_path_buf(),
+        clone_url: None,
+    };
+    AuditTask::new(
+        world.sync.clone(),
+        deps,
+        components.clone(),
+        states.clone(),
+        clock.clone(),
+        AuditConfig::default(),
+    )
+}
+
 impl Setup {
+    /// A second task on the same world whose gitleaks is a program that does not exist.
+    fn task_without_gitleaks(&self) -> AuditTask {
+        task_of(
+            &self.world,
+            &self.data,
+            &self.github,
+            &self.components,
+            &self.states,
+            &self.clock,
+            SecretScan {
+                gitleaks: PathBuf::from("no-such-gitleaks-binary"),
+            },
+        )
+    }
+
+    /// The head the last finished audit of `id` recorded in Loom's clone, if any.
+    fn audited_head(&self, id: &str) -> Result<String, TestError> {
+        let clone = self.data.path().join("clones").join(id);
+        gate_fixture::git(
+            &clone,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/loom/audited/",
+            ],
+        )
+    }
+
     fn component(id: &str) -> ComponentRef {
         ComponentRef {
             project: PROJECT.into(),
@@ -722,5 +772,51 @@ async fn a_merge_fetched_without_a_finished_audit_is_still_audited() -> TestResu
 
     cancel.cancel();
     running.await??;
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn an_audit_that_cannot_run_gitleaks_changes_nothing() -> TestResult {
+    let s = setup(&[("chk", check_drift()?)]).await?;
+    // A real violation, judged with gitleaks running, still pauses.
+    let drift = s.task.audit_component("chk").await?;
+    assert!(matches!(drift, DriftOutcome::Drift { .. }), "{drift:?}");
+    let stories = s.open("chk").await?;
+    assert_eq!(stories.len(), 1);
+    let audited = s.audited_head("chk")?;
+
+    // gitleaks is gone: the repair of R2 is in, but R10 can't be judged.
+    let broken = s.task_without_gitleaks();
+    s.github.set("chk", pass()?);
+    s.new_head("chk")?;
+    let error = broken.audit_component("chk").await;
+    assert!(
+        matches!(&error, Err(AuditTaskError::Unjudged { rules, .. }) if rules == &["R10".to_owned()]),
+        "{error:?}"
+    );
+    assert!(
+        s.drift_rules("chk").await?.contains("R2"),
+        "the pause stays"
+    );
+    assert_eq!(s.open("chk").await?, stories, "no story is closed");
+    assert_eq!(s.audited_head("chk")?, audited, "the head stays new");
+
+    // A passing component is not paused, and no story is opened, for a scan that did not run.
+    let error = broken.audit_component("web").await;
+    assert!(
+        matches!(&error, Err(AuditTaskError::Unjudged { .. })),
+        "{error:?}"
+    );
+    assert_eq!(s.status("web").await?, ComponentStatus::Active);
+    assert_eq!(s.open("web").await?, Vec::<ComplianceStory>::new());
+    assert_eq!(s.audited_head("web")?, "");
+
+    // With gitleaks back, the same head is audited and passes.
+    let passed = s.task.audit_component("chk").await?;
+    assert!(
+        matches!(passed, DriftOutcome::Passed { cleared: true, .. }),
+        "{passed:?}"
+    );
     Ok(())
 }

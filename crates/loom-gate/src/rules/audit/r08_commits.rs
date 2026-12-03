@@ -2,7 +2,7 @@
 
 use crate::audit::{AuditInput, AuditRule};
 use crate::ports::BoxFuture;
-use crate::report::{RuleId, RuleResult};
+use crate::report::{CouldNotJudge, RuleId, RuleResult};
 use crate::rules::common::not_conventional;
 
 /// How many commits of the default branch the audit looks at.
@@ -21,9 +21,9 @@ impl AuditRule for Commits {
             let commits = match input.checkout.last_commits(&input.commit, RECENT).await {
                 Ok(commits) => commits,
                 Err(error) => {
-                    return RuleResult::fail(
+                    return RuleResult::unjudged(
                         self.id(),
-                        vec![format!("could not list the recent commits: {error}")],
+                        CouldNotJudge(format!("could not list the recent commits: {error}")),
                     );
                 }
             };

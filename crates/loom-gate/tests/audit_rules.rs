@@ -479,6 +479,19 @@ async fn r10_fails_with_a_reason_when_gitleaks_is_missing() -> TestResult {
         RuleId::R10,
         &["gitleaks", "no-such-gitleaks-binary"],
     )?;
+    // A scan that could not run judged nothing: it is no violation a pull request can fix.
+    assert!(result(&report, RuleId::R10)?.unjudged);
+    assert_eq!(report.unjudged(), [RuleId::R10]);
+    Ok(())
+}
+
+// AC: TU-06.2
+#[tokio::test]
+async fn a_real_violation_is_judged() -> TestResult {
+    let report = audit(&built(&["r10-no-secrets-role"]).await?).await?;
+    assert_fails(&report, RuleId::R10, &["secrets"])?;
+    assert!(!result(&report, RuleId::R10)?.unjudged);
+    assert!(report.unjudged().is_empty(), "{:?}", report.unjudged());
     Ok(())
 }
 

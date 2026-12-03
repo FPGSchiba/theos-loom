@@ -112,6 +112,10 @@ pub struct RuleResult {
     /// For a fail: what is wrong, naming file, key, line, setting or commit and what was
     /// expected. For not applicable: why. For a pass: notes, usually none.
     pub reasons: Vec<String>,
+    /// Whether a tool, git or read error kept the rule from judging: the verdict is a fail, but
+    /// it says nothing about the repository, so no pull request can fix it.
+    #[serde(default)]
+    pub unjudged: bool,
 }
 
 impl RuleResult {
@@ -122,6 +126,7 @@ impl RuleResult {
             rule,
             verdict: Verdict::Pass,
             reasons: Vec::new(),
+            unjudged: false,
         }
     }
 
@@ -132,6 +137,7 @@ impl RuleResult {
             rule,
             verdict: Verdict::Pass,
             reasons: vec![note.into()],
+            unjudged: false,
         }
     }
 
@@ -145,6 +151,18 @@ impl RuleResult {
             rule,
             verdict: Verdict::Fail,
             reasons,
+            unjudged: false,
+        }
+    }
+
+    /// A fail because `error` kept the rule from judging: it can't tell whether the rule is met.
+    #[must_use]
+    pub fn unjudged(rule: RuleId, error: CouldNotJudge) -> Self {
+        Self {
+            rule,
+            verdict: Verdict::Fail,
+            reasons: vec![error.0],
+            unjudged: true,
         }
     }
 
@@ -155,7 +173,53 @@ impl RuleResult {
             rule,
             verdict: Verdict::NotApplicable,
             reasons: vec![reason.into()],
+            unjudged: false,
         }
+    }
+}
+
+/// A tool, git or read error that kept a rule from judging; not a violation of the rule.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct CouldNotJudge(pub String);
+
+/// The reasons a rule gathers, and whether an error kept it from judging part of the rule.
+#[derive(Debug, Default)]
+pub struct Reasons {
+    reasons: Vec<String>,
+    unjudged: bool,
+}
+
+impl Reasons {
+    /// No reasons yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A violation of the rule.
+    pub fn push(&mut self, reason: impl Into<String>) {
+        self.reasons.push(reason.into());
+    }
+
+    /// Violations of the rule.
+    pub fn extend(&mut self, reasons: impl IntoIterator<Item = String>) {
+        self.reasons.extend(reasons);
+    }
+
+    /// An error that kept the rule from judging: its message becomes a reason, and the result
+    /// is marked unjudged.
+    pub fn could_not_judge(&mut self, error: CouldNotJudge) {
+        self.reasons.push(error.0);
+        self.unjudged = true;
+    }
+
+    /// The rule's result: a pass without reasons, else a fail, unjudged when an error was met.
+    #[must_use]
+    pub fn into_result(self, rule: RuleId) -> RuleResult {
+        let mut result = RuleResult::fail(rule, self.reasons);
+        result.unjudged = self.unjudged;
+        result
     }
 }
 
@@ -186,6 +250,16 @@ impl Report {
         self.results
             .iter()
             .filter(|r| r.verdict == Verdict::Fail)
+            .map(|r| r.rule)
+            .collect()
+    }
+
+    /// The rules that failed because an error kept them from judging.
+    #[must_use]
+    pub fn unjudged(&self) -> Vec<RuleId> {
+        self.results
+            .iter()
+            .filter(|r| r.unjudged)
             .map(|r| r.rule)
             .collect()
     }
@@ -281,6 +355,33 @@ mod tests {
         );
     }
 
+    // AC: TU-06.2
+    #[test]
+    fn an_error_marks_a_result_unjudged_and_a_violation_does_not() {
+        let mut reasons = Reasons::new();
+        reasons.push("no README");
+        let judged = reasons.into_result(RuleId::R1);
+        assert_eq!(judged.verdict, Verdict::Fail);
+        assert!(!judged.unjudged);
+        let mut reasons = Reasons::new();
+        reasons.push("no README");
+        reasons.could_not_judge(CouldNotJudge("git failed".to_owned()));
+        let unjudged = reasons.into_result(RuleId::R1);
+        assert_eq!(unjudged.verdict, Verdict::Fail);
+        assert!(unjudged.unjudged);
+        assert_eq!(unjudged.reasons, ["no README", "git failed"]);
+        let report = Report::new(vec![
+            judged,
+            RuleResult::unjudged(RuleId::R8, CouldNotJudge("git log failed".to_owned())),
+        ]);
+        assert!(!report.passed());
+        assert_eq!(report.unjudged(), [RuleId::R8]);
+        assert_eq!(
+            Reasons::new().into_result(RuleId::R2).verdict,
+            Verdict::Pass
+        );
+    }
+
     #[test]
     fn the_table_lists_rules_and_reasons() {
         let report = Report::new(vec![
@@ -318,6 +419,7 @@ mod tests {
             json.contains("\"R4\"") && json.contains("not_applicable"),
             "{json}"
         );
+        assert!(json.contains("\"unjudged\":false"), "{json}");
         let back: Report = serde_json::from_str(&json).expect("parses");
         assert_eq!(back, report);
     }

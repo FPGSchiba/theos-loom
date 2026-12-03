@@ -88,6 +88,18 @@ pub enum AuditTaskError {
         #[source]
         source: anyhow::Error,
     },
+    /// A tool, git or read error kept rules from judging the component (gitleaks missing, say):
+    /// the audit says nothing about the repository, so no pause or story changes and the head
+    /// stays unaudited for the next try.
+    #[error("the audit of `{component}` could not judge {}: {}", rules.join(", "), reasons.join("; "))]
+    Unjudged {
+        /// The component.
+        component: String,
+        /// The rules that could not judge (`"R10"`, …).
+        rules: Vec<String>,
+        /// Their reasons.
+        reasons: Vec<String>,
+    },
     /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -146,7 +158,8 @@ impl AuditTask {
     /// again changes nothing.
     ///
     /// # Errors
-    /// [`AuditTaskError`]: the plan, the clone, GitHub or the store failed.
+    /// [`AuditTaskError`]: the plan, the clone, GitHub or the store failed, or a rule could not
+    /// judge (then nothing changes).
     pub async fn audit_component(&self, component: &str) -> Result<DriftOutcome, AuditTaskError> {
         let plan = loom_plan::read(&self.plan)?;
         let project = self.project(&plan)?;
@@ -158,6 +171,19 @@ impl AuditTask {
         let audited = audit_cmd::audit(Some(&plan), &target, &self.deps)
             .await
             .map_err(failed)?;
+        let unjudged: Vec<_> = audited
+            .report
+            .results
+            .iter()
+            .filter(|r| r.unjudged)
+            .collect();
+        if !unjudged.is_empty() {
+            return Err(AuditTaskError::Unjudged {
+                component: component.to_owned(),
+                rules: unjudged.iter().map(|r| r.rule.to_string()).collect(),
+                reasons: unjudged.iter().flat_map(|r| r.reasons.clone()).collect(),
+            });
+        }
         let drift = drift::Drift {
             components: &self.components,
             states: &self.states,

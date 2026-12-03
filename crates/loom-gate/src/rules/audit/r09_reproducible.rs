@@ -6,7 +6,7 @@ use regex::Regex;
 
 use crate::audit::{AuditInput, AuditRule};
 use crate::ports::BoxFuture;
-use crate::report::{RuleId, RuleResult};
+use crate::report::{CouldNotJudge, Reasons, RuleId, RuleResult};
 
 /// Lockfiles of Node package managers.
 const NODE_LOCKFILES: [&str; 3] = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock"];
@@ -42,7 +42,7 @@ impl AuditRule for Reproducible {
 
     fn check<'a>(&'a self, input: &'a AuditInput<'a>) -> BoxFuture<'a, RuleResult> {
         Box::pin(async move {
-            let mut reasons = Vec::new();
+            let mut reasons = Reasons::new();
             let mut ecosystems = 0;
             if input.has_file("Cargo.toml") {
                 ecosystems += 1;
@@ -55,13 +55,13 @@ impl AuditRule for Reproducible {
             if ecosystems == 0 {
                 return RuleResult::pass_with(self.id(), "no known ecosystem");
             }
-            RuleResult::fail(self.id(), reasons)
+            reasons.into_result(self.id())
         })
     }
 }
 
 /// A root `Cargo.toml`: a toolchain file pinned to a version, and a tracked `Cargo.lock`.
-async fn rust(input: &AuditInput<'_>, reasons: &mut Vec<String>) {
+async fn rust(input: &AuditInput<'_>, reasons: &mut Reasons) {
     if !input.has_file("Cargo.lock") {
         reasons.push("Cargo.lock is not tracked by git".to_owned());
     }
@@ -78,8 +78,8 @@ async fn rust(input: &AuditInput<'_>, reasons: &mut Vec<String>) {
     let text = match input.read_text(file).await {
         Ok(Some(text)) => text,
         Ok(None) => return,
-        Err(reason) => {
-            reasons.push(reason);
+        Err(error) => {
+            reasons.could_not_judge(error);
             return;
         }
     };
@@ -138,7 +138,7 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 /// A Node package: a tracked lockfile next to it or above, `packageManager` exact, Node pinned.
-async fn node(input: &AuditInput<'_>, dir: &str, reasons: &mut Vec<String>) {
+async fn node(input: &AuditInput<'_>, dir: &str, reasons: &mut Reasons) {
     let manifest = join(dir, "package.json");
     let parents = with_parents(dir);
     let has_lockfile = parents
@@ -152,8 +152,8 @@ async fn node(input: &AuditInput<'_>, dir: &str, reasons: &mut Vec<String>) {
     let json = match input.read_text(&manifest).await {
         Ok(Some(text)) => serde_json::from_str::<serde_json::Value>(&text),
         Ok(None) => return,
-        Err(reason) => {
-            reasons.push(reason);
+        Err(error) => {
+            reasons.could_not_judge(error);
             return;
         }
     };
@@ -171,22 +171,31 @@ async fn node(input: &AuditInput<'_>, dir: &str, reasons: &mut Vec<String>) {
         )),
         Some(_) => {}
     }
-    if !node_pinned(input, &parents, &json).await {
-        reasons.push(format!(
+    match node_pinned(input, &parents, &json).await {
+        Ok(true) => {}
+        Ok(false) => reasons.push(format!(
             "{manifest}: Node is not pinned exactly by .nvmrc, .node-version or `engines.node`"
-        ));
+        )),
+        Err(error) => reasons.could_not_judge(error),
     }
 }
 
 /// Whether `engines.node`, or a `.nvmrc` / `.node-version` next to the package or above, is an
 /// exact version.
-async fn node_pinned(input: &AuditInput<'_>, parents: &[String], json: &serde_json::Value) -> bool {
+///
+/// # Errors
+/// A pin file could not be read.
+async fn node_pinned(
+    input: &AuditInput<'_>,
+    parents: &[String],
+    json: &serde_json::Value,
+) -> Result<bool, CouldNotJudge> {
     let engines = json
         .pointer("/engines/node")
         .and_then(|v| v.as_str())
         .is_some_and(|v| is(&NODE_VERSION, v.trim()));
     if engines {
-        return true;
+        return Ok(true);
     }
     for dir in parents {
         for name in NODE_PIN_FILES {
@@ -194,12 +203,12 @@ async fn node_pinned(input: &AuditInput<'_>, parents: &[String], json: &serde_js
             if !input.has_file(&path) {
                 continue;
             }
-            if let Ok(Some(text)) = input.read_text(&path).await
+            if let Some(text) = input.read_text(&path).await?
                 && is(&NODE_VERSION, text.trim())
             {
-                return true;
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
 }

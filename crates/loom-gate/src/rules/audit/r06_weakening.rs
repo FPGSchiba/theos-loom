@@ -3,7 +3,7 @@
 use crate::audit::{AuditInput, AuditRule};
 use crate::config::LOOM_TOML_FILE;
 use crate::ports::BoxFuture;
-use crate::report::{RuleId, RuleResult};
+use crate::report::{CouldNotJudge, Reasons, RuleId, RuleResult};
 use crate::weakening::{BUILTIN_IDS, load_rules, threshold_number};
 
 /// R6 No weakening.
@@ -20,7 +20,7 @@ impl AuditRule for Weakening {
                 Ok(config) => config,
                 Err(error) => return RuleResult::fail(self.id(), vec![error.to_string()]),
             };
-            let mut reasons = Vec::new();
+            let mut reasons = Reasons::new();
             if let Err(found) = load_rules(config) {
                 reasons.extend(found);
             }
@@ -34,9 +34,10 @@ impl AuditRule for Weakening {
             }
             for threshold in &config.loom.threshold {
                 match input.checkout.read(&input.commit, &threshold.file).await {
-                    Err(error) => {
-                        reasons.push(format!("could not read `{}`: {error}", threshold.file));
-                    }
+                    Err(error) => reasons.could_not_judge(CouldNotJudge(format!(
+                        "could not read `{}`: {error}",
+                        threshold.file
+                    ))),
                     Ok(None) => reasons.push(format!(
                         "{LOOM_TOML_FILE}: the threshold file `{}` is missing",
                         threshold.file
@@ -50,7 +51,7 @@ impl AuditRule for Weakening {
                     }
                 }
             }
-            RuleResult::fail(self.id(), reasons)
+            reasons.into_result(self.id())
         })
     }
 }

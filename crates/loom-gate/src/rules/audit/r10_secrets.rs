@@ -3,7 +3,7 @@
 use crate::audit::{AuditInput, AuditRule};
 use crate::config::CheckRole;
 use crate::ports::BoxFuture;
-use crate::report::{RuleId, RuleResult};
+use crate::report::{CouldNotJudge, Reasons, RuleId, RuleResult};
 
 /// R10 Secrets.
 pub struct Secrets;
@@ -15,7 +15,7 @@ impl AuditRule for Secrets {
 
     fn check<'a>(&'a self, input: &'a AuditInput<'a>) -> BoxFuture<'a, RuleResult> {
         Box::pin(async move {
-            let mut reasons = Vec::new();
+            let mut reasons = Reasons::new();
             match &input.loom.checks {
                 Ok(checks) => {
                     let has_role = checks
@@ -42,12 +42,12 @@ impl AuditRule for Secrets {
                         f.rule, f.file, f.line
                     )
                 })),
-                Err(error) => reasons.push(format!(
+                Err(error) => reasons.could_not_judge(CouldNotJudge(format!(
                     "gitleaks (`{}`) could not scan commit {short}: {error}",
                     input.secret_scan.gitleaks.display()
-                )),
+                ))),
             }
-            RuleResult::fail(self.id(), reasons)
+            reasons.into_result(self.id())
         })
     }
 }

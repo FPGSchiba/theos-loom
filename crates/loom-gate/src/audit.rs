@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use crate::config::{LoomFiles, read_loom_files};
 use crate::ports::{BoxFuture, GithubFacts, GithubReader};
 use crate::repo::{Checkout, RepoId};
-use crate::report::{Report, RuleId, RuleResult};
+use crate::report::{CouldNotJudge, Report, RuleId, RuleResult};
 use crate::{GateError, secrets};
 
 pub use crate::rules::audit::AUDIT_RULES;
@@ -57,13 +57,13 @@ impl AuditInput<'_> {
     /// The text of the tracked file `path` (bad UTF-8 is replaced); `None` when there is none.
     ///
     /// # Errors
-    /// The message of the git failure, for a rule to give as its reason.
-    pub async fn read_text(&self, path: &str) -> Result<Option<String>, String> {
+    /// [`CouldNotJudge`] with the message of the git failure: the rule can't judge the file.
+    pub async fn read_text(&self, path: &str) -> Result<Option<String>, CouldNotJudge> {
         self.checkout
             .read(&self.commit, path)
             .await
             .map(|bytes| bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
-            .map_err(|e| format!("could not read `{path}`: {e}"))
+            .map_err(|e| CouldNotJudge(format!("could not read `{path}`: {e}")))
     }
 }
 

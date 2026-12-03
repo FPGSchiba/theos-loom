@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::audit::{AuditInput, AuditRule};
 use crate::config::{PROTECTED_FILE, ProtectedToml};
 use crate::ports::BoxFuture;
-use crate::report::{RuleId, RuleResult};
+use crate::report::{CouldNotJudge, Reasons, RuleId, RuleResult};
 
 /// A glob every protected set covers.
 struct Required {
@@ -69,7 +69,7 @@ impl AuditRule for Protected {
                 Ok(protected) => protected,
                 Err(error) => return RuleResult::fail(self.id(), vec![error.to_string()]),
             };
-            let mut reasons = Vec::new();
+            let mut reasons = Reasons::new();
             for required in &ALWAYS {
                 reasons.extend(required_reasons(required, &input.files, protected));
             }
@@ -80,10 +80,12 @@ impl AuditRule for Protected {
                     ));
                 }
             }
-            if let Err(reason) = workspace_lints(input, protected).await {
-                reasons.push(reason);
+            match workspace_lints(input, protected).await {
+                Ok(Some(reason)) => reasons.push(reason),
+                Ok(None) => {}
+                Err(error) => reasons.could_not_judge(error),
             }
-            RuleResult::fail(self.id(), reasons)
+            reasons.into_result(self.id())
         })
     }
 }
@@ -128,14 +130,21 @@ fn is_policy_file(path: &str) -> bool {
             && Path::new(name).extension().is_some_and(|e| e == "json"))
 }
 
-/// A root `Cargo.toml` with `[workspace.lints]` needs the table, or the whole file, protected.
-async fn workspace_lints(input: &AuditInput<'_>, protected: &ProtectedToml) -> Result<(), String> {
+/// A root `Cargo.toml` with `[workspace.lints]` needs the table, or the whole file, protected:
+/// the reason when it is not.
+///
+/// # Errors
+/// `Cargo.toml` could not be read.
+async fn workspace_lints(
+    input: &AuditInput<'_>,
+    protected: &ProtectedToml,
+) -> Result<Option<String>, CouldNotJudge> {
     let Some(text) = input.read_text("Cargo.toml").await? else {
-        return Ok(());
+        return Ok(None);
     };
     // A Cargo.toml that does not parse has no table to protect.
     let Ok(manifest) = text.parse::<toml::Table>() else {
-        return Ok(());
+        return Ok(None);
     };
     let has_lints = manifest
         .get("workspace")
@@ -147,9 +156,9 @@ async fn workspace_lints(input: &AuditInput<'_>, protected: &ProtectedToml) -> R
             .iter()
             .any(|t| t.file == "Cargo.toml" && t.table == "workspace.lints");
     if has_lints && !covered {
-        return Err(format!(
+        return Ok(Some(format!(
             "{PROTECTED_FILE}: Cargo.toml has `[workspace.lints]` and neither the table (a `[[tables]]` entry for `workspace.lints`) nor the file is protected"
-        ));
+        )));
     }
-    Ok(())
+    Ok(None)
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::audit::{AuditInput, AuditRule};
 use crate::plan_criteria::{criteria_of_story, known_criteria};
 use crate::ports::BoxFuture;
-use crate::report::{RuleId, RuleResult};
+use crate::report::{CouldNotJudge, RuleId, RuleResult};
 use crate::rules::common::unknown_tag_reasons;
 use crate::tags::scan_tags;
 
@@ -31,9 +31,9 @@ impl AuditRule for AcTrace {
                     Ok(Some(bytes)) => tags.extend(scan_tags(path, &bytes)),
                     Ok(None) => {}
                     Err(error) => {
-                        return RuleResult::fail(
+                        return RuleResult::unjudged(
                             self.id(),
-                            vec![format!("could not read `{path}`: {error}")],
+                            CouldNotJudge(format!("could not read `{path}`: {error}")),
                         );
                     }
                 }
