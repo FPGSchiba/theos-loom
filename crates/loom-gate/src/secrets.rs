@@ -1,19 +1,20 @@
 //! Runs gitleaks over a commit (R10): a real tool does the scanning (engineering directive 2).
 //!
-//! The commit is exported with `git archive` into a temporary folder, so exactly what git tracks
-//! is scanned; gitleaks reads the repo's own `.gitleaks.toml` and `.gitleaksignore` from there.
+//! Every file the commit tracks is written into a temporary folder from git's objects
+//! ([`Checkout::export_tree`]), so exactly what git tracks is scanned and `.gitattributes` can't
+//! leave a file out (`git archive` honours `export-ignore`); gitleaks reads the repo's own
+//! `.gitleaks.toml` and `.gitleaksignore` from there.
 //! Its JSON report is parsed with serde, keeping only rule, file and line: the secret itself is
 //! never read into a finding, let alone a reason.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use loom_run::git;
 use serde::Deserialize;
 use thiserror::Error;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+use crate::GateError;
 use crate::repo::Checkout;
 
 /// How R10 runs gitleaks.
@@ -58,12 +59,9 @@ pub enum SecretScanError {
         #[source]
         source: std::io::Error,
     },
-    /// Git could not export the commit.
-    #[error("git archive: {0}")]
-    Git(#[from] git::GitError),
-    /// `tar` could not unpack the export.
-    #[error("tar could not unpack the commit: {0}")]
-    Unpack(String),
+    /// The commit's files could not be written out for the scan.
+    #[error("could not write out the commit's files: {0}")]
+    Export(#[from] GateError),
     /// gitleaks failed for a reason other than finding secrets.
     #[error("gitleaks failed ({status}): {stderr}")]
     Failed {
@@ -99,7 +97,7 @@ impl SecretScan {
         let scratch = tempfile::tempdir().map_err(io("the temporary folder"))?;
         let tree = scratch.path().join("tree");
         std::fs::create_dir(&tree).map_err(io("the folder for the export"))?;
-        export(checkout, commit, &tree).await?;
+        checkout.export_tree(commit, &tree).await?;
         let report = scratch.path().join("report.json");
         self.run(&tree, &report).await?;
         let text = std::fs::read_to_string(&report).map_err(io("gitleaks' report"))?;
@@ -136,39 +134,6 @@ impl SecretScan {
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             }),
         }
-    }
-}
-
-/// Unpacks `git archive` of `commit` into `into`.
-async fn export(checkout: &Checkout, commit: &str, into: &Path) -> Result<(), SecretScanError> {
-    let archive = git::run_bytes(
-        Some(checkout.path()),
-        &["archive".as_ref(), "--format=tar".as_ref(), commit.as_ref()],
-    )
-    .await?;
-    let mut tar = Command::new("tar")
-        .arg("-x")
-        .arg("-C")
-        .arg(into)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| SecretScanError::Spawn {
-            program: "tar".to_owned(),
-            source,
-        })?;
-    if let Some(mut stdin) = tar.stdin.take() {
-        // A write that fails is tar quitting early; its exit status says why.
-        let _ = stdin.write_all(&archive).await;
-    }
-    let output = tar.wait_with_output().await.map_err(io("tar"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(SecretScanError::Unpack(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ))
     }
 }
 

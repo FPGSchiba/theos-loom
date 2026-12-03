@@ -426,6 +426,26 @@ async fn r10_fails_when_gitleaks_finds_a_secret() -> TestResult {
 
 // AC: TU-06.2
 #[tokio::test]
+async fn r10_scans_paths_gitattributes_keep_out_of_an_archive() -> TestResult {
+    // `export-ignore` keeps a path out of `git archive`; the scan reads every tracked file.
+    let line = secret_line();
+    let attributes = "config export-ignore\nconfig/** export-ignore\n* export-subst\n";
+    let fixture = Fixture::build_with(
+        "pass",
+        &[],
+        &[
+            ("config/settings.txt", &line),
+            (".gitattributes", attributes),
+        ],
+    )
+    .await?;
+    let report = audit(&fixture).await?;
+    assert_fails(&report, RuleId::R10, &["config/settings.txt", "line 1"])?;
+    Ok(())
+}
+
+// AC: TU-06.2
+#[tokio::test]
 async fn r10_honours_the_repos_own_gitleaks_config() -> TestResult {
     // The repo's `.gitleaks.toml` allows the path; gitleaks reads it from the scanned tree.
     let allow = "[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''config/.*''']\n";

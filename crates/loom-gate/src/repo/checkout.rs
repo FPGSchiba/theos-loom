@@ -275,14 +275,14 @@ impl Checkout {
         git::run_str(Some(&self.path), args).await
     }
 
-    async fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, git::GitError> {
+    pub(super) async fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, git::GitError> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         git::run_bytes(Some(&self.path), &args).await
     }
 }
 
 /// A revision that git could take for an option is refused.
-fn check_rev(rev: &str) -> Result<(), GateError> {
+pub(super) fn check_rev(rev: &str) -> Result<(), GateError> {
     if rev.is_empty() || rev.starts_with('-') {
         return Err(GateError::BadRevision(rev.to_owned()));
     }
