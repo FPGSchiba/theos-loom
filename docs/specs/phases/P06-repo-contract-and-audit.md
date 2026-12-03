@@ -120,7 +120,9 @@ Made while writing this spec:
   hidden by an addition of the same pattern elsewhere in the same PR passes; the reviewer sees it
   (directive 4).
 - **R-k Loom's trailers are `Loom-Story: <key>` and `Loom-Run: <run id>`**, on every commit of a
-  PR Loom made, and in the PR body. R8 checks them against the run record (P05's `RunLookup`). —
+  PR Loom made, and in the PR body. R8 checks them against the run record (P05's `RunLookup`): the
+  story key must be the record's, the run id one of the story's runs (`RunRecord { story, runs:
+  Vec<RunId> }`, decision 0042). Merge commits are skipped (decision 0041). —
   R8 says "trailers that name the story and run"; prefixed names don't collide with a repo's own
   trailers. — Cost: P05's worker brief must write them (one line in P05's spec).
 - **R-l Drift is any failing rule of the nightly audit.** One drift pause per component, with the
