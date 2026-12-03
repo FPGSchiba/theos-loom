@@ -236,7 +236,7 @@ mod tests {
         serde_json::from_str(json).expect("rules parse")
     }
 
-    // AC: TU-06.3
+    // AC: TU-06.2
     #[test]
     fn two_rulesets_allow_only_the_merge_methods_both_allow() {
         let rules = rules(
@@ -257,7 +257,7 @@ mod tests {
         assert!(!protection.bypass_possible);
     }
 
-    // AC: TU-06.3
+    // AC: TU-06.2
     #[test]
     fn classic_contexts_without_sources_require_any_source() {
         let classic: Classic = serde_json::from_str(
@@ -280,7 +280,7 @@ mod tests {
         assert!(!protection.bypass_possible);
     }
 
-    // AC: TU-06.3
+    // AC: TU-06.2
     #[test]
     fn a_classic_check_of_any_source_has_no_app() {
         let classic: Classic = serde_json::from_str(
@@ -294,7 +294,7 @@ mod tests {
         assert!(protection.strict);
     }
 
-    // AC: TU-06.3
+    // AC: TU-06.2
     #[test]
     fn classic_without_enforce_admins_can_be_bypassed_even_beside_a_ruleset() {
         let rules = rules(r#"[{"type": "deletion", "ruleset_id": 1}]"#);
@@ -306,7 +306,7 @@ mod tests {
         assert!(!merge(&rules, RulesetBypass::default(), Some(&strict)).bypass_possible);
     }
 
-    // AC: TU-06.3
+    // AC: TU-06.2
     #[test]
     fn a_hidden_ruleset_makes_bypass_possible_and_is_named() {
         let rules = rules(r#"[{"type": "deletion", "ruleset_id": 1}]"#);

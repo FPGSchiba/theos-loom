@@ -1,4 +1,6 @@
-//! TU-06.3: the Loom GitHub App client against a local mock of GitHub's REST API (wiremock).
+//! The Loom GitHub App client against a local mock of GitHub's REST API (wiremock): the
+//! repository facts the audit's R3 and R11 read (TU-06.2), and the pull request reads, check run
+//! posts and the App's auth the contract check stands on (TU-06.3).
 //!
 //! The App's key is a throwaway RSA key made for these tests only, committed without its PEM
 //! armour (`fixtures/github/test-app-key.b64`) so no private key block is ever in the repository;
@@ -218,7 +220,7 @@ fn ruleset_rules_json() -> Value {
     ])
 }
 
-// AC: TU-06.3
+// AC: TU-06.2
 #[tokio::test]
 async fn repo_facts_merges_ruleset_and_classic() -> TestResult {
     let server = MockServer::start().await;
@@ -307,7 +309,7 @@ async fn repo_facts_merges_ruleset_and_classic() -> TestResult {
     Ok(())
 }
 
-// AC: TU-06.3
+// AC: TU-06.2
 #[tokio::test]
 async fn check_runs_come_oldest_first_from_every_page() -> TestResult {
     let server = MockServer::start().await;
@@ -345,7 +347,7 @@ async fn check_runs_come_oldest_first_from_every_page() -> TestResult {
     Ok(())
 }
 
-// AC: TU-06.3
+// AC: TU-06.2
 #[tokio::test]
 async fn repo_facts_without_any_protection() -> TestResult {
     let server = MockServer::start().await;
@@ -395,7 +397,7 @@ async fn repo_facts_without_any_protection() -> TestResult {
     Ok(())
 }
 
-// AC: TU-06.3
+// AC: TU-06.2
 #[tokio::test]
 async fn classic_protection_alone_without_enforce_admins_can_be_bypassed() -> TestResult {
     let server = MockServer::start().await;
@@ -453,7 +455,7 @@ async fn classic_protection_alone_without_enforce_admins_can_be_bypassed() -> Te
     Ok(())
 }
 
-// AC: TU-06.3
+// AC: TU-06.2
 #[tokio::test]
 async fn a_ruleset_with_bypass_actors_can_be_bypassed() -> TestResult {
     let server = MockServer::start().await;
@@ -748,7 +750,7 @@ fn a_pem_that_holds_no_rsa_key_is_refused_when_the_client_is_made() -> TestResul
     Ok(())
 }
 
-// AC: TU-06.3
+// AC: TU-06.2
 #[tokio::test]
 async fn a_ruleset_whose_bypass_actors_are_hidden_fails_closed() -> TestResult {
     let server = MockServer::start().await;
