@@ -51,3 +51,8 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-01 | Loom pushes compliance stories to the planning repo; automatic repair comes later: [0035](0035-loom-pushes-compliance-stories.md). |
 | 2026-12-01 | R6's weakening rules are data, ast-grep rules counted as ratchets: [0036](0036-weakening-rules-are-data.md). |
 | 2026-12-01 | The audit and the contract read repos through git, the App only for what git can't see: [0037](0037-the-contract-reads-repos-through-git.md). |
+| 2026-12-01 | The implementer check fails without a task implementer and a per-task review in the dispatch log: [0038](0038-the-implementer-check-requires-subagents.md). |
+| 2026-12-01 | The implementer's hook classifies subagent starts by each template's opening phrase, not by prose marker lines: [0039](0039-dispatches-are-classified-by-opening-phrase.md). |
+| 2026-12-01 | An implementer's subagent starts are denied until it has loaded `loom-kit:subagent-driven-development`: [0040](0040-subagent-starts-wait-for-the-sdd-skill.md). |
+| 2026-12-03 | R8 skips merge commits, so a branch updated from `main` passes: [0041](0041-r8-skips-merge-commits.md). |
+| 2026-12-03 | R8 accepts every run of the story; the run record lists its runs by `RunId`: [0042](0042-r8-accepts-every-run-of-the-story.md). |

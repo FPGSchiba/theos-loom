@@ -7,6 +7,7 @@ mod local;
 #[cfg(target_os = "linux")]
 mod podman;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -15,6 +16,8 @@ use loom_core::run::{RunEvent, RunId};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::mpsc;
+
+use crate::config::Mount;
 
 pub use local::LocalLauncher;
 #[cfg(target_os = "linux")]
@@ -67,6 +70,10 @@ pub struct LaunchContext {
     pub kit: PathBuf,
     /// Names of environment variables to pass on from Loom's environment; never their values.
     pub env: Vec<String>,
+    /// Variables to set by value (a run's `env`); never secrets.
+    pub vars: BTreeMap<String, String>,
+    /// Extra mounts, always read-only. The local launcher has no container and ignores them.
+    pub mounts: Vec<Mount>,
 }
 
 /// Starts sessions.

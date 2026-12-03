@@ -1,6 +1,7 @@
-//! `loom`: the server and CLI. For now it has the `plan` commands.
+//! `loom`: the server and CLI. For now it has the `plan` and `kit` commands.
 
 mod cli;
+mod kit_cmd;
 mod plan_cmd;
 mod report;
 
@@ -49,6 +50,9 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Some(Command::Plan(PlanCommand::Schemas { dir })) => {
             plan_cmd::schemas(&dir, &mut out, &mut err)?
+        }
+        Some(Command::Kit(command)) => {
+            kit_cmd::run(command, &mut io::stdin().lock(), &mut out, &mut err)?
         }
     };
     out.flush()?;

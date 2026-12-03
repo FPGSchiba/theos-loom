@@ -8,7 +8,7 @@ use loom_core::run::RunId;
 use loom_run::config::KitRef;
 use loom_run::kit::Kit;
 use loom_run::workspace::Workspace;
-use support::{commit_files, config, git, make_repo, spec};
+use support::{commit_files, config, git, make_repo, plugin_json, spec};
 
 fn kit_ref(repo: &Path, version: &str) -> KitRef {
     KitRef {
@@ -215,7 +215,9 @@ async fn a_failing_git_command_names_the_command_and_stderr() {
 }
 
 fn make_kit_repo(dir: &Path) {
-    make_repo(dir, &[("VERSION", "one")]);
+    let manifest = plugin_json("1.0.0");
+    let manifest = (".claude-plugin/plugin.json", manifest.as_str());
+    make_repo(dir, &[("VERSION", "one"), manifest]);
     git(dir, &["tag", "v1"]);
     commit_files(dir, &[("VERSION", "two")], "two");
     git(dir, &["tag", "v2"]);
