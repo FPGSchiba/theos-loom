@@ -41,6 +41,13 @@ pub enum GateError {
     /// A refspec that git could take for an option, or an empty one.
     #[error("`{0}` is not a refspec")]
     BadRefspec(String),
+    /// Two tracked paths are one file on this file system (`config.env` and `Config.env` where
+    /// case does not count): writing both would keep one of them only.
+    #[error("two tracked paths map to one file: `{path}` is already written")]
+    PathClash {
+        /// The second of the two paths.
+        path: String,
+    },
     /// A component name that is not one folder name.
     #[error("`{0}` is not a component name usable as a folder")]
     BadComponent(String),

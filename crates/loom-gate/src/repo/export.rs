@@ -5,6 +5,8 @@
 //! `working-tree-encoding`, filters) can neither leave a file out nor change its bytes. A
 //! symbolic link is written as a file holding its target; a submodule has no files here.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
@@ -27,7 +29,7 @@ impl Checkout {
     ///
     /// # Errors
     /// [`GateError`] when git fails, a tracked path is not a relative path that stays inside
-    /// `into`, or a file can't be written.
+    /// `into`, two tracked paths are one file on this file system, or a file can't be written.
     pub async fn export_tree(&self, commit: &str, into: &Path) -> Result<(), GateError> {
         check_rev(commit)?;
         let listing = self
@@ -47,7 +49,7 @@ impl Checkout {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(io(parent))?;
             }
-            std::fs::write(&target, content).map_err(io(&target))?;
+            write_new(&target, &entry.path, content)?;
         }
         Ok(())
     }
@@ -155,6 +157,22 @@ fn target_path(into: &Path, path: &str) -> Result<PathBuf, GateError> {
     Ok(target)
 }
 
+/// Writes `content` to `target`, a file that must not exist yet: on a file system that folds
+/// case, `Config.env` after `config.env` would overwrite it and leave one unscanned.
+fn write_new(target: &Path, path: &str, content: &[u8]) -> Result<(), GateError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|source| match source.kind() {
+            std::io::ErrorKind::AlreadyExists => GateError::PathClash {
+                path: path.to_owned(),
+            },
+            _ => io(target)(source),
+        })?;
+    file.write_all(content).map_err(io(target))
+}
+
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> GateError + '_ {
     move |source| GateError::Io {
         path: path.display().to_string(),
@@ -206,6 +224,33 @@ mod tests {
             next_blob(b"bbb blob 1\nx\n", "aaa").is_err(),
             "another object"
         );
+    }
+
+    // AC: TU-06.2
+    #[test]
+    fn a_file_already_written_is_a_clash_not_overwritten() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = dir.path().join("config.env");
+        write_new(&first, "config.env", b"one").expect("first");
+        let error = write_new(&first, "config.env", b"two").expect_err("clash");
+        assert!(
+            matches!(&error, GateError::PathClash { path } if path == "config.env"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&first).expect("read"), b"one");
+
+        // Where case does not count, `Config.env` is the same file; where it does, both stay.
+        let second = dir.path().join("Config.env");
+        let folds_case = second.exists();
+        match write_new(&second, "Config.env", b"two") {
+            Err(GateError::PathClash { .. }) => assert!(folds_case),
+            Ok(()) => {
+                assert!(!folds_case);
+                assert_eq!(std::fs::read(&first).expect("read"), b"one");
+                assert_eq!(std::fs::read(&second).expect("read"), b"two");
+            }
+            Err(other) => panic!("{other}"),
+        }
     }
 
     // AC: TU-06.2
