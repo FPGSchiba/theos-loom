@@ -1124,7 +1124,9 @@ fn gitleaks_is_downloaded_and_verified_against_the_release_checksums() -> TestRe
     let step = &steps[4];
     assert_eq!(
         step["if"].as_str(),
-        Some("contains(inputs.parts, 'secrets')")
+        Some(
+            "contains(inputs.parts, 'secrets') || contains(inputs.parts, 'test') || contains(inputs.parts, 'coverage')"
+        )
     );
     assert_eq!(step["shell"].as_str(), Some("bash"));
     let command = step["run"].as_str().ok_or("no gitleaks command")?;
