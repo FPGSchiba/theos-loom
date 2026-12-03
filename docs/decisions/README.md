@@ -54,3 +54,7 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-01 | The implementer check fails without a task implementer and a per-task review in the dispatch log: [0038](0038-the-implementer-check-requires-subagents.md). |
 | 2026-12-01 | The implementer's hook classifies subagent starts by each template's opening phrase, not by prose marker lines: [0039](0039-dispatches-are-classified-by-opening-phrase.md). |
 | 2026-12-01 | An implementer's subagent starts are denied until it has loaded `loom-kit:subagent-driven-development`: [0040](0040-subagent-starts-wait-for-the-sdd-skill.md). |
+| 2026-12-03 | No stand-in decider in production; Loom v1.0.0 is all 20 phases, and Loom builds the rest of itself before the editor: [0043](0043-loom-v1-is-all-twenty-phases.md). |
+| 2026-12-03 | Two private sandbox repos on GitHub for live end-to-end tests: [0044](0044-github-sandbox-repos.md). |
+| 2026-12-03 | Loom runs ready backlog stories, without an epic: [0045](0045-backlog-stories-run.md). |
+| 2026-12-03 | A reconciler drives the loop; every design lists its decisions: [0046](0046-reconciler-and-decisions-in-the-design.md). |
