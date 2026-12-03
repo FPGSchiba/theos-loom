@@ -9,6 +9,7 @@ use clap::Parser;
 use gate_fixture::{Repo, Res, deps, facts};
 use loom::cli::{Cli, Command, ContractArgs};
 use loom::contract_cmd;
+use loom::gate_deps::NoStore;
 use loom_gate::report::Report;
 use loom_gate::testing::FakeGithub;
 
@@ -100,5 +101,27 @@ async fn contract_cli_without_app_config_exits_2() -> Res<()> {
         message.contains("acme/pass") && message.contains("LOOM_GITHUB_APP_ID"),
         "{message}"
     );
+    Ok(())
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn contract_cli_with_a_plan_needs_no_state_store() -> Res<()> {
+    // The contract's R4 reads the PR's story, not the merged stories.
+    let repo = Repo::pass()?;
+    let pr = repo.with_claude_md_pr()?;
+    let github = Arc::new(FakeGithub::default().with_pr(pr));
+    let data = tempfile::tempdir()?;
+    let mut d = deps(&repo, &github, data.path());
+    d.merged = Arc::new(NoStore);
+    let plan = gate_fixture::planning_root();
+    let plan = plan.to_string_lossy().into_owned();
+    let argv = ["loom", "contract", "pass", "1", "--plan", plan.as_str()];
+    let Some(Command::Contract(a)) = Cli::try_parse_from(argv)?.command else {
+        return Err("not a contract".into());
+    };
+    let mut out = Vec::new();
+    let code = contract_cmd::run(&a, &d, &mut out).await?;
+    assert_eq!(code, 1, "{}", String::from_utf8_lossy(&out));
     Ok(())
 }

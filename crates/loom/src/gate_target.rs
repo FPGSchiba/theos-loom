@@ -5,6 +5,7 @@
 //! default branch is the one the clone's `HEAD` names (what GitHub gave as the default branch
 //! when the clone was made).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -119,21 +120,36 @@ pub fn project_of(plan: &PlanningRepo) -> Option<String> {
     plan.settings.as_ref().map(|s| s.project.id.clone())
 }
 
-/// What R4 and R7 need of the planning repo, with the merged stories from `deps`.
+/// Whether a command reads R4's merged stories from the state store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergedStoriesNeed {
+    /// The audit: every criterion of a merged story needs a tag.
+    Read,
+    /// The contract: its R4 reads the PR's story only; the set stays empty.
+    NotNeeded,
+}
+
+/// What R4 and R7 need of the planning repo, with the merged stories from `deps` when `need`
+/// says so.
 ///
 /// # Errors
-/// The plan has no readable `loom.toml`, or the merged stories can't be read.
+/// The plan has no readable `loom.toml`, or the merged stories can't be read (among them: no
+/// state store is configured).
 pub async fn plan_context<'a>(
     plan: Option<&'a PlanningRepo>,
     target: &Target,
     deps: &Deps,
+    need: MergedStoriesNeed,
 ) -> Result<Option<PlanContext<'a>>> {
     let (Some(repo), Some(component)) = (plan, &target.component) else {
         return Ok(None);
     };
     let project =
         project_of(repo).ok_or_else(|| anyhow!("the planning repo has no readable loom.toml"))?;
-    let merged_stories = deps.merged.merged(&project, component).await?;
+    let merged_stories = match need {
+        MergedStoriesNeed::Read => deps.merged.merged(&project, component).await?,
+        MergedStoriesNeed::NotNeeded => BTreeSet::new(),
+    };
     Ok(Some(PlanContext {
         repo,
         component: component.clone(),

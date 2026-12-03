@@ -11,7 +11,9 @@ use loom_plan::PlanningRepo;
 use crate::cli::AuditArgs;
 use crate::gate_config::GateConfig;
 use crate::gate_deps::Deps;
-use crate::gate_target::{Target, default_branch, open, plan_context, read_plan, resolve};
+use crate::gate_target::{
+    MergedStoriesNeed, Target, default_branch, open, plan_context, read_plan, resolve,
+};
 
 /// Exit code: no rule fails.
 pub const OK: u8 = 0;
@@ -78,7 +80,7 @@ pub async fn audit(plan: Option<&PlanningRepo>, target: &Target, deps: &Deps) ->
     async {
         let checkout = open(target, deps).await?;
         let branch = default_branch(target, &checkout).await?;
-        let context = plan_context(plan, target, deps).await?;
+        let context = plan_context(plan, target, deps, MergedStoriesNeed::Read).await?;
         let input = build_audit_input(
             &checkout,
             &target.repo,

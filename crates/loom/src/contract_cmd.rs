@@ -8,7 +8,7 @@ use loom_gate::contract::{build_input, evaluate, post};
 use crate::cli::ContractArgs;
 use crate::gate_config::GateConfig;
 use crate::gate_deps::Deps;
-use crate::gate_target::{open, plan_context, read_plan, resolve};
+use crate::gate_target::{MergedStoriesNeed, open, plan_context, read_plan, resolve};
 
 /// Exit code: no rule fails.
 pub const OK: u8 = 0;
@@ -47,7 +47,8 @@ pub async fn run(args: &ContractArgs, deps: &Deps, out: &mut impl Write) -> Resu
     let target = resolve(&args.repo, plan.as_ref())?;
     let (report, head_sha) = async {
         let checkout = open(&target, deps).await?;
-        let context = plan_context(plan.as_ref(), &target, deps).await?;
+        let context =
+            plan_context(plan.as_ref(), &target, deps, MergedStoriesNeed::NotNeeded).await?;
         let input = build_input(
             &checkout,
             deps.github.as_ref(),

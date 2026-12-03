@@ -1,14 +1,15 @@
 //! Fixture repositories for the `loom audit` and `loom contract` tests: the passing repository
 //! of `loom-gate`'s fixtures as a real git repository, and a pull request on it.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use loom::gate_deps::{Deps, NoStore};
+use loom::gate_deps::{Deps, MergedStories};
 use loom_gate::audit::SecretScan;
-use loom_gate::ports::{GithubFacts, PullRequestFacts};
+use loom_gate::ports::{BoxFuture, GithubFacts, PortError, PullRequestFacts};
 use loom_gate::testing::{FakeApprovals, FakeGithub, FakeRuns};
 
 pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -110,6 +111,19 @@ pub fn facts() -> Res<GithubFacts> {
     Ok(toml::from_str(&text)?)
 }
 
+/// A state store in which no story of any component is merged.
+pub struct NoMergedStories;
+
+impl MergedStories for NoMergedStories {
+    fn merged<'a>(
+        &'a self,
+        _project: &'a str,
+        _component: &'a str,
+    ) -> BoxFuture<'a, Result<BTreeSet<String>, PortError>> {
+        Box::pin(async { Ok(BTreeSet::new()) })
+    }
+}
+
 /// Dependencies with fakes; clones come from `repo` and the data folder is `data`.
 pub fn deps(repo: &Repo, github: &Arc<FakeGithub>, data: &Path) -> Deps {
     Deps {
@@ -117,7 +131,7 @@ pub fn deps(repo: &Repo, github: &Arc<FakeGithub>, data: &Path) -> Deps {
         poster: github.clone(),
         runs: Arc::new(FakeRuns::none()),
         approvals: Arc::new(FakeApprovals::none()),
-        merged: Arc::new(NoStore),
+        merged: Arc::new(NoMergedStories),
         app_id: APP_ID,
         secret_scan: SecretScan::from_path(),
         data_dir: data.to_path_buf(),

@@ -9,6 +9,7 @@ use clap::Parser;
 use gate_fixture::{Repo, Res, deps, facts};
 use loom::audit_cmd;
 use loom::cli::{AuditArgs, Cli, Command};
+use loom::gate_deps::NoStore;
 use loom_gate::audit::AUDIT_RULES;
 use loom_gate::ports::GithubError;
 use loom_gate::testing::FakeGithub;
@@ -137,6 +138,32 @@ async fn audit_cli_with_a_plan_reads_the_component() -> Res<()> {
     let err = audit_cmd::run(&a, &d, &mut Vec::new()).await;
     let message = format!("{:#}", err.err().ok_or("expected an error")?);
     assert!(message.contains("nope"), "{message}");
+    Ok(())
+}
+
+// AC: TU-06.2
+#[tokio::test]
+async fn audit_cli_with_a_plan_and_no_state_store_fails_instead_of_skipping_r4() -> Res<()> {
+    let repo = Repo::pass()?;
+    let plan = gate_fixture::planning_root();
+    let plan = plan.to_string_lossy().into_owned();
+    let data = tempfile::tempdir()?;
+    let github = Arc::new(FakeGithub::with_facts(facts()?));
+    let mut d = deps(&repo, &github, data.path());
+    d.merged = Arc::new(NoStore);
+    let a = parse(&["loom", "audit", "pass", "--plan", plan.as_str()])?;
+    let mut out = Vec::new();
+    let err = audit_cmd::run(&a, &d, &mut out).await;
+    let message = format!("{:#}", err.err().ok_or("expected an error, not a report")?);
+    assert!(
+        message.contains("LOOM_DATABASE_URL") && message.contains("R4"),
+        "{message}"
+    );
+    assert!(
+        out.is_empty(),
+        "no report: {}",
+        String::from_utf8_lossy(&out)
+    );
     Ok(())
 }
 

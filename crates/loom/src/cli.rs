@@ -32,7 +32,8 @@ pub enum Command {
 }
 
 /// The arguments of `loom audit`. The Loom GitHub App comes from `LOOM_GITHUB_APP_ID` and
-/// `LOOM_GITHUB_APP_KEY_FILE`; the stories R4 reads come from `LOOM_DATABASE_URL` when it is set.
+/// `LOOM_GITHUB_APP_KEY_FILE`; with `--plan`, R4's merged stories come from `LOOM_DATABASE_URL`,
+/// which is then required.
 #[derive(Debug, Clone, Args)]
 pub struct AuditArgs {
     /// A component id when `--plan` is given, else `owner/name`.

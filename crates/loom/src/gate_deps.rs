@@ -16,8 +16,8 @@ use loom_store::state::StateStore;
 
 use crate::gate_config::GateConfig;
 
-/// The environment variable of the PostgreSQL database that holds Loom's state. When it is set,
-/// `--plan` fills R4's merged stories from it; when it is not, the set is empty.
+/// The environment variable of the PostgreSQL database that holds Loom's state. `loom audit
+/// --plan` reads R4's merged stories from it, and fails without it rather than skip them.
 pub const DATABASE_URL_VAR: &str = "LOOM_DATABASE_URL";
 
 /// Everything the two commands reach outside the process.
@@ -87,7 +87,8 @@ pub trait MergedStories: Send + Sync {
     ) -> BoxFuture<'a, Result<BTreeSet<String>, PortError>>;
 }
 
-/// No state store is configured: no story counts as merged, which the log says.
+/// No state store is configured: asking for the merged stories is an error, so R4 never passes
+/// with its merged stories unchecked.
 #[derive(Debug, Clone, Copy)]
 pub struct NoStore;
 
@@ -98,10 +99,9 @@ impl MergedStories for NoStore {
         _component: &'a str,
     ) -> BoxFuture<'a, Result<BTreeSet<String>, PortError>> {
         Box::pin(async {
-            tracing::warn!(
-                "{DATABASE_URL_VAR} is not set: R4's check of merged stories had no store"
-            );
-            Ok(BTreeSet::new())
+            Err(PortError::Unavailable(format!(
+                "{DATABASE_URL_VAR} is required to check R4's merged stories"
+            )))
         })
     }
 }

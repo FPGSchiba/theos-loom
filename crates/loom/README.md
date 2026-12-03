@@ -96,8 +96,9 @@ the check run `loom-contract` only with `--post`.
 
 There is no config file (R-v). The Loom GitHub App comes from the environment (R-r):
 `LOOM_GITHUB_APP_ID` and `LOOM_GITHUB_APP_KEY_FILE` (the path of the key, see
-[`loom-gate`](../loom-gate/README.md)). With `--plan`, R4's merged stories come from the state
-store when `LOOM_DATABASE_URL` is set; without it the set is empty and the log says so.
+[`loom-gate`](../loom-gate/README.md)). With `--plan`, `loom audit` reads R4's merged stories
+from the state store at `LOOM_DATABASE_URL`; without it the audit stops with exit 2 and says so,
+rather than pass R4 with those stories unchecked. `loom contract` doesn't read them.
 Until P05 and P07 there are no run records and no approvals: every PR is treated as having no
 run, and none is approved. Exit codes: 0 no rule fails, 1 a rule fails, 2 the repository, the
 plan or GitHub can't be read, the App is not installed on the repository or its key file is
