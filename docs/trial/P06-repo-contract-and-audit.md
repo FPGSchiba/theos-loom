@@ -64,7 +64,7 @@ Questions to the decider (Jann) during implementation:
 
 Status when the session stopped (3 Dec 2026): round 2's fixes and two reworded round 1 commit
 messages (Jann allowed the force-push; tree unchanged, backup `backup/p06-pre-round2-reword`) are
-local only, not pushed. To do: run `cargo xtask gate` in full, force-push with lease, fix round 3,
+local only, not pushed. The local gate on the local head: deny, test and coverage FAIL. deny is the yanked crate below. test is one failing test, `loom::crash killed_at_every_point_ends_like_the_reference` (about 120 s; 1564 of 1565 pass); not yet known whether it is a flake or comes from round 2. To do: find out why that test fails, run `cargo xtask gate` in full, force-push with lease, fix round 3,
 then a round 4 reviewer. Also: change "decision 0039" for the App client to 0043 in the plan and
 this record (PR #34 was renumbered); `cargo deny` flags the yanked `pin-project-lite` 0.2.18,
 which `main` has too (separate fix PR). The PR touches `docs/plans` and `docs/trial`, which are
