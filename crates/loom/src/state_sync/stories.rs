@@ -38,6 +38,8 @@ pub(super) struct StoryWork {
     found: Vec<(i64, String, String)>,
     /// Stories whose file on `main` is already the dropped text.
     found_dropped: Vec<i64>,
+    /// Stories closed as passed that never reached `main`: nothing to drop.
+    settled: Vec<i64>,
 }
 
 impl StoryWork {
@@ -57,6 +59,9 @@ impl StoryWork {
         for story in store.to_push(project).await? {
             candidates.push(story_path(&story.component.component, story.kind, 1));
             work.plan_push(clone, story, &mut taken).await?;
+        }
+        for story in store.passed_unpushed(project).await? {
+            work.plan_unrecorded(clone, story, &mut candidates).await?;
         }
         let to_drop = store.to_drop(project).await?;
         let recorded: Vec<String> = to_drop.iter().filter_map(|s| s.path.clone()).collect();
@@ -113,6 +118,29 @@ impl StoryWork {
             }
         }
         Ok(())
+    }
+
+    /// A story closed as passed whose push was never recorded: when a push of it reached `main`
+    /// before Loom stopped, it is recorded as found and dropped like any pushed story; otherwise
+    /// it never reached git and is settled.
+    async fn plan_unrecorded(
+        &mut self,
+        clone: &Path,
+        story: ComplianceStory,
+        candidates: &mut Vec<String>,
+    ) -> Result<(), SyncError> {
+        let Some((path, blob)) = find_pushed(clone, &story).await? else {
+            self.settled.push(story.id);
+            return Ok(());
+        };
+        candidates.push(path.clone());
+        self.found.push((story.id, path.clone(), blob.clone()));
+        let pushed = ComplianceStory {
+            path: Some(path),
+            blob: Some(blob),
+            ..story
+        };
+        self.plan_drop(clone, pushed).await
     }
 
     async fn plan_drop(&mut self, clone: &Path, story: ComplianceStory) -> Result<(), SyncError> {
@@ -199,6 +227,9 @@ impl StoryWork {
         for id in &self.found_dropped {
             store.mark_dropped(*id).await?;
         }
+        for id in &self.settled {
+            store.settle_unpushed(*id).await?;
+        }
         if pushed {
             for added in &self.added {
                 let blob = git_ops::hash_object(clone, &added.path).await?;
@@ -212,4 +243,31 @@ impl StoryWork {
         }
         Ok(())
     }
+}
+
+/// The path and blob of the file on `main` that holds `story`'s recorded text, at one of the
+/// story's paths: Loom's own push of it. `None` when the paths run out before one holds it.
+///
+/// # Errors
+/// Git errors.
+async fn find_pushed(
+    clone: &Path,
+    story: &ComplianceStory,
+) -> Result<Option<(String, String)>, SyncError> {
+    for n in 1u32.. {
+        let path = story_path(&story.component.component, story.kind, n);
+        if !is_story_path(&path) {
+            return Ok(None);
+        }
+        match git_ops::show_at_head(clone, &path).await? {
+            None => return Ok(None),
+            Some(bytes) if String::from_utf8_lossy(&bytes) == story.text => {
+                return Ok(git_ops::blob_at_head(clone, &path)
+                    .await?
+                    .map(|blob| (path, blob)));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(None)
 }

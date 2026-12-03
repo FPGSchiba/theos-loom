@@ -322,3 +322,50 @@ async fn to_drop_lists_passed_pushed_stories_only() {
     assert_eq!(store.to_drop(PROJECT).await.unwrap(), []);
     db.drop_db().await.unwrap();
 }
+
+// AC: TU-06.4
+#[tokio::test]
+async fn passed_unpushed_lists_stories_whose_push_was_never_recorded() {
+    let db = TestDb::create().await.unwrap();
+    let store = ComponentStore::new(db.pool().clone());
+    let mut ids = Vec::new();
+    for name in ["a", "b", "c", "d"] {
+        let s = store
+            .open_story(&story(name, StoryKind::Files, name))
+            .await
+            .unwrap();
+        ids.push(s.id);
+    }
+    let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
+    // a, b: passed, not pushed -> listed. c: passed and pushed. d: final, not pushed.
+    store.mark_pushed(c, "p", "blob").await.unwrap();
+    store.close(a, StoryClose::Passed).await.unwrap();
+    store.close(b, StoryClose::Passed).await.unwrap();
+    store.close(c, StoryClose::Passed).await.unwrap();
+    store.close(d, StoryClose::Final).await.unwrap();
+    let list = store.passed_unpushed(PROJECT).await.unwrap();
+    assert_eq!(list.iter().map(|s| s.id).collect::<Vec<_>>(), vec![a, b]);
+    assert_eq!(store.passed_unpushed("elsewhere").await.unwrap(), []);
+
+    // a was pushed after all: recorded now, it is one to drop.
+    store.mark_pushed(a, "p", "blob").await.unwrap();
+    let to_drop: Vec<i64> = store
+        .to_drop(PROJECT)
+        .await
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(to_drop, vec![a, c]);
+    // b never reached git: settled, it is listed no more.
+    store.settle_unpushed(b).await.unwrap();
+    assert_eq!(store.passed_unpushed(PROJECT).await.unwrap(), []);
+    for not_passed_unpushed in [c, d] {
+        let err = store
+            .settle_unpushed(not_passed_unpushed)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::NoSuchStory { .. }), "{err:?}");
+    }
+    db.drop_db().await.unwrap();
+}

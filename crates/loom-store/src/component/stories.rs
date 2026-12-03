@@ -223,6 +223,39 @@ impl ComponentStore {
         )
     }
 
+    /// The stories of a project closed as passed whose push was never recorded and that are not
+    /// settled yet: a push may have reached git before Loom stopped, so the state sync looks
+    /// for their files once.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for an unreadable row; database errors.
+    pub async fn passed_unpushed(&self, project: &str) -> Result<Vec<ComplianceStory>, StoreError> {
+        collect(
+            sqlx::query_as(&format!(
+                "select {COLUMNS} from compliance_stories \
+                 where project = $1 and closed = 'passed' and pushed_at is null \
+                 and not dropped_in_git order by id"
+            ))
+            .bind(project)
+            .fetch_all(&self.pool)
+            .await?,
+        )
+    }
+
+    /// Records that a story closed as passed never reached git, so git needs nothing of it.
+    ///
+    /// # Errors
+    /// [`StoreError::NoSuchStory`] when it does not exist, is not closed as passed or was
+    /// pushed; database errors.
+    pub async fn settle_unpushed(&self, id: i64) -> Result<(), StoreError> {
+        let query = sqlx::query(
+            "update compliance_stories set dropped_in_git = true \
+             where id = $1 and closed = 'passed' and pushed_at is null",
+        )
+        .bind(id);
+        update_one(&self.pool, id, query).await
+    }
+
     /// Records that Loom set `status: dropped` in git for the story.
     ///
     /// # Errors

@@ -88,7 +88,8 @@ pub struct ComplianceStory {
     pub pushed_at: Option<OffsetDateTime>,
     /// How it ended; `None` while open.
     pub closed: Option<StoryClose>,
-    /// Whether Loom set `status: dropped` in git.
+    /// Whether git needs nothing more of the story: Loom set `status: dropped` in git, or the
+    /// story was closed as passed without ever reaching git.
     pub dropped_in_git: bool,
 }
 

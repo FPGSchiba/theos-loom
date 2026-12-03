@@ -203,6 +203,41 @@ async fn flush_drops_untouched_passed_story() -> TestResult {
 
 // AC: TU-06.4
 #[tokio::test]
+async fn flush_drops_a_passed_story_whose_push_was_never_recorded() -> TestResult {
+    let f = fixture().await?;
+    let story = record(&f, STORY_TEXT).await?;
+    // Loom pushed the story and stopped before recording it; then an audit passed.
+    f.world.jann_pushes(&[(FIRST, Some(STORY_TEXT))])?;
+    f.components.close(story.id, StoryClose::Passed).await?;
+
+    f.sync.flush().await?;
+
+    let text = f.world.show(FIRST)?;
+    assert!(text.contains("\nstatus: dropped\n"), "{text}");
+    assert_eq!(f.components.passed_unpushed(PROJECT).await?, []);
+    assert_eq!(f.components.to_drop(PROJECT).await?, []);
+    assert_eq!(f.sync.flush().await?, FlushOutcome::Unchanged);
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn flush_settles_a_passed_story_that_never_reached_git() -> TestResult {
+    let f = fixture().await?;
+    let story = record(&f, STORY_TEXT).await?;
+    f.components.close(story.id, StoryClose::Passed).await?;
+    let base = f.world.head()?;
+
+    assert_eq!(f.sync.flush().await?, FlushOutcome::Unchanged);
+
+    assert_eq!(f.world.head()?, base);
+    assert!(!remote_has(&f.world, FIRST));
+    assert_eq!(f.components.passed_unpushed(PROJECT).await?, []);
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
 async fn flush_leaves_a_story_jann_edited() -> TestResult {
     let f = fixture().await?;
     let (_, _) = pushed_and_passed(&f).await?;
