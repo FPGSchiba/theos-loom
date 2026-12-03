@@ -86,7 +86,7 @@ line carrying the error, never a silent allow. One module per event.
 | Event | Does | Prints |
 | --- | --- | --- |
 | `SessionStart` | puts the kit's `overlay/common.md` and `overlay/<role>.md`, the brief's summary and the kit's version in as context (cut to Claude Code's 10 000 character limit, the overlay first) | `hookSpecificOutput.additionalContext` |
-| `PreToolUse` | denies `WORKER_DISALLOWED_TOOLS` (pointing at `ask_decider`), a `Skill` of a removed skill (with `LOOM_POINTER`), and in the implementer role a subagent start built from the final-reviewer template; logs every implementer subagent start | `permissionDecision: deny` with a reason |
+| `PreToolUse` | denies `WORKER_DISALLOWED_TOOLS` (pointing at `ask_decider`), a `Skill` of a removed skill (with `LOOM_POINTER`), and in the implementer role a subagent start built from the final-reviewer template, and every subagent start until the worker has loaded the skill `loom-kit:subagent-driven-development` (decision 0040); logs every implementer subagent start and that skill load | `permissionDecision: deny` with a reason |
 | `Stop` | runs the role's check (below); a failure blocks the end and lists the failures. A slicer's hook first runs `keys::assign` on the output directory | `decision: block` with a reason |
 
 The stop hook must not loop: blocks are counted in `<git dir>/loom/stop-blocks` of the work tree
@@ -104,7 +104,7 @@ path outside the work tree, `git` or `gh` not running). `loom kit check` prints 
 | Role | Passes when |
 | --- | --- |
 | refiner (R-k) | the design and plan files of the brief exist and are committed, and the plan quotes every criterion `<id> <text>` verbatim (line ends, trailing whitespace and indentation are normalised) |
-| implementer (R-l, R-u) | no uncommitted changes, `@{u}` equals `HEAD`, an open pull request for the branch (`gh pr view --json state,headRefName`), and no allowed final-reviewer start in the dispatch log. The note reads `per-task reviews: <n>, final review: none, <b> blocked, other: <o>` |
+| implementer (R-l, R-u) | no uncommitted changes, `@{u}` equals `HEAD`, an open pull request for the branch (`gh pr view --json state,headRefName`), at least one allowed task-implementer start and one allowed task-reviewer or re-review start in the dispatch log (decision 0038), and no allowed final-reviewer start. The note reads `per-task reviews: <n>, final review: none, <b> blocked, other: <o>` |
 | slicer (R-m) | the output directory (the planning copy) is a valid planning tree, every new story of the brief's epic that is not dropped has a `key` and says `origin: sliced`, and no new story sits outside that epic |
 
 `run_with` takes the pull request lookup as an argument: the one seam, so tests need no `gh`.
@@ -114,11 +114,21 @@ path outside the work tree, `git` or `gh` not running). `loom kit check` prints 
 The implementer's subagent starts are logged to `<git dir>/loom/dispatches.jsonl` (never
 committed): the role, the template, whether the hook allowed it, and the time. `dispatch::classify`
 tells which of the four superpowers prompt templates (`task-implementer`, `task-reviewer`,
-`re-review`, `final-reviewer`, else `other`) a subagent prompt was built from, by two marker lines
-per template that `Markers` reads from the kit's own copy of the template at run time: the lines
-under `prompt: |` of the first fenced block, trimmed, without `[placeholder]` lines, lines under
-30 characters, list items and headings, and lines another template shares. A template with no
-marker left is an error. Only the final reviewer is denied.
+`re-review`, `final-reviewer`, else `other`) a subagent prompt was built from, by the template's opening phrase, which `Openings`
+derives from the kit's own copy of the template at run time (decision 0039): the first line under
+`prompt: |` of the first fenced block, cut at the first `:`, `.`, `,` or `;`, at a word with `[`
+and at a single upper-case letter (`You are implementing Task`). A prompt matches when it holds
+the phrase, compared lower-cased with every run of whitespace as one space, so the controller's
+hard wraps and condensed prose do not matter. A phrase of fewer than three words, or two phrases
+where one holds the other, is an error. Only the final reviewer is denied, and before the skill
+below is loaded every start is.
+
+The skill gate (decision 0040): when the implementer calls the skill `subagent-driven-development`
+of the kit (`loom-kit:subagent-driven-development` or the bare name), the hook appends
+`{"role","skill","at"}` to `<git dir>/loom/skills.jsonl` (never committed). Until that record
+exists, every implementer `Agent`/`Task` start is denied ("load the skill ... first") and is
+still logged to the dispatch log as `allowed: false` with its classified template. A failed write
+of the skills log is a denial. The refiner, the slicer and a run without a role are not gated.
 
 ### Provisioning
 
@@ -242,3 +252,7 @@ What it builds and mounts:
   `/tmp` and point `origin` at it (`git init --bare` and `git remote set-url`). The push and the
   stop hook's "pushed" check then work against that repository. The prompt, not the runtime, does
   this: a model that skips the step fails the PR check, which is a finding about the prompt.
+  Beyond that step the prompt only names the role and the story; how to build, review and
+  finish comes from the kit's rules, as in a real run. (An earlier prompt spelled out
+  "implement, commit, push, open a PR", and the model followed that recipe instead of the
+  role's subagent-driven-development.)

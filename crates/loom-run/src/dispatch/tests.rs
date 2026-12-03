@@ -63,67 +63,168 @@ fn filled(template: Template) -> String {
     out
 }
 
-fn markers() -> Markers {
-    Markers::from_kit(&kit()).unwrap()
+fn openings() -> Openings {
+    Openings::from_kit(&kit()).unwrap()
 }
 
+// AC: TU-04.6
+#[test]
+fn the_four_phrases_are_derived_from_the_templates() {
+    let openings = openings();
+    for (template, phrase) in [
+        (Template::TaskImplementer, "you are implementing task"),
+        (
+            Template::TaskReviewer,
+            "you are reviewing one task's implementation",
+        ),
+        (
+            Template::ReReview,
+            "you are re-reviewing one task's fix round",
+        ),
+        (
+            Template::FinalReviewer,
+            "you are a senior code reviewer with expertise in software architecture",
+        ),
+    ] {
+        assert_eq!(openings.of(template), Some(phrase), "{template:?}");
+    }
+    assert_eq!(openings.of(Template::Other), None);
+}
+
+/// A template text whose prompt block starts with `first`.
+fn template_text(first: &str) -> String {
+    format!(
+        "```
+Subagent:
+  prompt: |
+
+    {first}
+    more text
+```
+"
+    )
+}
+
+// AC: TU-04.6
+#[test]
+fn the_phrase_is_cut_at_punctuation_a_placeholder_or_a_single_capital() {
+    for (first, phrase) in [
+        ("You are doing a thing: and more", "You are doing a thing"),
+        ("You are doing a thing. And more", "You are doing a thing"),
+        ("You are doing a thing, and more", "You are doing a thing"),
+        ("You are doing a thing; and more", "You are doing a thing"),
+        ("You are doing [the thing] now", "You are doing"),
+        ("You are doing Task N: x", "You are doing Task"),
+        ("You are doing Task N now", "You are doing Task"),
+        ("You are doing IT work", "You are doing IT work"),
+    ] {
+        assert_eq!(
+            openings::opening_phrase(&template_text(first)).as_deref(),
+            Some(phrase),
+            "{first}"
+        );
+    }
+}
+
+// AC: TU-04.6
+#[test]
+fn a_phrase_of_fewer_than_three_words_is_refused() {
+    let dir = kit_with(&template_text("You are: here"));
+    let err = Openings::from_kit(dir.path()).unwrap_err();
+    assert!(matches!(err, DispatchError::TooShort { .. }), "{err}");
+}
+
+// AC: TU-04.6
+#[test]
+fn equal_or_containing_phrases_are_refused() {
+    let dir = kit_with(&template_text("You are doing a thing."));
+    let err = Openings::from_kit(dir.path()).unwrap_err();
+    assert!(matches!(err, DispatchError::Overlap { .. }), "{err}");
+
+    let dir = kit_with(&template_text("You are doing a thing."));
+    let path = dir.path().join(
+        template_file(Template::FinalReviewer)
+            .strip_prefix(kit())
+            .unwrap(),
+    );
+    fs::write(path, template_text("You are doing a thing and more.")).unwrap();
+    let err = Openings::from_kit(dir.path()).unwrap_err();
+    assert!(matches!(err, DispatchError::Overlap { .. }), "{err}");
+}
+
+// AC: TU-04.6
 #[test]
 fn each_filled_template_classifies_to_itself() {
-    let markers = markers();
+    let openings = openings();
     for template in ALL {
-        assert_eq!(classify(&filled(template), &markers), template);
+        assert_eq!(classify(&filled(template), &openings), template);
     }
 }
 
+// AC: TU-04.6
 #[test]
-fn the_markers_are_distinct_and_fixed_lines() {
-    let markers = markers();
-    for template in ALL {
-        let own = markers.of(template);
-        assert_eq!(own.len(), 2, "{template:?}");
-        assert!(
-            own.iter()
-                .all(|m| !m.starts_with("description:") && !m.starts_with('-'))
-        );
-        for marker in own {
-            assert!(!marker.contains('['), "{marker}");
-            for other in ALL.into_iter().filter(|o| *o != template) {
-                assert!(!markers.of(other).contains(marker), "{marker}");
-            }
-        }
-    }
-    assert_eq!(markers.of(Template::Other), &[] as &[String]);
+fn real_condensed_prompts_are_matched() {
+    let openings = openings();
+    let implementer = "You are implementing Task 1: `cart.sh add ITEM`
+
+        ## Task
+Read the brief at /tmp/brief.md and implement it.
+";
+    let reviewer = "You are reviewing one task's implementation: first spec compliance, then code         quality. Task-scoped gate, not a merge review.
+
+Brief: /tmp/brief.md
+Diff: /tmp/d.diff
+";
+    assert_eq!(classify(implementer, &openings), Template::TaskImplementer);
+    assert_eq!(classify(reviewer, &openings), Template::TaskReviewer);
 }
 
+// AC: TU-04.6
 #[test]
-fn crlf_and_extra_indentation_do_not_matter() {
-    let markers = markers();
-    for template in ALL {
-        let prompt = filled(template)
-            .lines()
-            .map(|line| format!("      {line}"))
-            .collect::<Vec<_>>()
-            .join("\r\n");
-        assert_eq!(classify(&prompt, &markers), template);
-    }
+fn a_line_break_inside_the_phrase_and_other_case_still_match() {
+    let openings = openings();
+    assert_eq!(
+        classify(
+            "YOU ARE reviewing one
+   task's
+implementation: go",
+            &openings
+        ),
+        Template::TaskReviewer
+    );
+    assert_eq!(
+        classify("you are RE-REVIEWING one task's fix round.", &openings),
+        Template::ReReview
+    );
+    // CRLF line ends and extra indentation, as a prompt written on Windows or indented in YAML.
+    assert_eq!(
+        classify(
+            "  You are\r\n      implementing Task 2: count\r\n",
+            &openings
+        ),
+        Template::TaskImplementer
+    );
 }
 
+// AC: TU-04.6
 #[test]
 fn the_final_reviewer_wins_when_a_prompt_holds_two_templates() {
     let prompt = format!(
-        "{}\n{}",
+        "{}
+{}",
         filled(Template::TaskReviewer),
         filled(Template::FinalReviewer)
     );
-    assert_eq!(classify(&prompt, &markers()), Template::FinalReviewer);
+    assert_eq!(classify(&prompt, &openings()), Template::FinalReviewer);
 }
 
+// AC: TU-04.6
 #[test]
 fn an_unrelated_prompt_is_other() {
-    let markers = markers();
-    assert_eq!(classify("", &markers), Template::Other);
+    let openings = openings();
+    assert_eq!(classify("", &openings), Template::Other);
     assert_eq!(
-        classify("Review the whole branch and report problems.", &markers),
+        classify("Review the whole branch and report problems.", &openings),
         Template::Other
     );
 }
@@ -131,7 +232,7 @@ fn an_unrelated_prompt_is_other() {
 #[test]
 fn a_missing_template_is_an_error() {
     let kit_dir = tempfile::tempdir().unwrap();
-    let err = Markers::from_kit(kit_dir.path()).unwrap_err();
+    let err = Openings::from_kit(kit_dir.path()).unwrap_err();
     assert!(matches!(err, DispatchError::Read { .. }), "{err}");
 }
 
@@ -149,17 +250,9 @@ fn kit_with(body: &str) -> tempfile::TempDir {
 }
 
 #[test]
-fn identical_templates_have_no_distinct_marker() {
-    let dir =
-        kit_with("```\n  prompt: |\n    This line is long enough to be a marker line.\n```\n");
-    let err = Markers::from_kit(dir.path()).unwrap_err();
-    assert!(matches!(err, DispatchError::NoMarker(_)), "{err}");
-}
-
-#[test]
 fn a_template_without_a_prompt_block_is_an_error() {
     let dir = kit_with("No fence in here.\n");
-    let err = Markers::from_kit(dir.path()).unwrap_err();
+    let err = Openings::from_kit(dir.path()).unwrap_err();
     assert!(matches!(err, DispatchError::NoPrompt(_)), "{err}");
 }
 

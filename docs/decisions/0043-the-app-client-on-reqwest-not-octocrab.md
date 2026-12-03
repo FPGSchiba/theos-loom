@@ -1,4 +1,4 @@
-# 0039 · The App client is built on `reqwest` and `jsonwebtoken` 9, not `octocrab`
+# 0043 · The App client is built on `reqwest` and `jsonwebtoken` 9, not `octocrab`
 
 Date: 1 Dec 2026 · Decided by: Jann · Surfaced by: P06 implementation (plan risk 2)
 
