@@ -1,5 +1,6 @@
 //! R8 (contract side): the title and every commit are Conventional Commits, and a Loom PR's
 //! commits and body carry the trailers of its run (ruling R-k).
+//! Merge commits are not judged: the input's commit list leaves them out (decision 0041).
 
 use git_conventional::Commit;
 

@@ -36,7 +36,8 @@ pub struct ContractInput {
     /// The paths that differ between the merge base and the head; a rename is a deletion and an
     /// addition.
     pub changes: Vec<Change>,
-    /// The commits between the merge base and the head, oldest first.
+    /// The commits between the merge base and the head, oldest first, without merge commits
+    /// (decision 0041).
     pub commits: Vec<CommitInfo>,
     /// The `.loom/` files of the PR's base (§5.3): a PR is never judged by rules it changes.
     pub base_loom: LoomFiles,

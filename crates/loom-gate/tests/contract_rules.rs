@@ -137,6 +137,51 @@ impl Case {
         Ok(())
     }
 
+    /// Moves `main` on by one empty commit and merges it into the head the way GitHub's "Update
+    /// branch" does: a merge commit with git's own message, which is no Conventional Commit and
+    /// carries no trailers. The PR's base becomes the new `main`.
+    async fn merge_main_into_head(&mut self) -> TestResult {
+        let repo = &self.fixture.path;
+        let identity = [
+            "-c",
+            "user.name=Loom Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+        ];
+        let tree = format!("{}^{{tree}}", self.pr.base_sha);
+        let mut args = identity.to_vec();
+        args.extend([
+            "commit-tree",
+            &tree,
+            "-p",
+            &self.pr.base_sha,
+            "-m",
+            "chore: on main",
+        ]);
+        let main = git::run_str(Some(repo), &args).await?;
+        git::run_str(Some(repo), &["update-ref", "refs/heads/main", &main]).await?;
+        let head_tree = format!("{}^{{tree}}", self.pr.head_sha);
+        let message = "Merge branch 'main' into head";
+        let mut args = identity.to_vec();
+        args.extend([
+            "commit-tree",
+            &head_tree,
+            "-p",
+            &self.pr.head_sha,
+            "-p",
+            &main,
+            "-m",
+            message,
+        ]);
+        let merge = git::run_str(Some(repo), &args).await?;
+        git::run_str(Some(repo), &["update-ref", "refs/heads/head", &merge]).await?;
+        self.fixture.head.clone_from(&merge);
+        self.fixture.base.clone_from(&main);
+        self.pr.head_sha = merge;
+        self.pr.base_sha = main;
+        Ok(())
+    }
+
     /// Runs the contract with the fixture planning repo.
     async fn report(&self) -> Res<Report> {
         Ok(evaluate(&self.input(Some(&planning_dir())).await?))
@@ -637,6 +682,44 @@ async fn r08_contract_fails_when_commit_not_conventional() -> TestResult {
         JANN_BASELINE,
         &["Fix the thing", &case.pr.head_sha[..7]],
     )
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn r08_contract_skips_a_merge_commit_of_the_base() -> TestResult {
+    // Decision 0041: a merge commit is neither judged for its form nor for the trailers.
+    let mut case = Case::loom(&[], &["prs/docs-note"], &["docs: add a note"]).await?;
+    case.merge_main_into_head().await?;
+    assert_verdicts(&case.report().await?, LOOM_BASELINE)
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn r08_contract_still_fails_a_plain_commit_after_a_merge() -> TestResult {
+    let mut case = Case::janns(&[], &["prs/docs-note"], &["docs: add a note"]).await?;
+    case.merge_main_into_head().await?;
+    case.commit_paths(
+        &[(
+            "docs/more.md",
+            "More.
+",
+        )],
+        "Fix the thing",
+    )
+    .await?;
+    let report = case.report().await?;
+    assert_only_fails(
+        &report,
+        RuleId::R8,
+        JANN_BASELINE,
+        &["Fix the thing", &case.pr.head_sha[..7]],
+    )?;
+    let reasons = &result(&report, RuleId::R8)?.reasons;
+    assert!(
+        reasons.iter().all(|r| !r.contains("Merge branch")),
+        "the merge commit was judged: {reasons:?}"
+    );
+    Ok(())
 }
 
 // AC: TU-06.3

@@ -232,14 +232,17 @@ impl Checkout {
         Ok(None)
     }
 
-    /// The commits reachable from `to` but not from `from`, oldest first.
+    /// The commits reachable from `to` but not from `from`, oldest first, without merge commits
+    /// (more than one parent): the contract's R8 does not judge a merge of the base into a PR
+    /// (decision 0041).
     ///
     /// # Errors
     /// [`GateError`] when git fails.
     pub async fn commits(&self, from: &str, to: &str) -> Result<Vec<CommitInfo>, GateError> {
         check_rev(from)?;
         check_rev(to)?;
-        self.log(&["--reverse", &format!("{from}..{to}")]).await
+        self.log(&["--reverse", "--no-merges", &format!("{from}..{to}")])
+            .await
     }
 
     /// The last `n` commits up to `rev`, newest first.
