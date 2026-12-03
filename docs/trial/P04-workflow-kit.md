@@ -120,6 +120,10 @@ run. The implementer case passed on the sixth, after three decisions and five fo
 | 5 | fail: four `other` starts | No `Skill` call; the controller drafted the code with `Bash`, then wrote its own "You are the task implementer for Task 1…" prompts to verify the draft. Rightly `other`. | Decision 0040, #38 (spec), #39 (code): an implementer's subagent starts are denied until the skill is loaded |
 | 6 | **pass** (158 s) | The skill was loaded, the tasks were built and reviewed by template-built subagents, the PR was opened. | – |
 
+On 3 Dec 2026 the refiner case passed again (144 s) with the hook binary of decisions 0038–0040, so
+both cases pass on `main`. (Two attempts before it ended early, without a tool call: the five-hour
+usage limit, which the runtime reported as `RateLimited`, and an unset login token.)
+
 Findings for P05, not fixed here: the worker container has no git identity (every implementer run
 had a failed first commit and set a made-up one); the controller ran `gh pr create` before its
 commit existed in two runs (the stub `gh` doesn't care; the real Stop check would).
