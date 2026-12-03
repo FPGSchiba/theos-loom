@@ -1,5 +1,6 @@
 //! The report as the check run `loom-contract`, and its posting through the App.
 
+use super::summary::cap_summary;
 use crate::ports::{CheckPoster, CheckRunPost, GithubError};
 use crate::repo::RepoId;
 use crate::report::{Report, Verdict};
@@ -8,7 +9,8 @@ use crate::report::{Report, Verdict};
 pub const CHECK_NAME: &str = "loom-contract";
 
 /// The check run of `report` on the commit `head_sha`: `success` when no rule failed, titled
-/// "N of M rules pass" (a rule that does not apply counts as passing), the report as summary.
+/// "N of M rules pass" (a rule that does not apply counts as passing), the report as summary,
+/// capped below GitHub's limit ([`cap_summary`]).
 #[must_use]
 pub fn to_check_run(report: &Report, head_sha: &str) -> CheckRunPost {
     let total = report.results.len();
@@ -22,7 +24,7 @@ pub fn to_check_run(report: &Report, head_sha: &str) -> CheckRunPost {
         head_sha: head_sha.to_owned(),
         success: report.passed(),
         title: format!("{passing} of {total} rules pass"),
-        summary: report.markdown(),
+        summary: cap_summary(&report.markdown()),
     }
 }
 

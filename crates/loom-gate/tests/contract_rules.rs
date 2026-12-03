@@ -819,3 +819,26 @@ async fn post_sends_loom_contract_failure_and_success() -> TestResult {
     assert_eq!(to_check_run(&passing, "def456"), *success);
     Ok(())
 }
+
+// AC: TU-06.3
+#[test]
+fn a_huge_report_is_posted_with_a_summary_github_takes() {
+    let reasons: Vec<String> = (0..20_000)
+        .map(|n| format!("`tests/t{n}.rs` loses a test: `#[test] fn case_{n}()`"))
+        .collect();
+    let report = Report::new(vec![RuleResult::fail(RuleId::R6, reasons)]);
+    let check = to_check_run(&report, "abc123");
+    assert!(
+        check.summary.chars().count() < 65_535,
+        "{}",
+        check.summary.chars().count()
+    );
+    assert!(
+        check.summary.contains("t0.rs"),
+        "the first reasons are shown"
+    );
+    assert!(
+        check.summary.trim_end().ends_with("more lines not shown"),
+        "the cut is said"
+    );
+}
