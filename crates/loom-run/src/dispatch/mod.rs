@@ -4,15 +4,19 @@
 //! for every subagent it starts. [`classify`] tells which one a prompt was built from, by its
 //! opening phrase, read from the kit's own copy of the templates ([`Openings`]); [`append`] and [`read`]
 //! keep the log of every start, allowed or denied, which the stop check and the hook share.
+//! The skills log ([`record_skill`], [`sdd_loaded`]) holds that the worker loaded the kit's
+//! `subagent-driven-development`; before that every start is denied (decision 0040).
 
 mod log;
 mod openings;
+mod skills;
 
 use serde::{Deserialize, Serialize};
 
 pub use log::{Entry, append, read};
 pub(crate) use log::{git_dir, top_level};
 pub use openings::{DispatchError, Openings};
+pub use skills::{SDD_SKILL, SkillEntry, is_sdd, record as record_skill, sdd_loaded};
 
 /// The template a subagent prompt was built from. The wire name is the kebab-case variant name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

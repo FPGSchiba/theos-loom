@@ -86,7 +86,7 @@ line carrying the error, never a silent allow. One module per event.
 | Event | Does | Prints |
 | --- | --- | --- |
 | `SessionStart` | puts the kit's `overlay/common.md` and `overlay/<role>.md`, the brief's summary and the kit's version in as context (cut to Claude Code's 10 000 character limit, the overlay first) | `hookSpecificOutput.additionalContext` |
-| `PreToolUse` | denies `WORKER_DISALLOWED_TOOLS` (pointing at `ask_decider`), a `Skill` of a removed skill (with `LOOM_POINTER`), and in the implementer role a subagent start built from the final-reviewer template; logs every implementer subagent start | `permissionDecision: deny` with a reason |
+| `PreToolUse` | denies `WORKER_DISALLOWED_TOOLS` (pointing at `ask_decider`), a `Skill` of a removed skill (with `LOOM_POINTER`), and in the implementer role a subagent start built from the final-reviewer template, and every subagent start until the worker has loaded the skill `loom-kit:subagent-driven-development` (decision 0040); logs every implementer subagent start and that skill load | `permissionDecision: deny` with a reason |
 | `Stop` | runs the role's check (below); a failure blocks the end and lists the failures. A slicer's hook first runs `keys::assign` on the output directory | `decision: block` with a reason |
 
 The stop hook must not loop: blocks are counted in `<git dir>/loom/stop-blocks` of the work tree
@@ -120,7 +120,15 @@ derives from the kit's own copy of the template at run time (decision 0039): the
 and at a single upper-case letter (`You are implementing Task`). A prompt matches when it holds
 the phrase, compared lower-cased with every run of whitespace as one space, so the controller's
 hard wraps and condensed prose do not matter. A phrase of fewer than three words, or two phrases
-where one holds the other, is an error. Only the final reviewer is denied.
+where one holds the other, is an error. Only the final reviewer is denied, and before the skill
+below is loaded every start is.
+
+The skill gate (decision 0040): when the implementer calls the skill `subagent-driven-development`
+of the kit (`loom-kit:subagent-driven-development` or the bare name), the hook appends
+`{"role","skill","at"}` to `<git dir>/loom/skills.jsonl` (never committed). Until that record
+exists, every implementer `Agent`/`Task` start is denied ("load the skill ... first") and is
+still logged to the dispatch log as `allowed: false` with its classified template. A failed write
+of the skills log is a denial. The refiner, the slicer and a run without a role are not gated.
 
 ### Provisioning
 

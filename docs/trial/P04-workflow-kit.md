@@ -105,6 +105,29 @@ minutes and was stopped); CI ran them on every push.
 | Wall time | 53 min 17 s (`/cost`, wall) |
 | CI green on first push | yes (every push of the loop green) |
 
+## Live test (decision 0027)
+
+Run by Jann by hand after the merge of #27, on an Ubuntu 24.04 VM (Proxmox) with rootless Podman,
+PostgreSQL and a Claude login; the worker model was Sonnet. The refiner case passed on the first
+run. The implementer case passed on the sixth, after three decisions and five follow-up PRs:
+
+| Run | Implementer case | What it showed | Follow-up |
+|---|---|---|---|
+| 1 | fail: dispatch log empty | The temp dir and the test database were gone after the failure, so the cause could not be read. The documented command ran nothing (`kit_live` is the binary, not a test name). | #30: keep the evidence (`events.jsonl`, tool-call list); the command fixed |
+| 2 | fail: dispatch log empty | Four `Bash` calls, no subagent. The model saw the overlay and said: "I did both plan tasks myself instead of dispatching a subagent per task, since they were small." The implementer check only reported the counts, so the run ended cleanly. | Decision 0038, #32 (spec), #33 (code): the check fails without a task implementer and a per-task review |
+| 3 | fail: two `other` starts | The Stop hook blocked three times; the model ran two self-written reviews after the fact and called rebuilding through subagents "performative". The test's prompt spelled out "implement, commit, push, open a PR". | #35: the prompt names only the role and the story; also the hook now reads its whole stdin before deciding (an EPIPE race CI caught) |
+| 4 | fail: eight `other` starts | A subagent per task and a review per task; the model loaded `loom-kit:subagent-driven-development` on its second pass. Its prompts kept the templates' openings and headings but condensed the prose, which the marker lines never match. | Decision 0039, #36 (spec), #37 (code): classify by each template's opening phrase |
+| 5 | fail: four `other` starts | No `Skill` call; the controller drafted the code with `Bash`, then wrote its own "You are the task implementer for Task 1…" prompts to verify the draft. Rightly `other`. | Decision 0040, #38 (spec), #39 (code): an implementer's subagent starts are denied until the skill is loaded |
+| 6 | **pass** (158 s) | The skill was loaded, the tasks were built and reviewed by template-built subagents, the PR was opened. | – |
+
+Findings for P05, not fixed here: the worker container has no git identity (every implementer run
+had a failed first commit and set a made-up one); the controller ran `gh pr create` before its
+commit existed in two runs (the stub `gh` doesn't care; the real Stop check would).
+
+Lesson for the loop: the per-task and final reviews could not see any of this. Model compliance
+only shows in a live run, and each fix to a prompt or a text matcher let the next variant through
+(directive 3) until the gate moved to what the hook can observe: whether the skill was loaded.
+
 ## Verdict
 
 - **Would Jann have merged it as is?** yes
