@@ -58,7 +58,17 @@ Questions to the decider (Jann) during implementation:
 
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | 0 | 4 | 3 | Fixed 6: R10 skipped `export-ignore` paths; contract R8 failed merge commits (decision 0041); R5 checked one sample per required glob; check summary uncapped; `loom audit --plan` passed R4 without a store; protection tests tagged TU-06.3. Ruled 1: per-file git spawns in whole-tree scans — performance only — cost: slow audits of very large repos. Added from P05's questions: `RunRecord { story, runs: Vec<RunId> }` (decision 0042) |
+| 2 | 0 | 1 | 3 | Fixed 4: nightly audit took "could not judge" (gitleaks missing, git errors) as drift; reused clone ignored a changed origin URL and no-plan clone folders could collide; R10 export overwrote case-clashing paths; a passed story whose push wasn't recorded stayed `loom: ready`. Fixer's ruling: a passed story never found in git is settled for good — flush fetches main first — cost: it stays `loom: ready` as before |
+| 3 | 0 | 1 | 2 | Not fixed yet (session stopped): one unjudged rule skips pausing for judged drift in other rules (fail open; a broken `.gitleaks.toml` makes R10 permanently unjudged because gitleaks exits 1, the same as `--exit-code`); gitleaks fatal errors reported as a missing report file (use `--exit-code 99`); an unjudged drift-paused component is fully re-audited every poll |
+
+Status when the session stopped (3 Dec 2026): round 2's fixes and two reworded round 1 commit
+messages (Jann allowed the force-push; tree unchanged, backup `backup/p06-pre-round2-reword`) are
+local only, not pushed. To do: run `cargo xtask gate` in full, force-push with lease, fix round 3,
+then a round 4 reviewer. Also: change "decision 0039" for the App client to 0043 in the plan and
+this record (PR #34 was renumbered); `cargo deny` flags the yanked `pin-project-lite` 0.2.18,
+which `main` has too (separate fix PR). The PR touches `docs/plans` and `docs/trial`, which are
+protected, so it waits for Jann: no auto-merge.
 
 | | |
 |---|---|
