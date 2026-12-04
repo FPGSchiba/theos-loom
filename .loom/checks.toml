@@ -4,6 +4,7 @@
 [[check]]
 name = "gate"
 command = "cargo xtask gate --skip test,coverage,ui"
+roles = ["secrets"]
 parts = ["fmt", "lints", "commit-msg", "secrets", "clippy", "docs", "deny", "ac-trace"]
 
 [[check]]
