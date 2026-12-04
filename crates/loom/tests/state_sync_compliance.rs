@@ -30,7 +30,7 @@ const STORY_TEXT: &str = "---\ntype: story\ntitle: \"Restore the repo contract: 
 type TestResult = Result<(), TestError>;
 
 struct Fixture {
-    _db: TestDb,
+    db: TestDb,
     world: World,
     components: ComponentStore,
     sync: StateSync,
@@ -61,7 +61,7 @@ async fn fixture() -> Result<Fixture, TestError> {
     )
     .with_components(components.clone());
     Ok(Fixture {
-        _db: db,
+        db,
         world,
         components,
         sync,
@@ -277,5 +277,41 @@ async fn flush_refuses_any_other_path() -> TestResult {
     assert_eq!(f.world.head()?, base);
     assert_eq!(f.world.paths_since(&base, "loom")?.len(), 0);
     assert!(!f.world.show("README.md")?.contains("dropped"));
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn flush_records_a_drop_that_reached_main_unrecorded() -> TestResult {
+    let f = fixture().await?;
+    let (story, _) = pushed_and_passed(&f).await?;
+    f.sync.flush().await?;
+    // Loom's drop reached `main`, then Loom stopped before recording it.
+    sqlx::query("update compliance_stories set dropped_in_git = false where id = $1")
+        .bind(story.id)
+        .execute(f.db.pool())
+        .await?;
+    assert_eq!(f.components.to_drop(PROJECT).await?.len(), 1);
+    let base = f.world.head()?;
+
+    assert_eq!(f.sync.flush().await?, FlushOutcome::Unchanged);
+
+    assert_eq!(f.world.head()?, base);
+    assert_eq!(f.components.to_drop(PROJECT).await?, []);
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn flush_leaves_a_story_jann_deleted() -> TestResult {
+    let f = fixture().await?;
+    pushed_and_passed(&f).await?;
+    f.world.jann_pushes(&[(FIRST, None)])?;
+    let base = f.world.head()?;
+
+    assert_eq!(f.sync.flush().await?, FlushOutcome::Unchanged);
+
+    assert_eq!(f.world.head()?, base);
+    assert!(!remote_has(&f.world, FIRST));
     Ok(())
 }
