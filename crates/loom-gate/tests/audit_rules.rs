@@ -487,6 +487,23 @@ async fn r10_fails_with_a_reason_when_gitleaks_is_missing() -> TestResult {
 
 // AC: TU-06.2
 #[tokio::test]
+async fn r10_reports_gitleaks_own_error_when_its_config_does_not_parse() -> TestResult {
+    // gitleaks exits 1 on a fatal error too: the reason is its error, not a missing report.
+    let fixture =
+        Fixture::build_with("pass", &[], &[(".gitleaks.toml", "this is [[ not toml\n")]).await?;
+    let report = audit(&fixture).await?;
+    assert!(result(&report, RuleId::R10)?.unjudged);
+    assert_fails(&report, RuleId::R10, &["gitleaks failed", "config"])?;
+    let reasons = &result(&report, RuleId::R10)?.reasons;
+    assert!(
+        reasons.iter().all(|r| !r.contains("gitleaks' report")),
+        "a missing report is blamed: {reasons:?}"
+    );
+    Ok(())
+}
+
+// AC: TU-06.2
+#[tokio::test]
 async fn a_real_violation_is_judged() -> TestResult {
     let report = audit(&built(&["r10-no-secrets-role"]).await?).await?;
     assert_fails(&report, RuleId::R10, &["secrets"])?;

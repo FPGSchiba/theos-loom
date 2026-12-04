@@ -17,6 +17,10 @@ use tokio::process::Command;
 use crate::GateError;
 use crate::repo::Checkout;
 
+/// The exit code gitleaks is told to use when it found leaks: gitleaks exits 1 on a fatal error
+/// (a `.gitleaks.toml` that does not parse, say), so the default would hide those.
+const LEAKS_FOUND: i32 = 99;
+
 /// How R10 runs gitleaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretScan {
@@ -107,13 +111,9 @@ impl SecretScan {
     async fn run(&self, tree: &Path, report: &Path) -> Result<(), SecretScanError> {
         let output = Command::new(&self.gitleaks)
             .args(["dir", ".", "--no-banner", "--no-color", "--redact"])
-            .args([
-                "--exit-code",
-                "1",
-                "--report-format",
-                "json",
-                "--report-path",
-            ])
+            .arg("--exit-code")
+            .arg(LEAKS_FOUND.to_string())
+            .args(["--report-format", "json", "--report-path"])
             .arg(report)
             // Scanned folder only: no inherited configuration, so the repo's own files decide.
             .env_remove("GITLEAKS_CONFIG")
@@ -127,8 +127,10 @@ impl SecretScan {
                 source,
             })?;
         match output.status.code() {
-            // 0: nothing found; 1 (our `--exit-code`): leaks were found and reported.
-            Some(0 | 1) => Ok(()),
+            // 0: nothing found; 99 (`LEAKS_FOUND`): leaks were found and reported. Anything else
+            // is a fatal error, which gitleaks explains on stderr (never with a secret: findings
+            // go only to the redacted report).
+            Some(0 | LEAKS_FOUND) => Ok(()),
             _ => Err(SecretScanError::Failed {
                 status: output.status.to_string(),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
