@@ -63,7 +63,7 @@ fn result(report: &Report, rule: RuleId) -> Res<&RuleResult> {
 /// `needles`.
 fn assert_fails(report: &Report, rule: RuleId, needles: &[&str]) -> TestResult {
     let got = result(report, rule)?;
-    let shown: Vec<&String> = got.shown_reasons().collect();
+    let shown: Vec<String> = got.shown_reasons().collect();
     assert_eq!(got.verdict, Verdict::Fail, "{rule}: {shown:?}");
     assert!(
         shown
@@ -495,7 +495,7 @@ async fn r10_reports_gitleaks_own_error_when_its_config_does_not_parse() -> Test
     let report = audit(&fixture).await?;
     assert!(result(&report, RuleId::R10)?.is_unjudged());
     assert_fails(&report, RuleId::R10, &["gitleaks failed", "config"])?;
-    let reasons: Vec<&String> = result(&report, RuleId::R10)?.shown_reasons().collect();
+    let reasons: Vec<String> = result(&report, RuleId::R10)?.shown_reasons().collect();
     assert!(
         reasons.iter().all(|r| !r.contains("gitleaks' report")),
         "a missing report is blamed: {reasons:?}"

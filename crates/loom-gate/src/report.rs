@@ -188,9 +188,14 @@ impl RuleResult {
         self.unjudged
     }
 
-    /// Every reason as `loom audit` shows it: the judged reasons, then the errors.
-    pub fn shown_reasons(&self) -> impl Iterator<Item = &String> {
-        self.reasons.iter().chain(&self.errors)
+    /// Every reason as `loom audit` shows it: the judged reasons, then the errors, each marked
+    /// `could not judge: ` so that no error reads like a violation.
+    pub fn shown_reasons(&self) -> impl Iterator<Item = String> {
+        self.reasons.iter().cloned().chain(
+            self.errors
+                .iter()
+                .map(|error| format!("could not judge: {error}")),
+        )
     }
 
     /// The result without its errors: only what the rule judged. An unjudged result has nothing
@@ -462,14 +467,18 @@ mod tests {
         assert!(report.unjudged().is_empty(), "{report:?}");
         let with_errors: Vec<RuleId> = report.with_errors().iter().map(|r| r.rule).collect();
         assert_eq!(with_errors, [RuleId::R10]);
-        // `loom audit` shows both, the judged reason first.
+        // `loom audit` shows both, the judged reason first, the error marked as one.
         let table = report.table();
         assert!(
-            table.contains("      - no secrets role\n      - gitleaks is missing\n"),
+            table.contains(
+                "      - no secrets role\n      - could not judge: gitleaks is missing\n"
+            ),
             "{table}"
         );
         assert!(
-            report.markdown().contains("  - gitleaks is missing\n"),
+            report
+                .markdown()
+                .contains("  - could not judge: gitleaks is missing\n"),
             "{}",
             report.markdown()
         );
