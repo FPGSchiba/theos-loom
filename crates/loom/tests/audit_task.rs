@@ -1038,3 +1038,39 @@ async fn the_loop_logs_what_it_cannot_do_and_goes_on() -> TestResult {
     running.await??;
     Ok(())
 }
+
+// AC: TU-06.4
+#[tokio::test]
+async fn a_story_jann_dropped_in_the_plan_is_closed_as_final() -> TestResult {
+    let s = setup(&[("chk", check_drift()?)]).await?;
+    s.task.audit_component("chk").await?;
+    s.sync.flush().await?;
+    let story = s.remote_file(CHK_FILES).ok_or("no files story")?;
+    let dropped = story.replacen(
+        "origin: compliance\n",
+        "origin: compliance\nstatus: dropped\n",
+        1,
+    );
+    assert_ne!(dropped, story);
+    s.world.jann_pushes(&[(CHK_FILES, Some(&dropped))])?;
+    // The sync brings Jann's push into the clone the task reads as the plan.
+    s.sync.flush().await?;
+
+    s.github.set("chk", pass()?);
+    let passed = s.task.audit_component("chk").await?;
+
+    // A final story is closed as such: nothing is left for the state sync to drop.
+    assert_eq!(
+        passed,
+        DriftOutcome::Passed {
+            cleared: true,
+            dropped: 0
+        }
+    );
+    assert_eq!(s.open("chk").await?, Vec::<ComplianceStory>::new());
+    assert_eq!(
+        s.components.to_drop(PROJECT).await?,
+        Vec::<ComplianceStory>::new()
+    );
+    Ok(())
+}
