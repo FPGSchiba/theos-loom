@@ -91,7 +91,7 @@ pub enum AuditTaskError {
     /// A tool, git or read error kept rules from judging the component (gitleaks missing, say).
     /// Those rules say nothing about the repository: the rules that did judge and failed still
     /// pause the component and open their stories, but no pause is cleared, no story is closed
-    /// as passed, and the head stays unaudited for the next try.
+    /// as passed, and the head stays unaudited: the paused poll leaves it to the nightly audit.
     #[error(
         "the audit of `{component}` could not judge {}: {}{}",
         rules.join(", "),
@@ -210,6 +210,9 @@ impl AuditTask {
             if !judged.passed() {
                 drift.failed(&judged).await?;
             }
+            // The paused poll leaves this head to the nightly audit, which always audits.
+            let mark = audited::Mark::Unjudged;
+            audited::record(&audited.checkout, mark, &audited.branch, &audited.head).await?;
             return Err(AuditTaskError::Unjudged {
                 component: component.to_owned(),
                 rules: unjudged.iter().map(|r| r.rule.to_string()).collect(),
@@ -224,7 +227,8 @@ impl AuditTask {
         };
         // Only now is the head audited: a fetch alone (another command, a failed or unjudged
         // audit) leaves it new for the paused poll.
-        audited::record(&audited.checkout, &audited.branch, &audited.head).await?;
+        let mark = audited::Mark::Audited;
+        audited::record(&audited.checkout, mark, &audited.branch, &audited.head).await?;
         Ok(outcome)
     }
 

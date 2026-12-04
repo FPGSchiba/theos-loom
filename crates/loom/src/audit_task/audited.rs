@@ -1,35 +1,63 @@
-//! The head the last finished audit of a component saw, kept as a ref in Loom's own clone:
-//! `refs/loom/audited/<branch>`. Only the audit task writes it, after the drift handling of an
-//! audit went through, so a fetch by another command (or by an audit that failed) does not hide
-//! a merge from the paused poll.
+//! The heads the audit task has seen, kept as refs in Loom's own clone:
+//! `refs/loom/audited/<branch>`, the head the last finished audit saw, and
+//! `refs/loom/unjudged/<branch>`, the last head an audit could not judge every rule of.
+//!
+//! Only the audit task writes them, after the drift handling of an audit went through, so a
+//! fetch by another command (or by an audit that failed) does not hide a merge from the paused
+//! poll.
 
 use loom_gate::repo::Checkout;
 use loom_run::git::{self, GitError};
 
-/// Where the audited head of `branch` is kept.
-fn audited_ref(branch: &str) -> String {
-    format!("refs/loom/audited/{branch}")
+/// Which head a ref keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    /// The head the last finished audit saw.
+    Audited,
+    /// The last head an audit could not judge every rule of; the paused poll leaves it to the
+    /// nightly audit.
+    Unjudged,
 }
 
-/// Records `head` as the audited head of `branch`.
+impl Mark {
+    /// Where the head of `branch` is kept.
+    fn of(self, branch: &str) -> String {
+        let folder = match self {
+            Self::Audited => "audited",
+            Self::Unjudged => "unjudged",
+        };
+        format!("refs/loom/{folder}/{branch}")
+    }
+}
+
+/// Records `head` as the `mark` head of `branch`.
 ///
 /// # Errors
 /// git fails.
-pub(super) async fn record(checkout: &Checkout, branch: &str, head: &str) -> Result<(), GitError> {
+pub(super) async fn record(
+    checkout: &Checkout,
+    mark: Mark,
+    branch: &str,
+    head: &str,
+) -> Result<(), GitError> {
     git::run_str(
         Some(checkout.path()),
-        &["update-ref", &audited_ref(branch), head],
+        &["update-ref", &mark.of(branch), head],
     )
     .await?;
     Ok(())
 }
 
-/// The audited head of `branch`; `None` when no audit finished yet.
+/// The `mark` head of `branch`; `None` when none is recorded.
 ///
 /// # Errors
 /// git fails.
-pub(super) async fn read(checkout: &Checkout, branch: &str) -> Result<Option<String>, GitError> {
-    let name = audited_ref(branch);
+pub(super) async fn read(
+    checkout: &Checkout,
+    mark: Mark,
+    branch: &str,
+) -> Result<Option<String>, GitError> {
+    let name = mark.of(branch);
     let listed = git::run_str(
         Some(checkout.path()),
         &["for-each-ref", "--format=%(refname) %(objectname)", &name],

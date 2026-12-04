@@ -104,9 +104,20 @@ impl Clock for ManualClock {
 #[derive(Default)]
 struct Github {
     repos: Mutex<HashMap<String, Arc<FakeGithub>>>,
+    /// How often each repository's facts were read: once per audit.
+    reads: Mutex<HashMap<String, usize>>,
 }
 
 impl Github {
+    /// How often the facts of `component`'s repository were read.
+    fn reads(&self, component: &str) -> usize {
+        self.reads
+            .lock()
+            .ok()
+            .and_then(|r| r.get(&format!("{PROJECT}/{component}")).copied())
+            .unwrap_or_default()
+    }
+
     fn set(&self, component: &str, facts: GithubFacts) {
         self.answer(component, FakeGithub::with_facts(facts));
     }
@@ -135,6 +146,9 @@ impl GithubReader for Github {
         branch: &'a str,
         head_sha: &'a str,
     ) -> BoxFuture<'a, Result<GithubFacts, GithubError>> {
+        if let Ok(mut reads) = self.reads.lock() {
+            *reads.entry(repo.to_string()).or_default() += 1;
+        }
         let fake = self
             .repos
             .lock()
@@ -876,5 +890,57 @@ async fn a_judged_failure_pauses_even_when_another_rule_is_unjudged() -> TestRes
         "the pause stays"
     );
     assert_eq!(s.open("prot").await?.len(), 1, "the story stays");
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn the_paused_poll_leaves_a_head_found_unjudged_to_the_nightly_audit() -> TestResult {
+    let s = setup(&[("chk", check_drift()?)]).await?;
+    s.task.audit_component("chk").await?;
+    assert!(s.drift_rules("chk").await?.contains("R2"));
+    let config = AuditConfig::default();
+    let broken = Arc::new(s.task_without_gitleaks());
+    let cancel = CancellationToken::new();
+    let task = broken.clone();
+    let stop = cancel.clone();
+    let running = tokio::spawn(async move { task.run(stop).await });
+    s.clock.settle().await?;
+
+    // A merge: the next poll audits it, and R10 can't be judged.
+    s.new_head("chk")?;
+    let before = s.github.reads("chk");
+    s.clock.advance(config.paused_poll);
+    s.clock.settle().await?;
+    let audited = s.github.reads("chk");
+    assert!(audited > before, "the new head was not audited");
+
+    // The same head again: the poll does not audit it a second time.
+    s.clock.advance(config.paused_poll);
+    s.clock.settle().await?;
+    assert_eq!(
+        s.github.reads("chk"),
+        audited,
+        "an unjudged head was audited again"
+    );
+
+    // A newer head is audited by the poll again.
+    s.new_head("chk")?;
+    s.clock.advance(config.paused_poll);
+    s.clock.settle().await?;
+    let newer = s.github.reads("chk");
+    assert!(newer > audited, "the newer head was not audited");
+
+    // The nightly audit audits every component, an unjudged head too.
+    s.clock
+        .set(SystemTime::UNIX_EPOCH + Duration::from_secs(DAY + 3 * 3600));
+    s.clock.settle().await?;
+    assert!(
+        s.github.reads("chk") > newer,
+        "the nightly audit skipped it"
+    );
+
+    cancel.cancel();
+    running.await??;
     Ok(())
 }
