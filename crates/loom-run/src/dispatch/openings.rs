@@ -1,4 +1,4 @@
-//! The opening phrase of the four templates, read from the kit.
+//! The opening phrase of the five templates, read from the kit.
 //!
 //! A template file holds the prompt the controller fills in, inside the first fenced block whose
 //! fence starts in column 0 (the prompt's own fences are indented). The controller keeps a
@@ -8,7 +8,7 @@
 //!
 //! 1. Take the first non-empty line under the block's `prompt: |` line (the text sent as the
 //!    tool's `prompt`; the `description:`, `model:` and `Subagent (...)` lines above it are never
-//!    sent), trimmed.
+//!    sent), trimmed. A block without a `prompt: |` line, the builder check's, is the prompt itself.
 //! 2. Cut it at the first `:`, `.`, `,` or `;`, at the first word with a `[` (a placeholder the
 //!    controller replaces) and at the first word that is a single upper-case letter (the `N` of
 //!    "Task N"). Trim the rest.
@@ -27,8 +27,8 @@ use super::Template;
 /// An opening phrase has at least this many words.
 const MIN_WORDS: usize = 3;
 
-/// The four templates and where each lives in the kit.
-const FILES: [(Template, &str); 4] = [
+/// The templates and where each lives in the kit.
+const FILES: [(Template, &str); 5] = [
     (
         Template::TaskImplementer,
         "vendor/superpowers/skills/subagent-driven-development/implementer-prompt.md",
@@ -44,6 +44,10 @@ const FILES: [(Template, &str); 4] = [
     (
         Template::FinalReviewer,
         "vendor/superpowers/skills/requesting-code-review/code-reviewer.md",
+    ),
+    (
+        Template::BuilderCheck,
+        "vendor/superpowers/skills/brainstorming/builder-check-prompt.md",
     ),
 ];
 
@@ -80,14 +84,14 @@ pub enum DispatchError {
     },
 }
 
-/// The opening phrase of each of the four templates, normalised.
+/// The opening phrase of each template, normalised.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Openings {
     by_template: Vec<(Template, String)>,
 }
 
 impl Openings {
-    /// Reads the four templates from the kit directory `kit` and derives their opening phrases.
+    /// Reads the templates from the kit directory `kit` and derives their opening phrases.
     ///
     /// # Errors
     ///
@@ -144,9 +148,16 @@ pub(super) fn normalise(text: &str) -> String {
 pub(super) fn opening_phrase(text: &str) -> Option<String> {
     let mut lines = text.lines();
     lines.find(|line| line.trim_end() == "```")?;
-    let mut block = lines.take_while(|line| line.trim_end() != "```");
-    block.find(|line| line.trim() == "prompt: |")?;
-    let first = block.map(str::trim).find(|line| !line.is_empty())?;
+    let block: Vec<&str> = lines.take_while(|line| line.trim_end() != "```").collect();
+    // A block without a `prompt: |` line (the builder check's) is the prompt itself.
+    let start = block
+        .iter()
+        .position(|line| line.trim() == "prompt: |")
+        .map_or(0, |at| at + 1);
+    let first = block[start..]
+        .iter()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())?;
     let cut = first
         .find([':', '.', ',', ';'])
         .map_or(first, |at| &first[..at]);

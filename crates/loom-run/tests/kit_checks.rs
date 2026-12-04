@@ -4,7 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use loom_core::kit::{BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, Role};
+use loom_core::kit::{
+    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, PLAN_ROOT, Role,
+};
+use loom_core::run::RunId;
 use loom_run::check::{self, CheckError, PrView};
 use loom_run::dispatch::{self, Entry, Template};
 
@@ -57,6 +60,9 @@ fn refiner_brief(design: &str, plan: &str) -> Brief {
     Brief {
         format: BRIEF_FORMAT,
         role: Role::Refiner,
+        run_id: RunId::new(),
+        story_runs: Vec::new(),
+        plan_root: PLAN_ROOT.into(),
         story: Some(BriefStory {
             key: "ED-12".into(),
             title: "Cart".into(),

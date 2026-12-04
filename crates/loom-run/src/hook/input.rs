@@ -84,5 +84,5 @@ pub(super) fn read_brief(env: &HookEnv) -> Result<Brief, String> {
         .ok_or_else(|| format!("{ENV_BRIEF} is not set"))?;
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read the brief {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("bad brief {}: {e}", path.display()))
+    Brief::parse(&text).map_err(|e| format!("bad brief {}: {e}", path.display()))
 }

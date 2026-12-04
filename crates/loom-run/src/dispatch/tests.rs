@@ -6,11 +6,12 @@ use loom_core::kit::Role;
 
 use super::*;
 
-const ALL: [Template; 4] = [
+const ALL: [Template; 5] = [
     Template::TaskImplementer,
     Template::TaskReviewer,
     Template::ReReview,
     Template::FinalReviewer,
+    Template::BuilderCheck,
 ];
 
 fn kit() -> PathBuf {
@@ -28,6 +29,7 @@ fn template_file(template: Template) -> PathBuf {
         }
         Template::ReReview => skills.join("subagent-driven-development/re-review-prompt.md"),
         Template::FinalReviewer => skills.join("requesting-code-review/code-reviewer.md"),
+        Template::BuilderCheck => skills.join("brainstorming/builder-check-prompt.md"),
         Template::Other => unreachable!("no file"),
     }
 }
@@ -44,6 +46,7 @@ fn filled(template: Template) -> String {
                 break;
             }
             in_block = true;
+            in_prompt = !text.contains("prompt: |");
         } else if in_block && !in_prompt {
             in_prompt = line.trim() == "prompt: |";
         } else if in_prompt {
@@ -85,6 +88,7 @@ fn the_four_phrases_are_derived_from_the_templates() {
             Template::FinalReviewer,
             "you are a senior code reviewer with expertise in software architecture",
         ),
+        (Template::BuilderCheck, "you are a talented"),
     ] {
         assert_eq!(openings.of(template), Some(phrase), "{template:?}");
     }
@@ -159,6 +163,19 @@ fn each_filled_template_classifies_to_itself() {
     for template in ALL {
         assert_eq!(classify(&filled(template), &openings), template);
     }
+}
+
+#[test]
+fn a_builder_check_prompt_is_told_from_the_other_four() {
+    let openings = openings();
+    let prompt = "You are a talented software engineer. You've been handed a design document and asked to plan the build.
+
+Read /plan/docs/design.md.";
+    assert_eq!(classify(prompt, &openings), Template::BuilderCheck);
+    assert_eq!(
+        serde_json::to_value(Template::BuilderCheck).unwrap(),
+        "builder-check"
+    );
 }
 
 // AC: TU-04.6

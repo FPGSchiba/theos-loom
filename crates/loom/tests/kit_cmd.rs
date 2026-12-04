@@ -6,8 +6,9 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use loom_core::kit::{
-    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, ENV_ROLE, Role,
+    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, ENV_ROLE, PLAN_ROOT, Role,
 };
+use loom_core::run::RunId;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -70,6 +71,9 @@ fn write_brief(dir: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Err
     let brief = Brief {
         format: BRIEF_FORMAT,
         role: Role::Refiner,
+        run_id: RunId::new(),
+        story_runs: Vec::new(),
+        plan_root: PLAN_ROOT.into(),
         story: Some(BriefStory {
             key: "ED-12".into(),
             title: "Cart".into(),

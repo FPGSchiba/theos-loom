@@ -5,7 +5,7 @@ mod brief;
 mod decider;
 mod role;
 
-pub use brief::{Brief, BriefCriterion, BriefStory};
+pub use brief::{Brief, BriefCriterion, BriefError, BriefStory};
 pub use decider::{AskDecider, AskKind, AskOption, DecidedBy, DeciderReply, Outcome};
 pub use role::{ParseRoleError, Role};
 
@@ -29,7 +29,11 @@ pub const REMOVED_SKILLS: [&str; 6] = [
 /// What the kit says to any request to build, implement, test or review code (spec R-c).
 pub const LOOM_POINTER: &str = "In this kit, building runs in Loom: mark the epic or story `loom: ready` in the planning repo.";
 /// The version of the brief's format.
-pub const BRIEF_FORMAT: u32 = 1;
+pub const BRIEF_FORMAT: u32 = 2;
+/// Where the planning repo's files are in the container.
+pub const PLAN_ROOT: &str = "/plan";
+/// The heading of the refiner's section that lists the decisions made during refinement.
+pub const DECISIONS_HEADING: &str = "## Decisions during refinement";
 
 /// The JSON Schemas of the contract, by name: `brief`, `ask-decider`, `decider-reply`.
 #[must_use]
@@ -63,6 +67,16 @@ mod tests {
         );
         assert!(LOOM_POINTER.starts_with("In this kit, building runs in Loom:"));
         assert!(LOOM_POINTER.ends_with("`loom: ready` in the planning repo."));
+    }
+
+    #[test]
+    fn the_brief_schema_has_the_format_2_fields() {
+        let (_, schema) = schemas().into_iter().find(|(n, _)| *n == "brief").unwrap();
+        let text = serde_json::to_string(&schema).unwrap();
+        for field in ["run_id", "story_runs", "plan_root"] {
+            assert!(text.contains(field), "{field}");
+        }
+        assert_eq!(DECISIONS_HEADING, "## Decisions during refinement");
     }
 
     #[test]

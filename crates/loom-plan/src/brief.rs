@@ -1,6 +1,9 @@
 //! A worker's brief, built from the planning repo (spec §4.2 R-f, R-g).
 
-use loom_core::kit::{BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, Role};
+use loom_core::kit::{
+    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, PLAN_ROOT, Role,
+};
+use loom_core::run::RunId;
 use thiserror::Error;
 
 use crate::index::{Index, StoryAt};
@@ -27,11 +30,18 @@ pub enum BriefError {
     Path(#[from] PathPatternError),
 }
 
-/// The brief of a refiner or implementer for the story `key`.
+/// The brief of a refiner or implementer for the story `key`, for the run `run_id`;
+/// `story_runs` are all the runs of the story since its last restart from `queued`.
 ///
 /// # Errors
 /// An unknown key, a story without criteria, the slicer role, or a bad path pattern.
-pub fn for_story(repo: &PlanningRepo, key: &str, role: Role) -> Result<Brief, BriefError> {
+pub fn for_story(
+    repo: &PlanningRepo,
+    key: &str,
+    role: Role,
+    run_id: RunId,
+    story_runs: Vec<RunId>,
+) -> Result<Brief, BriefError> {
     if role == Role::Slicer {
         return Err(BriefError::SlicerRole);
     }
@@ -61,6 +71,9 @@ pub fn for_story(repo: &PlanningRepo, key: &str, role: Role) -> Result<Brief, Br
     Ok(Brief {
         format: BRIEF_FORMAT,
         role,
+        run_id,
+        story_runs,
+        plan_root: PLAN_ROOT.to_owned(),
         story: Some(BriefStory {
             key: key.to_owned(),
             title: at.story.title().to_owned(),
@@ -88,7 +101,8 @@ fn paths(at: &StoryAt<'_>, key: &str, stem: &str) -> Result<(String, String), Pa
     Ok((expand(spec, key, slug)?, expand(plan, key, slug)?))
 }
 
-/// The brief of a slicer for the epic `epic_key`, whose stories go to `output_dir`.
+/// The brief of a slicer for the epic `epic_key`, whose stories go to `output_dir`, for the run
+/// `run_id`.
 ///
 /// # Errors
 /// An unknown epic key.
@@ -96,6 +110,7 @@ pub fn for_slicer(
     repo: &PlanningRepo,
     epic_key: &str,
     output_dir: &str,
+    run_id: RunId,
 ) -> Result<Brief, BriefError> {
     let index = Index::build(repo);
     let at = index
@@ -106,6 +121,9 @@ pub fn for_slicer(
     Ok(Brief {
         format: BRIEF_FORMAT,
         role: Role::Slicer,
+        run_id,
+        story_runs: Vec::new(),
+        plan_root: PLAN_ROOT.to_owned(),
         story: None,
         design_path: None,
         plan_path: None,

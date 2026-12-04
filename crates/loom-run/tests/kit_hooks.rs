@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use loom_core::kit::{
-    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS,
-    Role, WORKER_DISALLOWED_TOOLS,
+    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, LOOM_POINTER, PLAN_ROOT,
+    REMOVED_SKILLS, Role, WORKER_DISALLOWED_TOOLS,
 };
+use loom_core::run::RunId;
 use loom_run::dispatch::{self, Openings, Template};
 use loom_run::hook::{self, Event, HookEnv};
 use serde_json::{Value, json};
@@ -52,6 +53,9 @@ impl Fixture {
         let brief = Brief {
             format: BRIEF_FORMAT,
             role,
+            run_id: RunId::new(),
+            story_runs: Vec::new(),
+            plan_root: PLAN_ROOT.into(),
             story: planned.then(|| BriefStory {
                 key: "ED-12".into(),
                 title: "Cart".into(),
@@ -344,6 +348,7 @@ fn session_start_carries_overlays_criteria_and_version() -> TestResult {
         "ED-12.2",
         "docs/design.md",
         "docs/plan.md",
+        "Story file: /plan/stories/ED-12.md",
         "Loom workflow kit 1.0.0",
     ] {
         assert!(text.contains(needle), "missing {needle}: {text}");
@@ -468,6 +473,22 @@ fn stop_passes_when_the_check_passes() -> TestResult {
         &fx.input("stop.json")?,
     );
     assert_eq!(out.stdout, "");
+    Ok(())
+}
+
+#[test]
+fn a_format_1_brief_is_refused_naming_both_formats() -> TestResult {
+    let fx = Fixture::new(Role::Refiner)?;
+    let mut brief: Value = serde_json::from_str(&fs::read_to_string(&fx.brief)?)?;
+    brief["format"] = 1.into();
+    fs::write(&fx.brief, brief.to_string())?;
+    let env = fx.env(Some(Role::Refiner));
+    let text =
+        context(&hook::handle(Event::SessionStart, &env, &fx.input("session-start.json")?).stdout)?;
+    assert!(
+        text.contains("format 1") && text.contains("format 2"),
+        "{text}"
+    );
     Ok(())
 }
 
@@ -729,6 +750,9 @@ fn slicer_env(fx: &Fixture, plan: &Path) -> Result<HookEnv, Box<dyn std::error::
     let brief = Brief {
         format: BRIEF_FORMAT,
         role: Role::Slicer,
+        run_id: RunId::new(),
+        story_runs: Vec::new(),
+        plan_root: PLAN_ROOT.into(),
         story: None,
         design_path: None,
         plan_path: None,

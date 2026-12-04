@@ -1,6 +1,6 @@
 //! Subagent dispatches in the implementer role (spec R-u).
 //!
-//! The controller of subagent-driven-development fills one of four superpowers prompt templates
+//! The controller of subagent-driven-development fills one of superpowers prompt templates
 //! for every subagent it starts. [`classify`] tells which one a prompt was built from, by its
 //! opening phrase, read from the kit's own copy of the templates ([`Openings`]); [`append`] and [`read`]
 //! keep the log of every start, allowed or denied, which the stop check and the hook share.
@@ -30,7 +30,9 @@ pub enum Template {
     ReReview,
     /// `requesting-code-review/code-reviewer.md`: the whole-branch final reviewer.
     FinalReviewer,
-    /// A prompt that was built from none of the four.
+    /// `brainstorming/builder-check-prompt.md`: the refiner's fresh-subagent check of a design.
+    BuilderCheck,
+    /// A prompt that was built from none of the five.
     Other,
 }
 
@@ -48,6 +50,7 @@ pub fn classify(prompt: &str, openings: &Openings) -> Template {
         Template::TaskImplementer,
         Template::TaskReviewer,
         Template::ReReview,
+        Template::BuilderCheck,
     ]
     .into_iter()
     .find(|&template| {

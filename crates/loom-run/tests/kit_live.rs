@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use loom_core::kit::{Brief, ENV_BRIEF, ENV_ROLE, Role, WORKER_DISALLOWED_TOOLS};
+use loom_core::run::RunId;
 use loom_core::run::{RunEvent, RunId};
 use loom_plan::brief::for_story;
 use loom_run::caps::Caps;
@@ -220,7 +221,8 @@ fn component_remote(tmp: &Path, extra: &[(String, String)]) -> PathBuf {
 fn brief(role: Role) -> Brief {
     let root = manifest_dir().join("../loom-plan/tests/fixtures/valid");
     let repo = loom_plan::read(&root).expect("read the sandbox planning repo");
-    for_story(&repo, STORY, role).expect("the brief")
+    let run = RunId::new();
+    for_story(&repo, STORY, role, run, vec![run]).expect("the brief")
 }
 
 /// The criteria of the brief as a markdown list, verbatim.

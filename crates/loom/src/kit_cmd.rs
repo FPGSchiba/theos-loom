@@ -156,7 +156,7 @@ fn print_report(report: &Report, out: &mut impl Write) -> Result<u8> {
 fn read_brief(path: &Path) -> Result<Brief> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("cannot read the brief {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("invalid brief {}", path.display()))
+    Brief::parse(&text).with_context(|| format!("invalid brief {}", path.display()))
 }
 
 fn keys(dir: &Path, epic: Option<&str>, out: &mut impl Write, err: &mut impl Write) -> Result<u8> {
