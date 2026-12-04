@@ -114,8 +114,8 @@ async fn audit_with_an_unreachable_state_store_names_the_repo() -> Res<()> {
 #[tokio::test]
 async fn contract_with_an_unreachable_state_store_names_the_pr() -> Res<()> {
     let (_dir, key) = key_file()?;
-    let argv = ["loom", "contract", "acme/pass", "3"];
-    let Some(Command::Contract(args)) = Cli::try_parse_from(argv)?.command else {
+    let command = ["loom", "contract", "acme/pass", "3"];
+    let Some(Command::Contract(args)) = Cli::try_parse_from(command)?.command else {
         return Err("not a contract".into());
     };
     let result = contract_cmd::execute(&args, &env(&key, Some(NOWHERE)), &mut Vec::new()).await;
