@@ -8,6 +8,7 @@
 pub mod component;
 pub mod decider;
 pub mod kit;
+pub mod reconcile;
 pub mod run;
 pub mod schema_files;
 pub mod state;

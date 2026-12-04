@@ -1,0 +1,148 @@
+//! The story rows of §5.3, backlog intake (D4, R-w), and the failure rules (R-e, R-f).
+
+use super::Pass;
+use crate::component::RunPurpose;
+use crate::decider::IntakeVerdict;
+use crate::kit::Role;
+use crate::reconcile::facts::{ItemFacts, Mark, PrState};
+use crate::reconcile::failure::{Progress, failed_twice_note, progress};
+use crate::reconcile::step::Step;
+use crate::state::{Cause, ItemStatus, StoryState, StoryStatus, Target};
+
+/// The steps of one story.
+pub(super) fn steps(pass: &mut Pass<'_>, s: &ItemFacts) {
+    let purpose = if s.compliance {
+        RunPurpose::Compliance
+    } else {
+        RunPurpose::Other
+    };
+    let status = match s.status {
+        None => return untracked(pass, s),
+        Some(ItemStatus::Story(status)) => status,
+        Some(ItemStatus::Epic(_)) => return,
+    };
+    match status {
+        StoryStatus::Queued if s.waits_for.is_empty() => {
+            pass.start(s, purpose, start(s, Role::Refiner, 1));
+        }
+        StoryStatus::Refining => working(pass, s, Role::Refiner, purpose),
+        StoryStatus::Refined => pass.start(s, purpose, start(s, Role::Implementer, 1)),
+        StoryStatus::Implementing => working(pass, s, Role::Implementer, purpose),
+        StoryStatus::InReview => in_review(pass, s),
+        StoryStatus::Queued | StoryStatus::Blocked { .. } | StoryStatus::Merged => {}
+    }
+}
+
+fn start(s: &ItemFacts, role: Role, attempt: u8) -> Step {
+    Step::StartRun {
+        item: s.item.clone(),
+        role,
+        attempt,
+    }
+}
+
+/// A story in `refining` or `implementing`: its role's run decides.
+fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role, purpose: RunPurpose) {
+    match progress(&s.runs, role, pass.now) {
+        Progress::Start(attempt) => pass.start(s, purpose, start(s, role, attempt)),
+        Progress::Wait => {}
+        Progress::Passed(run) => pass.push(Step::Finish {
+            item: s.item.clone(),
+            run: run.id,
+        }),
+        Progress::Escalated(run) => {
+            // A refiner's checkpoint is pushed (R-g); an implementer has no checkpoint to push.
+            if role == Role::Refiner {
+                pass.push(Step::Finish {
+                    item: s.item.clone(),
+                    run: run.id,
+                });
+            }
+            pass.push(Step::Block {
+                item: s.item.clone(),
+                runs: vec![run.id],
+                note: format!("the {role} escalated in run {}", run.id),
+            });
+        }
+        Progress::Retry(run) => pass.start(
+            s,
+            purpose,
+            Step::Retry {
+                item: s.item.clone(),
+                role,
+                failed: run.id,
+            },
+        ),
+        Progress::Failed(runs) => pass.push(Step::Block {
+            item: s.item.clone(),
+            runs: runs.iter().map(|r| r.id).collect(),
+            note: failed_twice_note(role, &runs),
+        }),
+    }
+}
+
+/// A story in `in-review`: its PR's state decides (R-p).
+fn in_review(pass: &mut Pass<'_>, s: &ItemFacts) {
+    let Some(pr) = &s.pr else {
+        return pass.push(Step::Block {
+            item: s.item.clone(),
+            runs: Vec::new(),
+            note: "the story is in review but has no recorded PR".to_owned(),
+        });
+    };
+    pass.push(match &pr.state {
+        PrState::Open => Step::PollPr {
+            story: s.item.clone(),
+            pr: pr.number,
+        },
+        PrState::Merged { commit } => Step::Move {
+            item: s.item.clone(),
+            to: Target::Story(StoryState::Merged),
+            cause: Cause::PrMerged {
+                pr: pr.number,
+                commit: commit.clone(),
+            },
+        },
+        PrState::Closed => Step::Block {
+            item: s.item.clone(),
+            runs: vec![pr.run],
+            note: format!("PR #{} was closed without merging", pr.number),
+        },
+    });
+}
+
+/// A story without a state: a ready backlog story is taken in (D4); its verdict queues it, or
+/// queues and blocks it (R-w). A story of an epic waits for its epic to queue it.
+fn untracked(pass: &mut Pass<'_>, s: &ItemFacts) {
+    if s.item.epic.is_some() || s.mark != Mark::Ready {
+        return;
+    }
+    let verdict = match &s.intake {
+        Some(verdict) if !s.changed => verdict,
+        _ => {
+            return pass.push(Step::IntakeStory {
+                story: s.item.clone(),
+            });
+        }
+    };
+    let queue = |cause| Step::Move {
+        item: s.item.clone(),
+        to: Target::Story(StoryState::Queued),
+        cause,
+    };
+    let note = match verdict {
+        IntakeVerdict::Accepted | IntakeVerdict::AcceptedWithNotes { .. } => {
+            return pass.push(queue(Cause::IntakeAccepted));
+        }
+        IntakeVerdict::Questions { questions } => {
+            format!("the intake asked: {}", questions.join("; "))
+        }
+        IntakeVerdict::Escalated { reason } => format!("the intake escalated: {reason}"),
+    };
+    pass.push(queue(Cause::StorySeen { commit: None }));
+    pass.push(Step::Block {
+        item: s.item.clone(),
+        runs: Vec::new(),
+        note,
+    });
+}

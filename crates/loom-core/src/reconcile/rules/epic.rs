@@ -1,0 +1,191 @@
+//! The epic rows of §5.3: intake, slicing (R-o), Jann's changes (R-q) and `done` (R-p).
+
+use super::Pass;
+use crate::component::RunPurpose;
+use crate::decider::{IntakeVerdict, SlicingVerdict};
+use crate::kit::Role;
+use crate::reconcile::facts::{ItemFacts, Mark, PrState, RunFact, RunOutcome, SlicingMode};
+use crate::reconcile::failure::{Progress, failed_twice_note, progress};
+use crate::reconcile::step::Step;
+use crate::state::{Cause, EpicState, EpicStatus, ItemStatus, StoryStatus, Target};
+
+/// How many times an epic is sliced before a returned slicing blocks it: once, then twice more.
+const SLICINGS: usize = 3;
+
+/// The steps of one epic.
+pub(super) fn steps(pass: &mut Pass<'_>, e: &ItemFacts) {
+    let ready = e.mark == Mark::Ready;
+    let status = match e.status {
+        None if ready => return intake(pass, e),
+        Some(ItemStatus::Epic(status)) => status,
+        None | Some(ItemStatus::Story(_)) => return,
+    };
+    match status {
+        EpicStatus::Intake => taken_in(pass, e),
+        EpicStatus::Slicing => slicing(pass, e),
+        EpicStatus::Active | EpicStatus::Done | EpicStatus::Blocked { .. }
+            if ready && e.changed =>
+        {
+            intake(pass, e);
+        }
+        EpicStatus::Active if all_merged(pass, e) => pass.push(Step::Move {
+            item: e.item.clone(),
+            to: Target::Epic(EpicState::Done),
+            cause: Cause::StoriesMerged,
+        }),
+        EpicStatus::Active | EpicStatus::Done | EpicStatus::Blocked { .. } => {}
+    }
+}
+
+fn intake(pass: &mut Pass<'_>, e: &ItemFacts) {
+    pass.push(Step::IntakeEpic {
+        epic: e.item.clone(),
+    });
+}
+
+/// An epic in `intake`: the verdict on its current content decides.
+fn taken_in(pass: &mut Pass<'_>, e: &ItemFacts) {
+    let verdict = match &e.intake {
+        Some(verdict) if !e.changed => verdict,
+        _ => {
+            if e.mark == Mark::Ready {
+                intake(pass, e);
+            }
+            return;
+        }
+    };
+    let note = match verdict {
+        IntakeVerdict::Accepted | IntakeVerdict::AcceptedWithNotes { .. } => {
+            let cause = Cause::IntakeAccepted;
+            if pass.stories_of(&e.item).is_empty() {
+                return pass.push(move_to(e, EpicState::Slicing, cause));
+            }
+            pass.push(move_to(e, EpicState::Active, cause.clone()));
+            return pass.queue_new_stories(&e.item, &cause);
+        }
+        IntakeVerdict::Questions { questions } => {
+            format!("the intake asked: {}", questions.join("; "))
+        }
+        IntakeVerdict::Escalated { reason } => format!("the intake escalated: {reason}"),
+    };
+    pass.push(Step::Block {
+        item: e.item.clone(),
+        runs: Vec::new(),
+        note,
+    });
+}
+
+/// An epic in `slicing`: a merged slicing PR makes it active, else its slicer's runs decide.
+fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
+    if let Some(pr) = &e.pr
+        && let PrState::Merged { .. } = pr.state
+    {
+        let cause = Cause::SlicingMerged { pr: pr.number };
+        pass.push(move_to(e, EpicState::Active, cause.clone()));
+        return pass.queue_new_stories(&e.item, &cause);
+    }
+    match progress(&e.runs, Role::Slicer, pass.now) {
+        Progress::Start(attempt) => pass.start(
+            e,
+            RunPurpose::Other,
+            Step::StartRun {
+                item: e.item.clone(),
+                role: Role::Slicer,
+                attempt,
+            },
+        ),
+        Progress::Wait => {}
+        Progress::Passed(run) => slicing_pr(pass, e, run),
+        Progress::Escalated(run) => pass.push(Step::Block {
+            item: e.item.clone(),
+            runs: vec![run.id],
+            note: format!("the slicer escalated in run {}", run.id),
+        }),
+        Progress::Retry(run) => slice_again(pass, e, run),
+        Progress::Failed(runs) => pass.push(Step::Block {
+            item: e.item.clone(),
+            runs: runs.iter().map(|r| r.id).collect(),
+            note: failed_twice_note(Role::Slicer, &runs),
+        }),
+    }
+}
+
+/// After a slicer passed: open its PR, have it reviewed, merge it with `auto` (R-o).
+fn slicing_pr(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
+    let Some(pr) = e.pr.as_ref().filter(|pr| pr.run == run.id) else {
+        return pass.push(Step::Finish {
+            item: e.item.clone(),
+            run: run.id,
+        });
+    };
+    match (&pr.state, &pr.verdict) {
+        (PrState::Open, None) => pass.push(Step::ReviewSlicing {
+            epic: e.item.clone(),
+            pr: pr.number,
+        }),
+        (PrState::Open, Some(SlicingVerdict::Approved)) => {
+            if e.slicing == SlicingMode::Auto {
+                pass.push(Step::MergeSlicing {
+                    epic: e.item.clone(),
+                    pr: pr.number,
+                });
+            }
+        }
+        (PrState::Open, Some(SlicingVerdict::Escalated { reason })) => pass.push(Step::Block {
+            item: e.item.clone(),
+            runs: vec![run.id],
+            note: format!("the decider escalated slicing PR #{}: {reason}", pr.number),
+        }),
+        (PrState::Open, Some(SlicingVerdict::Returned { .. })) | (PrState::Closed, _) => {
+            returned(pass, e, run);
+        }
+        // Handled before the slicer's runs are looked at.
+        (PrState::Merged { .. }, _) => {}
+    }
+}
+
+/// A returned or closed slicing: sliced again, at most twice more, then blocked (R-o).
+fn returned(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
+    let slicings: Vec<&RunFact> = e
+        .runs
+        .iter()
+        .filter(|r| r.role == Role::Slicer && r.outcome == RunOutcome::Passed)
+        .collect();
+    if slicings.len() < SLICINGS {
+        return slice_again(pass, e, run);
+    }
+    pass.push(Step::Block {
+        item: e.item.clone(),
+        runs: slicings.iter().map(|r| r.id).collect(),
+        note: format!("the slicing was returned {} times", slicings.len()),
+    });
+}
+
+fn slice_again(pass: &mut Pass<'_>, e: &ItemFacts, after: &RunFact) {
+    pass.start(
+        e,
+        RunPurpose::Other,
+        Step::Retry {
+            item: e.item.clone(),
+            role: Role::Slicer,
+            failed: after.id,
+        },
+    );
+}
+
+/// Every story of the epic that isn't dropped has merged, and there is at least one.
+fn all_merged(pass: &Pass<'_>, e: &ItemFacts) -> bool {
+    let stories = pass.stories_of(&e.item);
+    !stories.is_empty()
+        && stories
+            .iter()
+            .all(|s| s.status == Some(ItemStatus::Story(StoryStatus::Merged)))
+}
+
+fn move_to(e: &ItemFacts, to: EpicState, cause: Cause) -> Step {
+    Step::Move {
+        item: e.item.clone(),
+        to: Target::Epic(to),
+        cause,
+    }
+}

@@ -11,19 +11,11 @@ mod verify;
 #[cfg(feature = "failpoints")]
 pub use crash_points::CRASH_POINTS;
 pub use listen::StateListener;
-use loom_core::state::{Actor, Cause, EpicState, ItemRef, ItemStatus, StoryState};
+pub use loom_core::state::Target;
+use loom_core::state::{Actor, Cause, ItemRef, ItemStatus};
 pub(crate) use rows::{name_of, parse_name};
 use sqlx::PgPool;
 use time::OffsetDateTime;
-
-/// The state a move asks for, by kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    /// An epic's target state.
-    Epic(EpicState),
-    /// A story's target state.
-    Story(StoryState),
-}
 
 /// A request to move an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
