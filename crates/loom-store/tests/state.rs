@@ -314,6 +314,48 @@ async fn story_needs_its_epic() {
     db.drop_db().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_story_without_an_epic_rebuilds_and_verifies() {
+    let db = TestDb::create().await.unwrap();
+    let store = StateStore::new(db.pool().clone());
+    for (n, to) in [
+        StoryState::Queued,
+        StoryState::Refining,
+        StoryState::Refined,
+        StoryState::Implementing,
+        StoryState::InReview,
+        StoryState::Merged,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let event = store
+            .apply(&story_move("BL-1", None, to, &format!("bl-{n}")))
+            .await
+            .unwrap();
+        assert_eq!(event.item.epic, None);
+    }
+    let current = store
+        .current(PROJECT, ItemKind::Story, "BL-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.item.epic, None);
+    let rebuilt = store
+        .rebuild(PROJECT, ItemKind::Story, "BL-1")
+        .await
+        .unwrap();
+    assert_eq!(rebuilt, Some(current.status));
+    store.verify().await.unwrap();
+    let snapshot = store.snapshot(PROJECT).await.unwrap();
+    assert!(
+        snapshot
+            .iter()
+            .any(|s| s.item.key == "BL-1" && s.item.epic.is_none())
+    );
+    db.drop_db().await.unwrap();
+}
+
 // AC: TU-02.2
 #[tokio::test]
 async fn notify_on_commit_only() {
