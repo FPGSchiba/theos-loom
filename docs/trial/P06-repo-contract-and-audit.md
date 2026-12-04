@@ -60,15 +60,14 @@ Questions to the decider (Jann) during implementation:
 |---|---|---|---|---|
 | 1 | 0 | 4 | 3 | Fixed 6: R10 skipped `export-ignore` paths; contract R8 failed merge commits (decision 0041); R5 checked one sample per required glob; check summary uncapped; `loom audit --plan` passed R4 without a store; protection tests tagged TU-06.3. Ruled 1: per-file git spawns in whole-tree scans — performance only — cost: slow audits of very large repos. Added from P05's questions: `RunRecord { story, runs: Vec<RunId> }` (decision 0042) |
 | 2 | 0 | 1 | 3 | Fixed 4: nightly audit took "could not judge" (gitleaks missing, git errors) as drift; reused clone ignored a changed origin URL and no-plan clone folders could collide; R10 export overwrote case-clashing paths; a passed story whose push wasn't recorded stayed `loom: ready`. Fixer's ruling: a passed story never found in git is settled for good — flush fetches main first — cost: it stays `loom: ready` as before |
-| 3 | 0 | 1 | 2 | Not fixed yet (session stopped): one unjudged rule skips pausing for judged drift in other rules (fail open; a broken `.gitleaks.toml` makes R10 permanently unjudged because gitleaks exits 1, the same as `--exit-code`); gitleaks fatal errors reported as a missing report file (use `--exit-code 99`); an unjudged drift-paused component is fully re-audited every poll |
+| 3 | 0 | 1 | 2 | Fixed 3: gitleaks fatal errors were reported as a missing report file (now `--exit-code 99`); one unjudged rule skipped pausing for judged drift in other rules (judged failures now pause even with another rule unjudged); an unjudged drift-paused component was fully re-audited every poll (the unjudged head is recorded, so the paused poll skips it). Also: coverage tests added for `loom` and `loom-store`; the App client's decision references changed from 0039 to 0043 |
+| 4 | 0 | 1 | 2 | Fixed 1: the per-rule unjudged flag swallowed judged violations of the same rule; the model was changed per directive 3, so violations and errors are kept apart per reason. Ruled 2: a broken repo `.gitleaks.toml` stays unjudged — the file is protected and the nightly error shows gitleaks' message — cost: no story for it; a test name over-promises logging — no behaviour change |
+| 5 | 0 | 1 | 4 | Fixed 4: the drift pause lost a cause that was temporarily unjudged; R4 dropped its violations on a read error; errors were printed like violations; `blob_at_head` swallowed git failures. Ruled 1: `RuleResult` can be built inconsistently from outside — nothing does it, no behaviour change |
 
-Status when the session stopped (3 Dec 2026): round 2's fixes and two reworded round 1 commit
-messages (Jann allowed the force-push; tree unchanged, backup `backup/p06-pre-round2-reword`) are
-local only, not pushed. The local gate on the local head: deny, test and coverage FAIL. deny is the yanked crate below. test is one failing test, `loom::crash killed_at_every_point_ends_like_the_reference` (about 120 s; 1564 of 1565 pass); not yet known whether it is a flake or comes from round 2. To do: find out why that test fails, run `cargo xtask gate` in full, force-push with lease, fix round 3,
-then a round 4 reviewer. Also: change "decision 0039" for the App client to 0043 in the plan and
-this record (PR #34 was renumbered); `cargo deny` flags the yanked `pin-project-lite` 0.2.18,
-which `main` has too (separate fix PR). The PR touches `docs/plans` and `docs/trial`, which are
-protected, so it waits for Jann: no auto-merge.
+The session stopped on 3 Dec 2026 and resumed on 4 Dec. The local crash test (`loom::crash`) fails
+under full parallel load on Windows with database EOF errors, and passes alone and in CI: the
+environment, not the code. The yanked `pin-project-lite` was fixed on `main` (#45). The PR touches
+`docs/plans` and `docs/trial`, which are protected, so it waits for Jann: no auto-merge.
 
 | | |
 |---|---|
