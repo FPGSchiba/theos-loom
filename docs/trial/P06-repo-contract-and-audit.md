@@ -77,7 +77,7 @@ environment, not the code. The yanked `pin-project-lite` was fixed on `main` (#4
 | CI green on first push | no. The first push failed `commit-msg` (two round 1 subjects, reworded with Jann's leave) and `test`/`coverage` (no gitleaks in CI until #29); then `coverage` failed (P06 lowered `loom` and `loom-store` by more than 1 point). Green from round 3 on |
 
 Final review: 5 rounds, then the last fix wave and a targeted review that found nothing worth
-fixing (decision 0008). In total 0 Critical, 5 Important, 14 Minor; 18 fixed, 4 ruled by the review
+fixing (decision 0008). In total 0 Critical, 8 Important, 15 Minor; 18 fixed, 4 ruled by the review
 (the fixers ruled a few more), plus decision 0042's change. Decisions from Jann in this step: 0041
 (R8 skips merge commits), 0042 (R8 accepts every run of the story), and leave to force-push the
 reworded commits.
