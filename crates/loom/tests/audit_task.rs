@@ -456,10 +456,7 @@ impl Setup {
         std::fs::create_dir_all(repo.path.join("config"))?;
         std::fs::write(
             repo.path.join("config/settings.txt"),
-            format!(
-                "aws_access_key_id = \"{key}\"
-"
-            ),
+            format!("aws_access_key_id = \"{key}\"\n"),
         )?;
         gate_fixture::git(&repo.path, &["add", "config/settings.txt"])?;
         gate_fixture::git(&repo.path, &["commit", "-q", "-m", "chore: add settings"])?;

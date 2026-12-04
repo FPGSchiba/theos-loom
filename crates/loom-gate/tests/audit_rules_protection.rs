@@ -408,18 +408,9 @@ async fn r04_an_epic_requirement_tag_is_unknown_when_no_epic_has_the_line() -> T
 // AC: TU-06.2
 #[tokio::test]
 async fn r04_keeps_unknown_tags_when_a_file_cannot_be_read() -> TestResult {
-    let lib = "//! A library.
-
-/// Adds.
-pub fn add(a: u32, b: u32) -> u32 {
-    a + b
-}
-";
-    let extra = "// AC: ED-9.9
-fn other() {}
-";
-    let lost = "// A file whose blob the clone loses.
-";
+    let lib = "//! A library.\n\n/// Adds.\npub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
+    let extra = "// AC: ED-9.9\nfn other() {}\n";
+    let lost = "// A file whose blob the clone loses.\n";
     let fixture = built_with(&[
         ("src/lib.rs", lib),
         ("src/other.rs", extra),
