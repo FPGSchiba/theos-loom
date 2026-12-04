@@ -405,7 +405,7 @@ mod tests {
         ]);
         let judged = report.judged();
         assert_eq!(judged.failed(), [RuleId::R3]);
-        assert!(judged.unjudged().is_empty());
+        assert_eq!(judged.unjudged(), Vec::<RuleId>::new());
         assert_eq!(judged.results.len(), 2);
         assert!(
             Report::new(vec![RuleResult::unjudged(
