@@ -826,3 +826,55 @@ async fn an_audit_that_cannot_run_gitleaks_changes_nothing() -> TestResult {
     );
     Ok(())
 }
+
+// AC: TU-06.4
+#[tokio::test]
+async fn a_judged_failure_pauses_even_when_another_rule_is_unjudged() -> TestResult {
+    let s = setup(&[("prot", protection_drift()?), ("chk", check_drift()?)]).await?;
+    let broken = s.task_without_gitleaks();
+
+    // R3 and R2 drift while R10 can't be judged: the judged failures still pause, with a story.
+    for (id, rule) in [("prot", "R3"), ("chk", "R2")] {
+        let error = broken.audit_component(id).await;
+        assert!(
+            matches!(&error, Err(AuditTaskError::Unjudged { rules, drift, .. })
+                if rules == &["R10".to_owned()] && drift.contains(rule)),
+            "{id}: {error:?}"
+        );
+        let rules = s.drift_rules(id).await?;
+        assert!(rules.contains(rule), "{id}: {rules:?}");
+        assert!(
+            !rules.contains("R10"),
+            "{id}: an unjudged rule is no cause: {rules:?}"
+        );
+        assert_eq!(s.open(id).await?.len(), 1, "{id}");
+        // The head stays unaudited: the audit did not judge every rule.
+        assert_eq!(s.audited_head(id)?, "", "{id}");
+    }
+    s.sync.flush().await?;
+    let settings = s.remote_file(PROT_SETTINGS).ok_or("no settings story")?;
+    let files = s.remote_file(CHK_FILES).ok_or("no files story")?;
+    for story in [&settings, &files] {
+        assert!(
+            !story.contains("R10"),
+            "an unjudged rule is in the story: {story}"
+        );
+        assert!(!story.contains("gitleaks"), "{story}");
+    }
+    assert!(settings.contains("R3"), "{settings}");
+    assert!(files.contains("R2"), "{files}");
+
+    // Repaired while R10 is still unjudged: nothing is cleared or closed.
+    s.github.set("prot", pass()?);
+    let error = broken.audit_component("prot").await;
+    assert!(
+        matches!(&error, Err(AuditTaskError::Unjudged { drift, .. }) if drift.is_empty()),
+        "{error:?}"
+    );
+    assert!(
+        s.drift_rules("prot").await?.contains("R3"),
+        "the pause stays"
+    );
+    assert_eq!(s.open("prot").await?.len(), 1, "the story stays");
+    Ok(())
+}

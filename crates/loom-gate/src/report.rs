@@ -264,6 +264,19 @@ impl Report {
             .collect()
     }
 
+    /// The report without its unjudged results: what the audit could tell about the repository.
+    #[must_use]
+    pub fn judged(&self) -> Self {
+        Self {
+            results: self
+                .results
+                .iter()
+                .filter(|r| !r.unjudged)
+                .cloned()
+                .collect(),
+        }
+    }
+
     /// A plain table, one line per rule and its reasons below it.
     #[must_use]
     pub fn table(&self) -> String {
@@ -379,6 +392,28 @@ mod tests {
         assert_eq!(
             Reasons::new().into_result(RuleId::R2).verdict,
             Verdict::Pass
+        );
+    }
+
+    // AC: TU-06.4
+    #[test]
+    fn the_judged_report_leaves_out_unjudged_results() {
+        let report = Report::new(vec![
+            RuleResult::fail(RuleId::R3, vec!["not strict".into()]),
+            RuleResult::unjudged(RuleId::R10, CouldNotJudge("no gitleaks".into())),
+            RuleResult::pass(RuleId::R1),
+        ]);
+        let judged = report.judged();
+        assert_eq!(judged.failed(), [RuleId::R3]);
+        assert!(judged.unjudged().is_empty());
+        assert_eq!(judged.results.len(), 2);
+        assert!(
+            Report::new(vec![RuleResult::unjudged(
+                RuleId::R10,
+                CouldNotJudge("x".into())
+            )])
+            .judged()
+            .passed()
         );
     }
 

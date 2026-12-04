@@ -88,10 +88,16 @@ pub enum AuditTaskError {
         #[source]
         source: anyhow::Error,
     },
-    /// A tool, git or read error kept rules from judging the component (gitleaks missing, say):
-    /// the audit says nothing about the repository, so no pause or story changes and the head
-    /// stays unaudited for the next try.
-    #[error("the audit of `{component}` could not judge {}: {}", rules.join(", "), reasons.join("; "))]
+    /// A tool, git or read error kept rules from judging the component (gitleaks missing, say).
+    /// Those rules say nothing about the repository: the rules that did judge and failed still
+    /// pause the component and open their stories, but no pause is cleared, no story is closed
+    /// as passed, and the head stays unaudited for the next try.
+    #[error(
+        "the audit of `{component}` could not judge {}: {}{}",
+        rules.join(", "),
+        reasons.join("; "),
+        paused_for(drift)
+    )]
     Unjudged {
         /// The component.
         component: String,
@@ -99,6 +105,8 @@ pub enum AuditTaskError {
         rules: Vec<String>,
         /// Their reasons.
         reasons: Vec<String>,
+        /// The judged failing rules the component was paused for; empty when none failed.
+        drift: BTreeSet<String>,
     },
     /// The store failed.
     #[error(transparent)]
@@ -113,6 +121,15 @@ pub enum AuditTaskError {
         /// The first key of the head.
         key: String,
     },
+}
+
+/// `; paused for drift on R2, R3` when `drift` names rules, else nothing.
+fn paused_for(drift: &BTreeSet<String>) -> String {
+    if drift.is_empty() {
+        return String::new();
+    }
+    let rules: Vec<&str> = drift.iter().map(String::as_str).collect();
+    format!("; paused for drift on {}", rules.join(", "))
 }
 
 /// The nightly and after-merge audits of one project's components.
@@ -159,7 +176,7 @@ impl AuditTask {
     ///
     /// # Errors
     /// [`AuditTaskError`]: the plan, the clone, GitHub or the store failed, or a rule could not
-    /// judge (then nothing changes).
+    /// judge (then only the judged failures pause; see [`AuditTaskError::Unjudged`]).
     pub async fn audit_component(&self, component: &str) -> Result<DriftOutcome, AuditTaskError> {
         let plan = loom_plan::read(&self.plan)?;
         let project = self.project(&plan)?;
@@ -171,19 +188,6 @@ impl AuditTask {
         let audited = audit_cmd::audit(Some(&plan), &target, &self.deps)
             .await
             .map_err(failed)?;
-        let unjudged: Vec<_> = audited
-            .report
-            .results
-            .iter()
-            .filter(|r| r.unjudged)
-            .collect();
-        if !unjudged.is_empty() {
-            return Err(AuditTaskError::Unjudged {
-                component: component.to_owned(),
-                rules: unjudged.iter().map(|r| r.rule.to_string()).collect(),
-                reasons: unjudged.iter().flat_map(|r| r.reasons.clone()).collect(),
-            });
-        }
         let drift = drift::Drift {
             components: &self.components,
             states: &self.states,
@@ -194,13 +198,32 @@ impl AuditTask {
             },
             head: &audited.head,
         };
+        let unjudged: Vec<_> = audited
+            .report
+            .results
+            .iter()
+            .filter(|r| r.unjudged)
+            .collect();
+        if !unjudged.is_empty() {
+            // The judged failures are real: they pause as always. A pass is not judged.
+            let judged = audited.report.judged();
+            if !judged.passed() {
+                drift.failed(&judged).await?;
+            }
+            return Err(AuditTaskError::Unjudged {
+                component: component.to_owned(),
+                rules: unjudged.iter().map(|r| r.rule.to_string()).collect(),
+                reasons: unjudged.iter().flat_map(|r| r.reasons.clone()).collect(),
+                drift: judged.failed().iter().map(ToString::to_string).collect(),
+            });
+        }
         let outcome = if audited.report.passed() {
             drift.passed().await?
         } else {
             drift.failed(&audited.report).await?
         };
-        // Only now is the head audited: a fetch alone (another command, a failed audit) leaves
-        // it new for the paused poll.
+        // Only now is the head audited: a fetch alone (another command, a failed or unjudged
+        // audit) leaves it new for the paused poll.
         audited::record(&audited.checkout, &audited.branch, &audited.head).await?;
         Ok(outcome)
     }
