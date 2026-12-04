@@ -212,7 +212,7 @@ fn component_toml(id: &str) -> String {
 }
 
 struct Setup {
-    _db: TestDb,
+    db: TestDb,
     world: World,
     data: tempfile::TempDir,
     repos: BTreeMap<&'static str, Repo>,
@@ -320,7 +320,7 @@ async fn setup(start: &[(&str, GithubFacts)]) -> Result<Setup, TestError> {
         SecretScan::from_path(),
     ));
     Ok(Setup {
-        _db: db,
+        db,
         world,
         data,
         repos,
@@ -445,6 +445,37 @@ impl Setup {
             &["commit", "-q", "-am", "chore: drop the secrets role"],
         )?;
         gate_fixture::git(&repo.path, &["rev-parse", "HEAD"])
+    }
+
+    /// A new commit on the default branch of `id`'s repository that holds a fake AWS access key,
+    /// which gitleaks finds (R10).
+    fn commit_secret(&self, id: &str) -> TestResult {
+        let repo = self.repos.get(id).ok_or("no such repo")?;
+        // Joined from pieces, so that no commit of this repository holds it.
+        let key = ["AKIA", "QYLPMN5HHHFPZAM2"].concat();
+        std::fs::create_dir_all(repo.path.join("config"))?;
+        std::fs::write(
+            repo.path.join("config/settings.txt"),
+            format!(
+                "aws_access_key_id = \"{key}\"
+"
+            ),
+        )?;
+        gate_fixture::git(&repo.path, &["add", "config/settings.txt"])?;
+        gate_fixture::git(&repo.path, &["commit", "-q", "-m", "chore: add settings"])?;
+        Ok(())
+    }
+
+    /// How many pause events the store holds for `id`.
+    async fn pause_events(&self, id: &str) -> Result<i64, TestError> {
+        let (n,): (i64,) = sqlx::query_as(
+            "select count(*) from component_events where project = $1 and component = $2",
+        )
+        .bind(PROJECT)
+        .bind(id)
+        .fetch_one(self.db.pool())
+        .await?;
+        Ok(n)
     }
 
     /// The head the last audit of `id` that could not judge every rule recorded, if any.
@@ -926,6 +957,30 @@ async fn a_judged_failure_pauses_even_when_another_rule_is_unjudged() -> TestRes
         "the pause stays"
     );
     assert_eq!(s.open("prot").await?.len(), 1, "the story stays");
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn a_drift_rule_that_cannot_be_judged_stays_in_the_pause() -> TestResult {
+    let s = setup(&[("chk", check_drift()?)]).await?;
+    s.commit_secret("chk")?;
+    s.task.audit_component("chk").await?;
+    let both = BTreeSet::from(["R10".to_owned(), "R2".to_owned()]);
+    assert_eq!(s.drift_rules("chk").await?, both);
+    let events = s.pause_events("chk").await?;
+
+    // gitleaks breaks while R2 still fails: R10 was not judged repaired, so it stays a cause.
+    let broken = s.task_without_gitleaks();
+    s.new_head("chk")?;
+    let error = broken.audit_component("chk").await;
+    assert!(
+        matches!(&error, Err(AuditTaskError::Unjudged { rules, drift, .. })
+            if rules == &["R10".to_owned()] && drift == &BTreeSet::from(["R2".to_owned()])),
+        "{error:?}"
+    );
+    assert_eq!(s.drift_rules("chk").await?, both);
+    assert_eq!(s.pause_events("chk").await?, events, "a new pause event");
     Ok(())
 }
 

@@ -40,12 +40,20 @@ pub(super) struct Drift<'a> {
 }
 
 impl Drift<'_> {
-    /// The audit failed: pause for drift with the failing rules (R-l), close the stories that
-    /// reached a final state, and record a story for each kind of failing rule that has no open
-    /// story (R-m, R-o).
-    pub(super) async fn failed(&self, report: &Report) -> Result<DriftOutcome, AuditTaskError> {
+    /// The audit failed: pause for drift with the failing rules and `kept` (R-l), close the
+    /// stories that reached a final state, and record a story for each kind of failing rule that
+    /// has no open story (R-m, R-o).
+    ///
+    /// `kept` are the stored drift rules an error kept this audit from judging: they stay causes
+    /// until an audit judges them, and get no new story.
+    pub(super) async fn failed(
+        &self,
+        report: &Report,
+        kept: BTreeSet<String>,
+    ) -> Result<DriftOutcome, AuditTaskError> {
         let failing = report.failed();
-        let rules = names(failing.iter().copied());
+        let mut rules = names(failing.iter().copied());
+        rules.extend(kept);
         self.ensure(PauseChange::Pause(PauseCause::Drift {
             rules: rules.clone(),
         }))
@@ -107,6 +115,20 @@ impl Drift<'_> {
             }
         }
         Ok(DriftOutcome::Passed { cleared, dropped })
+    }
+
+    /// The rules the component is paused for drift on; empty when it has no drift cause.
+    pub(super) async fn stored_rules(&self) -> Result<BTreeSet<String>, AuditTaskError> {
+        let causes = match self.components.status(&self.component).await? {
+            ComponentStatus::Active => Vec::new(),
+            ComponentStatus::Paused { causes } => causes,
+        };
+        for cause in causes {
+            if let PauseCause::Drift { rules } = cause {
+                return Ok(rules);
+            }
+        }
+        Ok(BTreeSet::new())
     }
 
     /// Applies `change` unless the stored status already shows it; returns whether it changed.

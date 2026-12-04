@@ -204,10 +204,19 @@ impl AuditTask {
         let unjudged = audited.report.with_errors();
         if !unjudged.is_empty() {
             // The judged failures are real: they pause as always, with their judged reasons
-            // only. A pass is not judged.
+            // only. A pass is not judged. A stored drift rule this audit could not judge stays a
+            // cause: it was not judged repaired.
             let judged = audited.report.judged();
             if !judged.passed() {
-                drift.failed(&judged).await?;
+                let errored: BTreeSet<String> =
+                    unjudged.iter().map(|r| r.rule.to_string()).collect();
+                let kept = drift
+                    .stored_rules()
+                    .await?
+                    .intersection(&errored)
+                    .cloned()
+                    .collect();
+                drift.failed(&judged, kept).await?;
             }
             // The paused poll leaves this head to the nightly audit, which always audits.
             let mark = audited::Mark::Unjudged;
@@ -222,7 +231,7 @@ impl AuditTask {
         let outcome = if audited.report.passed() {
             drift.passed().await?
         } else {
-            drift.failed(&audited.report).await?
+            drift.failed(&audited.report, BTreeSet::new()).await?
         };
         // Only now is the head audited: a fetch alone (another command, a failed or unjudged
         // audit) leaves it new for the paused poll.
