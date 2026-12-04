@@ -8,7 +8,9 @@ use std::process::Command;
 use loom_core::decider::{
     Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
 };
-use loom_core::kit::{AskDecider, AskKind, DecidedBy, Outcome, Role};
+use loom_core::kit::{
+    AskDecider, AskKind, BRIEF_FORMAT, Brief, DECIDER_TOOL, DecidedBy, Outcome, PLAN_ROOT, Role,
+};
 use loom_core::run::RunId;
 use loom_core::state::{ItemKind, ItemRef};
 use loom_run::dispatch::Template;
@@ -25,8 +27,29 @@ fn item() -> ItemRef {
     }
 }
 
+fn brief(run: RunId, design: &str, plan: &str) -> Brief {
+    Brief {
+        format: BRIEF_FORMAT,
+        role: Role::Refiner,
+        run_id: run,
+        story_runs: vec![run],
+        plan_root: PLAN_ROOT.into(),
+        story: None,
+        design_path: Some(design.into()),
+        plan_path: Some(plan.into()),
+        output_dir: None,
+        epic: None,
+        decider_tool: DECIDER_TOOL.into(),
+    }
+}
+
 fn ctx(run: RunId, work: Option<&Path>) -> DeciderContext {
+    ctx_with(run, work, brief(run, "docs/design.md", "docs/plan.md"))
+}
+
+fn ctx_with(run: RunId, work: Option<&Path>, brief: Brief) -> DeciderContext {
     DeciderContext {
+        brief: Some(brief),
         project: "p".into(),
         item: item(),
         run: Some(run),
@@ -159,6 +182,47 @@ async fn approves_a_plan_only_after_the_runs_design() {
     decider.approve(&design, &context).await.expect("reply");
     let after = decider.approve(&plan, &context).await.expect("reply");
     assert_eq!(after.outcome, Outcome::Approved);
+}
+
+// AC: TU-05.1
+#[tokio::test]
+async fn a_design_named_like_a_planner_is_still_the_design() {
+    let work = clone_with_check(Some("nothing important left")).expect("clone");
+    let run = RunId::new();
+    let context = ctx_with(
+        run,
+        Some(work.path()),
+        brief(
+            run,
+            "docs/specs/stories/APP-4-meal-planner.md",
+            "docs/plans/APP-4-meal-planner.md",
+        ),
+    );
+    let design = ask(
+        AskKind::Approval,
+        Some("docs/specs/stories/APP-4-meal-planner.md"),
+    );
+    let plan = ask(AskKind::Approval, Some("docs/plans/APP-4-meal-planner.md"));
+    let decider = StandIn::default();
+    let reply = decider.approve(&design, &context).await.expect("reply");
+    assert_eq!(reply.outcome, Outcome::Approved);
+    let reply = decider.approve(&plan, &context).await.expect("reply");
+    assert_eq!(reply.outcome, Outcome::Approved);
+}
+
+// AC: TU-05.1
+#[tokio::test]
+async fn an_unknown_document_is_returned() {
+    let work = clone_with_check(Some("nothing important left")).expect("clone");
+    let reply = StandIn::default()
+        .approve(
+            &ask(AskKind::Approval, Some("docs/other.md")),
+            &ctx(RunId::new(), Some(work.path())),
+        )
+        .await
+        .expect("reply");
+    assert_eq!(reply.outcome, Outcome::Returned);
+    assert!(reply.reasons[0].contains("docs/other.md"));
 }
 
 // AC: TU-05.1

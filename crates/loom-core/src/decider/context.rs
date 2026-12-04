@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::kit::Brief;
 use crate::run::RunId;
 use crate::state::ItemRef;
 
@@ -16,6 +17,9 @@ pub struct DeciderContext {
     pub run: Option<RunId>,
     /// The run's clone on the host, when the decider may read it.
     pub work: Option<PathBuf>,
+    /// The run's brief (its story, design and plan paths); `None` for calls outside a run, such
+    /// as intakes and slicing reviews.
+    pub brief: Option<Brief>,
 }
 
 /// A slicing pull request to review.

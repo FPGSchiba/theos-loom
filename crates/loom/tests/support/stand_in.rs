@@ -37,32 +37,43 @@ fn reply(outcome: Outcome, answer: &str, reasons: Vec<String>) -> DeciderReply {
     }
 }
 
-fn kind_of(ask: &AskDecider) -> Document {
-    let is_plan = ask
-        .document
-        .as_deref()
-        .and_then(|d| d.rsplit(['/', '\\']).next())
-        .is_some_and(|name| name.to_lowercase().contains("plan"));
-    if is_plan {
-        Document::Plan
+fn slashed(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// Tells a design from a plan by the run's brief; `None` when the brief names neither.
+fn kind_of(ask: &AskDecider, ctx: &DeciderContext) -> Option<Document> {
+    let document = slashed(ask.document.as_deref()?);
+    let brief = ctx.brief.as_ref()?;
+    let is = |path: &Option<String>| path.as_deref().map(slashed).as_deref() == Some(&document);
+    if is(&brief.design_path) {
+        Some(Document::Design)
+    } else if is(&brief.plan_path) {
+        Some(Document::Plan)
     } else {
-        Document::Design
+        None
     }
 }
 
 impl StandIn {
-    fn remember(&self, run: RunId, document: Document) {
-        if let Ok(mut approved) = self.approved.lock() {
-            approved.entry(run).or_default().insert(document);
-        }
+    fn remember(&self, run: RunId, document: Document) -> Result<(), DeciderError> {
+        self.approved
+            .lock()
+            .map_err(|_| DeciderError::Failed("the stand-in's approvals are poisoned".into()))?
+            .entry(run)
+            .or_default()
+            .insert(document);
+        Ok(())
     }
 
-    fn has(&self, run: RunId, document: Document) -> bool {
-        self.approved.lock().is_ok_and(|approved| {
-            approved
-                .get(&run)
-                .is_some_and(|set| set.contains(&document))
-        })
+    fn has(&self, run: RunId, document: Document) -> Result<bool, DeciderError> {
+        let approved = self
+            .approved
+            .lock()
+            .map_err(|_| DeciderError::Failed("the stand-in's approvals are poisoned".into()))?;
+        Ok(approved
+            .get(&run)
+            .is_some_and(|set| set.contains(&document)))
     }
 
     fn approve_design(&self, ctx: &DeciderContext) -> Result<DeciderReply, DeciderError> {
@@ -80,7 +91,7 @@ impl StandIn {
         };
         if check.to_lowercase().contains("nothing important left") {
             if let Some(run) = ctx.run {
-                self.remember(run, Document::Design);
+                self.remember(run, Document::Design)?;
             }
             return Ok(reply(Outcome::Approved, "Approved.", vec![]));
         }
@@ -96,17 +107,17 @@ impl StandIn {
         Ok(reply(Outcome::Returned, "The design is returned.", reasons))
     }
 
-    fn approve_plan(&self, ctx: &DeciderContext) -> DeciderReply {
+    fn approve_plan(&self, ctx: &DeciderContext) -> Result<DeciderReply, DeciderError> {
         match ctx.run {
-            Some(run) if self.has(run, Document::Design) => {
-                self.remember(run, Document::Plan);
-                reply(Outcome::Approved, "Approved.", vec![])
+            Some(run) if self.has(run, Document::Design)? => {
+                self.remember(run, Document::Plan)?;
+                Ok(reply(Outcome::Approved, "Approved.", vec![]))
             }
-            _ => reply(
+            _ => Ok(reply(
                 Outcome::Returned,
                 "The plan is returned.",
                 vec!["the design of this run is not approved yet".into()],
-            ),
+            )),
         }
     }
 }
@@ -126,9 +137,17 @@ impl Decider for StandIn {
         ctx: &'a DeciderContext,
     ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
         Box::pin(async move {
-            match kind_of(ask) {
-                Document::Design => self.approve_design(ctx),
-                Document::Plan => Ok(self.approve_plan(ctx)),
+            match kind_of(ask, ctx) {
+                Some(Document::Design) => self.approve_design(ctx),
+                Some(Document::Plan) => self.approve_plan(ctx),
+                None => Ok(reply(
+                    Outcome::Returned,
+                    "The document is returned.",
+                    vec![format!(
+                        "the document {} is neither the design nor the plan of the run's brief",
+                        ask.document.as_deref().unwrap_or("(none)")
+                    )],
+                )),
             }
         })
     }
