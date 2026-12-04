@@ -89,12 +89,18 @@ impl Tool {
 ///
 /// `Test` runs nextest, `Coverage` runs llvm-cov (which runs the tests through nextest), `Deny`
 /// runs cargo-deny, `Secrets` runs gitleaks and `Ui` runs pnpm, which runs on Node. The tests of
-/// `Test` and `Coverage` start kit scripts with uv.
+/// `Test` and `Coverage` start kit scripts with uv, and they also need gitleaks: R10's tests in
+/// `loom-gate` run it against fixture repositories.
 #[must_use]
 pub fn needed_by(check: Check) -> &'static [Tool] {
     match check {
-        Check::Test => &[Tool::CargoNextest, Tool::Uv],
-        Check::Coverage => &[Tool::CargoLlvmCov, Tool::CargoNextest, Tool::Uv],
+        Check::Test => &[Tool::CargoNextest, Tool::Uv, Tool::Gitleaks],
+        Check::Coverage => &[
+            Tool::CargoLlvmCov,
+            Tool::CargoNextest,
+            Tool::Uv,
+            Tool::Gitleaks,
+        ],
         Check::Deny => &[Tool::CargoDeny],
         Check::Secrets => &[Tool::Gitleaks],
         Check::Ui => &[Tool::Node, Tool::Pnpm],
@@ -816,11 +822,11 @@ mod tests {
 
         assert_eq!(
             mentioned_tools(&run(&[Check::Test], &mut out)?),
-            ["cargo-nextest", "uv"]
+            ["cargo-nextest", "gitleaks", "uv"]
         );
         assert_eq!(
             mentioned_tools(&run(&[Check::Coverage], &mut out)?),
-            ["cargo-nextest", "cargo-llvm-cov", "uv"]
+            ["cargo-nextest", "cargo-llvm-cov", "gitleaks", "uv"]
         );
         assert_eq!(
             mentioned_tools(&run(&[Check::Deny, Check::Lints], &mut out)?),
@@ -931,10 +937,18 @@ mod tests {
 
     #[test]
     fn every_part_names_the_tools_it_needs() {
-        assert_eq!(needed_by(Check::Test), [Tool::CargoNextest, Tool::Uv]);
+        assert_eq!(
+            needed_by(Check::Test),
+            [Tool::CargoNextest, Tool::Uv, Tool::Gitleaks]
+        );
         assert_eq!(
             needed_by(Check::Coverage),
-            [Tool::CargoLlvmCov, Tool::CargoNextest, Tool::Uv]
+            [
+                Tool::CargoLlvmCov,
+                Tool::CargoNextest,
+                Tool::Uv,
+                Tool::Gitleaks
+            ]
         );
         assert_eq!(needed_by(Check::Deny), [Tool::CargoDeny]);
         assert_eq!(needed_by(Check::Ui), [Tool::Node, Tool::Pnpm]);

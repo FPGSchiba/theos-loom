@@ -64,7 +64,7 @@ runs:
     # and checked against the checksums file of the same release before it is unpacked. The
     # version is the pin of gate/tools.toml. A checksum that does not match fails the step.
     - name: Install gitleaks
-      if: contains(inputs.parts, 'secrets')
+      if: contains(inputs.parts, 'secrets') || contains(inputs.parts, 'test') || contains(inputs.parts, 'coverage')
       shell: bash
       run: |
         version="$(cargo xtask tools --print-pin gitleaks)"
