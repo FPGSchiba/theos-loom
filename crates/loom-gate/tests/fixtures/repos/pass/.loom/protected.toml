@@ -1,0 +1,2 @@
+protected = ["CLAUDE.md", ".loom/**", ".github/**", "rust-toolchain.toml", "web/tsconfig*.json"]
+except = ["docs/plans/**"]

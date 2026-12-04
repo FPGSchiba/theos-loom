@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use loom_core::kit::Role;
 
 /// Loom: the server and CLI.
@@ -21,9 +21,53 @@ pub enum Command {
     /// Work with a planning repo.
     #[command(subcommand)]
     Plan(PlanCommand),
+    /// Audit the default branch of a repository against the repo contract; exit 0 when no rule
+    /// fails, 1 when one does, 2 when the repository, the plan or GitHub can't be read.
+    Audit(AuditArgs),
+    /// Check a pull request against the repo contract; exit codes as for `audit`.
+    Contract(ContractArgs),
     /// The workflow kit's commands: hooks, end-of-run checks, keys, provisioning, schemas.
     #[command(subcommand)]
     Kit(KitCommand),
+}
+
+/// The arguments of `loom audit`. The Loom GitHub App comes from `LOOM_GITHUB_APP_ID` and
+/// `LOOM_GITHUB_APP_KEY_FILE`; with `--plan`, R4's merged stories come from `LOOM_DATABASE_URL`,
+/// which is then required.
+#[derive(Debug, Clone, Args)]
+pub struct AuditArgs {
+    /// A component id when `--plan` is given, else `owner/name`.
+    pub repo: String,
+    /// The planning repo: the component's repository, branch and stories come from it.
+    #[arg(long)]
+    pub plan: Option<PathBuf>,
+    /// Where Loom keeps its clones (env `LOOM_DATA_DIR`; default `.loom-data`).
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// The arguments of `loom contract`; the environment is as for `loom audit`.
+#[derive(Debug, Clone, Args)]
+pub struct ContractArgs {
+    /// A component id when `--plan` is given, else `owner/name`.
+    pub repo: String,
+    /// The pull request's number.
+    pub pr: u64,
+    /// The planning repo: the component's repository, stories and forbidden paths come from it.
+    #[arg(long)]
+    pub plan: Option<PathBuf>,
+    /// Where Loom keeps its clones (env `LOOM_DATA_DIR`; default `.loom-data`).
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
+    /// Also post the report as the check run `loom-contract` (without this flag nothing is posted).
+    #[arg(long)]
+    pub post: bool,
 }
 
 /// The hook events `loom kit hook` handles.

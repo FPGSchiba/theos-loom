@@ -6,8 +6,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde_json::Value;
 
 use crate::model::{
-    Breakdown, ComponentToml, DecisionFront, DocFront, EpicFront, InitiativeFront, LeafFront,
-    LoomToml, PlanFront, StateMirror,
+    Breakdown, ComponentMirror, ComponentToml, DecisionFront, DocFront, EpicFront, InitiativeFront,
+    LeafFront, LoomToml, PlanFront, StateMirror,
 };
 use crate::parse::front_matter::split_front_matter;
 
@@ -29,6 +29,7 @@ pub fn schemas() -> Vec<(&'static str, Schema)> {
         ("component-toml", schema_of::<ComponentToml>()),
         ("tickets-toml", schema_of::<Breakdown>()),
         ("state-mirror", schema_of::<StateMirror>()),
+        ("component-mirror", schema_of::<ComponentMirror>()),
     ]
 }
 

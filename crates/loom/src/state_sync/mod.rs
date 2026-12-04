@@ -10,6 +10,7 @@ mod git_ops;
 pub mod interval;
 mod locks;
 mod run;
+mod stories;
 
 #[cfg(feature = "failpoints")]
 pub use crash_points::CRASH_POINTS;

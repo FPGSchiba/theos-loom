@@ -1,0 +1,13 @@
+[[check]]
+name = "rust"
+command = "cargo test --locked"
+roles = ["secrets", "software-renderer"]
+
+[[check]]
+name = "web"
+command = "pnpm --dir web test"
+
+[[scheduled]]
+name = "gpu"
+command = "cargo nextest run --run-ignored only -E 'test(/gpu_/)'"
+hardware = "gpu"

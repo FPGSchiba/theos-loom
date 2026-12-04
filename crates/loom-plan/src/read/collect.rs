@@ -10,14 +10,17 @@ use serde::Deserialize;
 use super::classify::{Container, FileKind};
 use crate::finding::{Finding, Rule};
 use crate::model::{
-    Breakdown, ComponentToml, DecisionRecord, DirectiveFile, DirectiveKind, DocFront, Document,
-    EpicFront, InitiativeFront, LeafFront, LeafKind, LoomToml, PlanFront, StateMirror,
+    Breakdown, ComponentMirror, ComponentToml, DecisionRecord, DirectiveFile, DirectiveKind,
+    DocFront, Document, EpicFront, InitiativeFront, LeafFront, LeafKind, LoomToml, PlanFront,
+    StateMirror,
 };
 use crate::parse::body::{EpicBody, Sections, criteria, requirement_lines};
 use crate::parse::directives::parse_directives;
 use crate::parse::front_matter::front_matter;
 use crate::parse::parse_error;
-use crate::repo::{EpicFile, InitiativeFile, LeafFile, PlanFile, StateMirrorFile, Vision};
+use crate::repo::{
+    ComponentMirrorFile, EpicFile, InitiativeFile, LeafFile, PlanFile, StateMirrorFile, Vision,
+};
 
 /// The leaves and plans of one ticket folder, in path order.
 #[derive(Debug, Default)]
@@ -62,6 +65,7 @@ pub(crate) struct Parts {
     pub project_directives: Option<DirectiveFile>,
     pub decisions: Vec<DecisionRecord>,
     pub state_mirrors: Vec<StateMirrorFile>,
+    pub component_mirrors: Vec<ComponentMirrorFile>,
     pub documents: Vec<Document>,
     pub components: BTreeMap<String, ComponentParts>,
     pub findings: Vec<Finding>,
@@ -143,6 +147,15 @@ impl Parts {
             FileKind::Decision => {
                 if let Some(d) = self.ok(DecisionRecord::parse(path, text)) {
                     self.decisions.push(d);
+                }
+            }
+            FileKind::ComponentMirror { component } => {
+                if let Some(mirror) = self.ok(ComponentMirror::parse(path, text)) {
+                    self.component_mirrors.push(ComponentMirrorFile {
+                        path: path.to_owned(),
+                        component,
+                        mirror,
+                    });
                 }
             }
             FileKind::StateMirror { component, name } => {

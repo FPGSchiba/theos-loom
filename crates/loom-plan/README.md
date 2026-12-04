@@ -24,6 +24,7 @@ components/<id>/
       <epic-folder>/<epic>.md, tickets/<stories, spikes, bugs, plans>, tickets.toml
   backlog/                     bugs and stories outside an epic
 _state/<component>/<epic-key or backlog>.toml
+_state/<component>/component.toml        the component's status (active, or paused by causes)
 ```
 
 Unknown front-matter and settings keys are errors that name the file and the key.
@@ -46,6 +47,9 @@ Unknown front-matter and settings keys are errors that name the file and the key
   (path to content) from a snapshot of item states. It renders only items still in the repo, and
   only the repo's project. It is deterministic: the same input gives the same files.
   `loom`'s state sync writes them.
+- `mirror::render_components(components, repo) -> BTreeMap<String, String>`: renders
+  `_state/<component>/component.toml` for each snapshot whose component folder exists in the repo.
+  `PlanningRepo::component_mirrors` holds the files read; they are no epic mirrors.
 - `schema::schemas()` and `schema::write_schemas(dir)`: the schemas, see below.
 
 ## Check rules

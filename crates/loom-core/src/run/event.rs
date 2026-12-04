@@ -27,6 +27,16 @@ impl Default for RunId {
     }
 }
 
+impl std::str::FromStr for RunId {
+    type Err = uuid::Error;
+
+    /// Parses a run id as `uuid` reads a UUID (the hyphenated form is what [`fmt::Display`]
+    /// writes).
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Uuid::parse_str(text).map(Self)
+    }
+}
+
 impl fmt::Display for RunId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -163,6 +173,15 @@ pub enum RunEvent {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    // AC: TU-06.3
+    #[test]
+    fn a_run_id_reads_back_what_it_displays_and_nothing_else() {
+        let id = RunId::new();
+        assert_eq!(id.to_string().parse::<RunId>().ok(), Some(id));
+        assert!("run-1".parse::<RunId>().is_err());
+        assert!("".parse::<RunId>().is_err());
+    }
 
     use super::super::stop::CapKind;
     use super::super::usage::TokenKind;

@@ -64,6 +64,7 @@ fn every_front_matter_type_has_a_schema() {
         "component-toml",
         "tickets-toml",
         "state-mirror",
+        "component-mirror",
     ] {
         assert!(names.contains(&want), "missing schema {want}");
     }

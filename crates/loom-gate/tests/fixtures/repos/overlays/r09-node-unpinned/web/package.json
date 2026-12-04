@@ -1,0 +1,8 @@
+{
+  "name": "pass-web",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.4.1",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "vitest run" }
+}

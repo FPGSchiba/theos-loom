@@ -65,6 +65,22 @@ pub enum StoreError {
         /// What differs.
         detail: String,
     },
+    /// The component already has an open compliance story of that kind.
+    #[error("component {component} of project {project} already has an open {kind} story")]
+    StoryOpen {
+        /// The project.
+        project: String,
+        /// The component.
+        component: String,
+        /// The story kind.
+        kind: String,
+    },
+    /// No such compliance story, or it is not in the state the call needs.
+    #[error("compliance story {id} does not exist or is in the wrong state")]
+    NoSuchStory {
+        /// The story's id.
+        id: i64,
+    },
     /// A value could not be turned into JSON.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),

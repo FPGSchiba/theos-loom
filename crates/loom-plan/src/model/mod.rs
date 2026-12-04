@@ -1,6 +1,7 @@
 //! The typed models of the planning repo and their value types.
 
 pub mod breakdown;
+pub mod component_mirror;
 pub mod component_toml;
 pub mod decision;
 pub mod directive;
@@ -19,6 +20,7 @@ pub use breakdown::{
     Breakdown, EntryRow, EpicAfter, EpicNeeds, EpicRow, InitiativeAfter, InitiativeNeeds,
     InitiativeRow,
 };
+pub use component_mirror::ComponentMirror;
 pub use component_toml::{ComponentSettings, ComponentToml, Slicing};
 pub use decision::{DecisionFront, DecisionKind, DecisionRecord};
 pub use directive::{Directive, DirectiveFile, DirectiveKind};

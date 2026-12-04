@@ -1,0 +1,9 @@
+format = 1
+status = "paused"
+
+[[causes]]
+kind = "drift"
+rules = ["R2", "R3"]
+
+[[causes]]
+kind = "jann"

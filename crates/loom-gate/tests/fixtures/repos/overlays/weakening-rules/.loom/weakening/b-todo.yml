@@ -1,0 +1,6 @@
+id: rust-todo
+language: rust
+rule:
+  pattern: todo!()
+metadata:
+  loom-ratchet: no-more

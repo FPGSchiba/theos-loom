@@ -24,6 +24,6 @@ pub use parse::body::{
 pub use parse::directives::parse_directives;
 pub use read::{ReadError, read};
 pub use repo::{
-    Component, Epic, EpicFile, EpicPrerequisite, Initiative, InitiativeFile, LeafFile, PlanFile,
-    PlanningRepo, PrerequisiteSource, StateMirrorFile, Story, Vision,
+    Component, ComponentMirrorFile, Epic, EpicFile, EpicPrerequisite, Initiative, InitiativeFile,
+    LeafFile, PlanFile, PlanningRepo, PrerequisiteSource, StateMirrorFile, Story, Vision,
 };

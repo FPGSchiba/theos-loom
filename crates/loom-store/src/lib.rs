@@ -2,6 +2,7 @@
 //!
 //! Holds the raw run streams (T7) and the downloaded price list (T14).
 
+pub mod component;
 mod error;
 mod migrate;
 mod price_list;
