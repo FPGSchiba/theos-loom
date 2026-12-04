@@ -405,6 +405,54 @@ async fn r04_an_epic_requirement_tag_is_unknown_when_no_epic_has_the_line() -> T
     assert_fails(&report, RuleId::R4, &["ED-4.R2"])
 }
 
+// AC: TU-06.2
+#[tokio::test]
+async fn r04_keeps_unknown_tags_when_a_file_cannot_be_read() -> TestResult {
+    let lib = "//! A library.
+
+/// Adds.
+pub fn add(a: u32, b: u32) -> u32 {
+    a + b
+}
+";
+    let extra = "// AC: ED-9.9
+fn other() {}
+";
+    let lost = "// A file whose blob the clone loses.
+";
+    let fixture = built_with(&[
+        ("src/lib.rs", lib),
+        ("src/other.rs", extra),
+        ("src/lost.rs", lost),
+    ])
+    .await?;
+    lose_blob(&fixture.path, "src/lost.rs")?;
+    let report = audit_planned(&fixture).await?;
+    let got = result(&report, RuleId::R4)?;
+    assert_eq!(got.verdict, Verdict::Fail, "{got:?}");
+    assert!(!got.is_unjudged(), "the unknown tag is judged: {got:?}");
+    assert!(got.reasons.iter().any(|r| r.contains("ED-9.9")), "{got:?}");
+    // The lost file could hold the tag of ED-1.1: no criterion is judged untagged.
+    assert!(got.reasons.iter().all(|r| !r.contains("ED-1.1")), "{got:?}");
+    assert!(
+        got.errors().iter().any(|e| e.contains("src/lost.rs")),
+        "{got:?}"
+    );
+    Ok(())
+}
+
+/// Removes the loose object of `path`'s blob at `HEAD` from the repository at `repo`.
+fn lose_blob(repo: &Path, path: &str) -> TestResult {
+    let out = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["rev-parse", &format!("HEAD:{path}")])
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    let id = String::from_utf8(out.stdout)?.trim().to_owned();
+    fs::remove_file(repo.join(".git/objects").join(&id[..2]).join(&id[2..]))?;
+    Ok(())
+}
+
 // ---- R5 ----
 
 const PROTECTED_ALL: &str =

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::audit::{AuditInput, AuditRule};
 use crate::plan_criteria::{criteria_of_story, known_criteria};
 use crate::ports::BoxFuture;
-use crate::report::{CouldNotJudge, RuleId, RuleResult};
+use crate::report::{CouldNotJudge, Reasons, RuleId, RuleResult};
 use crate::rules::common::unknown_tag_reasons;
 use crate::tags::scan_tags;
 
@@ -25,21 +25,28 @@ impl AuditRule for AcTrace {
                     "no planning repo to read the criteria from",
                 );
             };
+            let mut reasons = Reasons::new();
             let mut tags = Vec::new();
+            let mut unreadable = false;
             for path in &input.files {
                 match input.checkout.read(&input.commit, path).await {
                     Ok(Some(bytes)) => tags.extend(scan_tags(path, &bytes)),
                     Ok(None) => {}
                     Err(error) => {
-                        return RuleResult::unjudged(
-                            self.id(),
-                            CouldNotJudge(format!("could not read `{path}`: {error}")),
-                        );
+                        unreadable = true;
+                        reasons.could_not_judge(CouldNotJudge(format!(
+                            "could not read `{path}`: {error}"
+                        )));
                     }
                 }
             }
             let known = known_criteria(plan.repo);
-            let mut reasons = unknown_tag_reasons(&tags, &known);
+            reasons.extend(unknown_tag_reasons(&tags, &known));
+            // A file that could not be read may hold the tag a criterion lacks: no criterion is
+            // judged untagged then.
+            if unreadable {
+                return reasons.into_result(self.id());
+            }
             let tagged: BTreeSet<&str> = tags
                 .iter()
                 .flat_map(|tag| tag.ids.iter().map(String::as_str))
@@ -57,7 +64,7 @@ impl AuditRule for AcTrace {
                     }
                 }
             }
-            RuleResult::fail(self.id(), reasons)
+            reasons.into_result(self.id())
         })
     }
 }
