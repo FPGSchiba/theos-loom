@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use loom_core::kit::Role;
-use loom_plan::PlanningRepo;
 use loom_plan::copy::{CopyError, copy_into, files_for};
+use loom_plan::{Initiative, PlanningRepo};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -117,5 +117,64 @@ fn copy_into_refuses_paths_that_escape_the_root() -> TestResult {
         let err = copy_into(&root(), &[PathBuf::from(bad)], dest.path()).err();
         assert!(matches!(err, Some(CopyError::OutsideRoot(_))), "{bad}");
     }
+    Ok(())
+}
+
+fn drop_story_files(initiative: &mut Initiative) {
+    for epic in &mut initiative.epics {
+        for story in &mut epic.stories {
+            story.file = None;
+        }
+    }
+    for story in &mut initiative.stories {
+        story.file = None;
+    }
+    for child in &mut initiative.children {
+        drop_story_files(child);
+    }
+}
+
+#[test]
+fn a_story_without_a_file_is_an_error_for_refiner_and_implementer() -> TestResult {
+    let mut repo = valid()?;
+    for component in &mut repo.components {
+        if let Some(initiative) = &mut component.initiative {
+            drop_story_files(initiative);
+        }
+    }
+    for role in [Role::Refiner, Role::Implementer] {
+        let err = files_for(&repo, role, "APP-2").err();
+        assert!(
+            matches!(err, Some(CopyError::NoStoryFile(ref k)) if k == "APP-2"),
+            "{err:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_into_refuses_a_symlinked_file() -> TestResult {
+    let src = tempfile::tempdir()?;
+    let secret = tempfile::tempdir()?;
+    std::fs::write(secret.path().join("host.txt"), "host secret")?;
+    std::os::unix::fs::symlink(secret.path().join("host.txt"), src.path().join("vision.md"))?;
+    let dest = tempfile::tempdir()?;
+    let err = copy_into(src.path(), &[PathBuf::from("vision.md")], dest.path()).err();
+    assert!(matches!(err, Some(CopyError::Symlink(_))));
+    assert!(!dest.path().join("vision.md").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_canon_folder_is_refused() -> TestResult {
+    let src = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    std::os::unix::fs::symlink(outside.path(), src.path().join("canon"))?;
+    let mut repo = valid()?;
+    repo.root = src.path().to_path_buf();
+    let err = files_for(&repo, Role::Refiner, "APP-2").err();
+    assert!(matches!(err, Some(CopyError::Symlink(_))));
     Ok(())
 }

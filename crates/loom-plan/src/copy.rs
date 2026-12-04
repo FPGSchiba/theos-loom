@@ -24,6 +24,12 @@ pub enum CopyError {
     /// The role gets a clone, not a selection.
     #[error("the {0} role gets a clone of the planning repo, not a file selection")]
     UnsupportedRole(Role),
+    /// The story has no pulled file, so there is nothing of it to copy.
+    #[error("the story `{0}` has no file in the planning repo")]
+    NoStoryFile(String),
+    /// A symlink in the planning repo: copying it could reach files outside the repo.
+    #[error("`{}` is a symlink; the planning copy refuses symlinks", .0.display())]
+    Symlink(PathBuf),
     /// A path to copy is absolute or climbs out of the planning repo.
     #[error("the path `{}` is outside the planning repo", .0.display())]
     OutsideRoot(PathBuf),
@@ -54,8 +60,12 @@ pub fn files_for(repo: &PlanningRepo, role: Role, key: &str) -> Result<Vec<PathB
         .iter()
         .find(|at| at.story.key().is_some_and(|k| k.to_string() == key))
         .ok_or_else(|| CopyError::UnknownItem(key.to_owned()))?;
-    let mut files: Vec<&str> = Vec::new();
-    files.extend(at.story.file.iter().map(|f| f.path.as_str()));
+    let story_file = at
+        .story
+        .file
+        .as_ref()
+        .ok_or_else(|| CopyError::NoStoryFile(key.to_owned()))?;
+    let mut files: Vec<&str> = vec![story_file.path.as_str()];
     files.extend(repo.project_directives.iter().map(|d| d.path.as_str()));
     files.extend(at.component.engineering.iter().map(|d| d.path.as_str()));
     files.extend(at.component.design.iter().map(|d| d.path.as_str()));
@@ -79,6 +89,7 @@ pub fn files_for(repo: &PlanningRepo, role: Role, key: &str) -> Result<Vec<PathB
 /// nothing.
 fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), CopyError> {
     let full = root.join(dir);
+    refuse_symlink(&full)?;
     let entries = match fs::read_dir(&full) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -94,6 +105,9 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), CopyError
             path: root.join(&rel),
             source,
         })?;
+        if kind.is_symlink() {
+            return Err(CopyError::Symlink(root.join(&rel)));
+        }
         if kind.is_dir() {
             walk(root, &rel, out)?;
         } else if kind.is_file() {
@@ -122,8 +136,21 @@ pub fn copy_into(root: &Path, files: &[PathBuf], dest: &Path) -> Result<(), Copy
                 source,
             })?;
         }
+        let mut walked = root.to_path_buf();
+        for part in file.components() {
+            walked.push(part);
+            refuse_symlink(&walked)?;
+        }
         let from = root.join(file);
         fs::copy(&from, &target).map_err(|source| CopyError::Io { path: from, source })?;
     }
     Ok(())
+}
+
+/// Fails with [`CopyError::Symlink`] when `path` is a symlink; a missing path passes.
+fn refuse_symlink(path: &Path) -> Result<(), CopyError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(CopyError::Symlink(path.to_path_buf())),
+        _ => Ok(()),
+    }
 }
