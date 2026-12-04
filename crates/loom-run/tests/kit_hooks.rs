@@ -1001,7 +1001,6 @@ fn post_input(
     Ok(value.to_string())
 }
 
-// AC: TU-05.2
 #[test]
 fn post_tool_use_records_the_builder_check_answer_and_stays_silent() -> TestResult {
     let fx = Fixture::new(Role::Refiner)?;
@@ -1038,7 +1037,6 @@ fn post_tool_use_records_the_builder_check_answer_and_stays_silent() -> TestResu
     Ok(())
 }
 
-// AC: TU-05.2
 #[test]
 fn post_tool_use_is_silent_for_other_templates_tools_and_without_a_role() -> TestResult {
     let fx = Fixture::new(Role::Refiner)?;
