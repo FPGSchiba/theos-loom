@@ -1,14 +1,14 @@
 # Trial record: P05 · Story loop end to end
 
-Started: 3 Dec 2026 · Finished: <date, time>
+Started: 3 Dec 2026 · Refinement finished: 4 Dec 2026
 
 ## Step 1: Refine
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
+| Tokens (in / out) | n/a: the session can't read its own usage, and `/cost` wasn't read before it ended |
+| Cost (API-equivalent) | n/a (same reason) |
+| Wall time | 3 Dec 2026 afternoon to evening, plus 4 Dec 2026 morning (PR follow-up and plan approval) |
 | Builder-check questions | 8 · 0 went to Jann; all settled as Claude's calls (R-b, R-f, R-g, R-j, R-m, R-o, R-q, R-v, R-w) |
 
 Questions to the decider (Jann):
@@ -23,11 +23,12 @@ Questions to the decider (Jann):
 | 6 | How the loop is driven: a reconciler (A), one task per story (B), or a job queue (C)? | A ("with Rust matches the code should be pretty readable"); P08 adds the scheduling policy, no job queue. | 0046 |
 | 7 | What the refiner records about the decider's answers: a "Decisions during refinement" section in every design, checked in code (A), or only the test stand-in's assumptions (B)? | A. Jann added two wishes for the umbrella's "Later": a Linux service installed by a script, and self-update on approval or at configured times. | 0046 |
 | 8 | Approve the phase spec (with Claude's calls R-a–R-w after the builder check), and open the protected PR. | Approved ("Sounds good to me"). Protected PR: #44. | – |
-| 9 | Approve the plan. | Open: the session paused on 3 Dec 2026 before Jann's review of the plan. | – |
+| 9 | Approve the plan. | Approved on 4 Dec 2026 ("Yes I approve the plan"). | – |
 
 Side work in this step: #44's `gate` failed on a yanked crate (`pin-project-lite 0.2.18`), unrelated to its
 content; fixed in #45 (`Cargo.lock` only, auto-merge). At Jann's request, `main` (with #43) was
-merged into #44 first; `main` is to be merged into #44 again once #45 has merged.
+merged into #44 first. #45's own gate failed once on the commit scope `deps` (not allowed); reworded
+without a scope, it merged on 4 Dec 2026, and #44 merged after it.
 
 ## Step 2: Implement
 

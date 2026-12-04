@@ -1,6 +1,6 @@
 # P05 · Story loop end to end — phase spec
 
-Status: draft for Jann's approval (decider approval, trial step 1) · 3 Dec 2026
+Status: approved by Jann (decider approval, trial step 1) · 3 Dec 2026
 Source: `docs/specs/00-umbrella.md` §9 P05, with §3.1 (life of an epic), §3.2 (who writes what),
 §4 (workflow kit), T3–T6, T11 and T14, read at umbrella **version 11** (the edits of decision
 0043, in the protected PR of §3). Scope and acceptance criteria come from there; this spec decides how.
