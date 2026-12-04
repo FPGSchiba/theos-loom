@@ -1,0 +1,34 @@
+# The fake GitHub facts of this repository (a `GithubFacts`).
+[settings]
+allow_squash_merge = true
+allow_merge_commit = false
+allow_rebase_merge = false
+
+[protection]
+exists = true
+strict = true
+pull_request_required = true
+force_push_blocked = true
+deletion_blocked = true
+linear_history = true
+allowed_merge_methods = ["squash"]
+bypass_possible = false
+required_checks = [
+    { context = "rust" },
+    { context = "web" },
+    { context = "loom-contract", app_id = 424242 },
+    { context = "loom-review", app_id = 424242 },
+    { context = "loom-approval", app_id = 424242 },
+]
+
+[[check_runs]]
+name = "rust"
+status = "completed"
+conclusion = "success"
+url = "https://example.invalid/runs/1"
+
+[[check_runs]]
+name = "web"
+status = "completed"
+conclusion = "success"
+url = "https://example.invalid/runs/2"

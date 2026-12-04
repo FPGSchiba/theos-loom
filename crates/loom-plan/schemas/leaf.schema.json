@@ -246,6 +246,11 @@
           "description": "Written by Loom's slicing.",
           "type": "string",
           "const": "sliced"
+        },
+        {
+          "description": "Written by the compliance audit to fix drift from the repo contract.",
+          "type": "string",
+          "const": "compliance"
         }
       ]
     },

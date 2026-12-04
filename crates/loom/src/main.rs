@@ -1,6 +1,5 @@
-//! `loom`: the server and CLI. For now it has the `plan` and `kit` commands.
+//! `loom`: the server and CLI. For now it has the `plan`, `kit`, `audit` and `contract` commands.
 
-mod cli;
 mod kit_cmd;
 mod plan_cmd;
 mod report;
@@ -12,7 +11,8 @@ use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use tracing_subscriber::EnvFilter;
 
-use cli::{Cli, Command, PlanCommand};
+use loom::cli::{Cli, Command, PlanCommand};
+use loom::{audit_cmd, contract_cmd};
 
 /// Parses the command line and runs it; a failure to write is reported as exit code 2.
 fn main() -> ExitCode {
@@ -36,6 +36,18 @@ fn exit_code(result: Result<u8>, err: &mut impl Write) -> ExitCode {
     }
 }
 
+/// The process environment, as the commands that need GitHub read it.
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// The runtime of the commands that call GitHub.
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?)
+}
+
 fn run(cli: Cli) -> Result<u8> {
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
@@ -50,6 +62,12 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Some(Command::Plan(PlanCommand::Schemas { dir })) => {
             plan_cmd::schemas(&dir, &mut out, &mut err)?
+        }
+        Some(Command::Audit(args)) => {
+            runtime()?.block_on(audit_cmd::execute(&args, &process_env, &mut out))?
+        }
+        Some(Command::Contract(args)) => {
+            runtime()?.block_on(contract_cmd::execute(&args, &process_env, &mut out))?
         }
         Some(Command::Kit(command)) => {
             kit_cmd::run(command, &mut io::stdin().lock(), &mut out, &mut err)?

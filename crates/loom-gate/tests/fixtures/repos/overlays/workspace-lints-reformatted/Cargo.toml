@@ -1,0 +1,8 @@
+[package]
+name = "pass"
+version = "0.1.0"
+edition = "2024"
+
+# the same table, written another way
+[workspace.lints]
+rust = { missing_docs = "warn", unsafe_code = "forbid" }

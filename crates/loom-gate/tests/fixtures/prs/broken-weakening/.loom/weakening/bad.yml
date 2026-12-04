@@ -1,0 +1,6 @@
+id: broken
+language: cobol
+rule:
+  pattern: x
+metadata:
+  loom-ratchet: no-more

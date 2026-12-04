@@ -8,7 +8,10 @@ It stores:
   (`prune_raw_streams`, T7);
 - the downloaded price list (`price_lists`, T14);
 - the state of epics and stories: an append-only event log (`state_events`) and the current
-  state of every item (`current_state`), both from `0002_state.sql`.
+  state of every item (`current_state`), both from `0002_state.sql`;
+- component pauses: an append-only event log (`component_events`) and the current status
+  (`component_state`), and the compliance stories Loom recorded (`compliance_stories`), from
+  `0003_component.sql`.
 
 It implements the storage traits of `loom_core::run`: `PgRawStreamStore` (`RawStreamStore`) and
 `PgPriceListStore` (`PriceListStore`). `loom-run` uses them only through those traits, and has
@@ -41,10 +44,23 @@ flush everything). It holds a connection of the pool: drop it before closing the
 Crash points (`state::CRASH_POINTS`) are fail points inside `apply`, behind the `failpoints`
 feature. They are for tests only; the crash test of the `loom` crate uses them.
 
+## The component store
+
+`ComponentStore` (from a `PgPool`) mirrors the state store for a component's pauses
+(`loom_core::component`). `change(&PauseRequest)` pauses or clears one cause in one transaction:
+event, current status and `pg_notify('loom_state', project)`. The idempotency key is per project;
+the same key and change returns the stored result, another change is `IdempotencyMismatch`.
+`status` (`Active` when there are no events), `snapshot` and `verify(project)` (fold the events,
+compare with the current rows, `Diverged` otherwise) read it.
+
+The story records: `open_story` (`StoryOpen` when the component has an open story of that kind,
+R-o), `open_stories`, `to_push`, `mark_pushed`, `close` (`Passed`, `Final`, `Dropped`), `to_drop`
+(closed as passed, pushed, not yet dropped in git) and `mark_dropped`.
+
 ## Migrations
 
 They live in `migrations/`, are applied by `loom_store::migrate`, and are never edited after they
-merged. A phase adds the next file (`0001_run_runtime.sql`, `0002_state.sql`).
+merged. A phase adds the next file (`0001_run_runtime.sql`, `0002_state.sql`, `0003_component.sql`).
 
 ## Tests
 

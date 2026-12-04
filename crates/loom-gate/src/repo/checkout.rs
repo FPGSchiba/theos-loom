@@ -1,0 +1,354 @@
+//! A clone Loom owns, read through git (T5).
+//!
+//! Everything is read from git objects, never from a work tree: `core.autocrlf`, untracked files
+//! and local edits cannot change what a commit says. The clone is bare, so it has no work tree.
+
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+
+use loom_run::git;
+
+use super::RepoId;
+use crate::GateError;
+
+/// A path that differs between two commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The path, repo-relative with `/`.
+    pub path: String,
+    /// How it changed.
+    pub kind: ChangeKind,
+}
+
+/// How a path changed. A rename is two changes: the old path `Deleted`, the new one `Added`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// The path is new.
+    Added,
+    /// The path's content (or type) changed.
+    Modified,
+    /// The path is gone.
+    Deleted,
+}
+
+/// A commit: its full sha and its message, trimmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    /// The full sha.
+    pub sha: String,
+    /// The whole message, without trailing whitespace.
+    pub message: String,
+}
+
+/// A clone, read through git.
+#[derive(Debug, Clone)]
+pub struct Checkout {
+    path: PathBuf,
+}
+
+impl Checkout {
+    /// The checkout of an existing repository at `path` (bare or not), as it is.
+    #[must_use]
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// The folder of the repository.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The clone of `component` in `<data_dir>/clones/<component>`: opened when it is there,
+    /// otherwise cloned (bare) from `url`. An opened clone whose `origin` is not `url` (the
+    /// component's repository moved) is pointed at `url`.
+    ///
+    /// # Errors
+    /// [`GateError`] when the folder can't be made or git fails.
+    pub async fn open_or_clone(
+        data_dir: &Path,
+        component: &str,
+        url: &str,
+    ) -> Result<Self, GateError> {
+        check_component(component)?;
+        let path = data_dir.join("clones").join(component);
+        Self::open_or_clone_at(path, component, url).await
+    }
+
+    /// The clone of the GitHub repository `repo`, for a command without a planning repo, in
+    /// `<data_dir>/github/<owner>/<name>`: apart from the components' clones, so no repository
+    /// shares a folder with a component or another repository. Opened or cloned as
+    /// [`Checkout::open_or_clone`] does.
+    ///
+    /// # Errors
+    /// [`GateError`] when the owner or name is no folder name, the folder can't be made or git
+    /// fails.
+    pub async fn open_or_clone_repo(
+        data_dir: &Path,
+        repo: &RepoId,
+        url: &str,
+    ) -> Result<Self, GateError> {
+        check_component(&repo.owner)?;
+        check_component(&repo.name)?;
+        let path = data_dir.join("github").join(&repo.owner).join(&repo.name);
+        Self::open_or_clone_at(path, &repo.to_string(), url).await
+    }
+
+    /// Opens the clone at `path`, pointing its `origin` at `url`, or clones `url` there.
+    async fn open_or_clone_at(path: PathBuf, label: &str, url: &str) -> Result<Self, GateError> {
+        if path.join("HEAD").is_file() {
+            let checkout = Self { path };
+            // The URL as configured: `url.<base>.insteadOf` rewrites apply to it alike.
+            let origin = checkout
+                .git(&["config", "--get", "remote.origin.url"])
+                .await?;
+            if origin != url {
+                tracing::info!(
+                    clone = label,
+                    "the repository moved: pointing the clone at it"
+                );
+                checkout
+                    .git(&["remote", "set-url", "--", "origin", url])
+                    .await?;
+            }
+            return Ok(checkout);
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| GateError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
+        }
+        tracing::info!(clone = label, "cloning the repository");
+        let args: [&OsStr; 6] = [
+            "clone".as_ref(),
+            "--bare".as_ref(),
+            "--quiet".as_ref(),
+            "--".as_ref(),
+            url.as_ref(),
+            path.as_os_str(),
+        ];
+        git::run_network(None, &args, git::CLONE_LIMIT).await?;
+        Ok(Self { path })
+    }
+
+    /// Fetches `refspecs` from `origin`; with none, every branch into `refs/remotes/origin/`.
+    ///
+    /// # Errors
+    /// [`GateError`] when git fails.
+    pub async fn fetch(&self, refspecs: &[&str]) -> Result<(), GateError> {
+        if let Some(bad) = refspecs.iter().find(|r| r.is_empty() || r.starts_with('-')) {
+            return Err(GateError::BadRefspec((*bad).to_owned()));
+        }
+        let mut args: Vec<&OsStr> = vec!["fetch".as_ref(), "--quiet".as_ref(), "origin".as_ref()];
+        if refspecs.is_empty() {
+            args.push("+refs/heads/*:refs/remotes/origin/*".as_ref());
+        }
+        args.extend(refspecs.iter().map(|r| OsStr::new(*r)));
+        git::run_network(Some(&self.path), &args, git::FETCH_LIMIT).await?;
+        Ok(())
+    }
+
+    /// The full sha of the commit `rev` names.
+    ///
+    /// # Errors
+    /// [`GateError`] when `rev` is no commit.
+    pub async fn resolve(&self, rev: &str) -> Result<String, GateError> {
+        check_rev(rev)?;
+        Ok(self
+            .git(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ])
+            .await?)
+    }
+
+    /// The best common ancestor of `a` and `b`.
+    ///
+    /// # Errors
+    /// [`GateError`] when there is none.
+    pub async fn merge_base(&self, a: &str, b: &str) -> Result<String, GateError> {
+        check_rev(a)?;
+        check_rev(b)?;
+        Ok(self.git(&["merge-base", a, b]).await?)
+    }
+
+    /// The paths that differ between `from` and `to`, sorted by path; renames are not detected.
+    ///
+    /// # Errors
+    /// [`GateError`] when git fails or reports a status this crate doesn't know.
+    pub async fn changes(&self, from: &str, to: &str) -> Result<Vec<Change>, GateError> {
+        check_rev(from)?;
+        check_rev(to)?;
+        let raw = self
+            .git_bytes(&[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "-z",
+                from,
+                to,
+                "--",
+            ])
+            .await?;
+        let text = String::from_utf8_lossy(&raw);
+        let mut fields = text.split('\0').filter(|f| !f.is_empty());
+        let mut changes = Vec::new();
+        while let Some(status) = fields.next() {
+            let kind = match status.chars().next() {
+                Some('A') => ChangeKind::Added,
+                Some('M' | 'T') => ChangeKind::Modified,
+                Some('D') => ChangeKind::Deleted,
+                _ => {
+                    return Err(bad_output(
+                        "diff --name-status",
+                        format!("status `{status}`"),
+                    ));
+                }
+            };
+            let path = fields.next().ok_or_else(|| {
+                bad_output("diff --name-status", "a status without a path".into())
+            })?;
+            changes.push(Change {
+                path: path.to_owned(),
+                kind,
+            });
+        }
+        Ok(changes)
+    }
+
+    /// Every file `commit` tracks, repo-relative with `/`.
+    ///
+    /// # Errors
+    /// [`GateError`] when git fails.
+    pub async fn files(&self, commit: &str) -> Result<Vec<String>, GateError> {
+        check_rev(commit)?;
+        let raw = self
+            .git_bytes(&["ls-tree", "-r", "-z", "--name-only", commit])
+            .await?;
+        Ok(String::from_utf8_lossy(&raw)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The content of the file `path` in `commit`, byte for byte; `None` when `commit` has no
+    /// file there (a folder is none).
+    ///
+    /// # Errors
+    /// [`GateError`] when git fails.
+    pub async fn read(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>, GateError> {
+        match self.blob_id(commit, path).await? {
+            Some(id) => Ok(Some(self.git_bytes(&["cat-file", "blob", &id]).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The id of the blob at `path` in `commit`; `None` when `commit` has no file there.
+    ///
+    /// # Errors
+    /// [`GateError`] when git fails.
+    pub async fn blob_id(&self, commit: &str, path: &str) -> Result<Option<String>, GateError> {
+        check_rev(commit)?;
+        let raw = self
+            .git_bytes(&["ls-tree", "-z", commit, "--", path])
+            .await?;
+        let text = String::from_utf8_lossy(&raw);
+        // `<mode> SP <type> SP <id> TAB <path>`, one entry per path that matches.
+        for entry in text.split('\0').filter(|e| !e.is_empty()) {
+            let Some((meta, name)) = entry.split_once('\t') else {
+                return Err(bad_output("ls-tree", format!("entry `{entry}`")));
+            };
+            let mut meta = meta.split(' ');
+            if let (Some(_mode), Some("blob"), Some(id)) = (meta.next(), meta.next(), meta.next())
+                && name == path
+            {
+                return Ok(Some(id.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The commits reachable from `to` but not from `from`, oldest first, without merge commits
+    /// (more than one parent): the contract's R8 does not judge a merge of the base into a PR
+    /// (decision 0041).
+    ///
+    /// # Errors
+    /// [`GateError`] when git fails.
+    pub async fn commits(&self, from: &str, to: &str) -> Result<Vec<CommitInfo>, GateError> {
+        check_rev(from)?;
+        check_rev(to)?;
+        self.log(&["--reverse", "--no-merges", &format!("{from}..{to}")])
+            .await
+    }
+
+    /// The last `n` commits up to `rev`, newest first.
+    ///
+    /// # Errors
+    /// [`GateError`] when git fails.
+    pub async fn last_commits(&self, rev: &str, n: usize) -> Result<Vec<CommitInfo>, GateError> {
+        check_rev(rev)?;
+        self.log(&["-n", &n.to_string(), rev]).await
+    }
+
+    async fn log(&self, selection: &[&str]) -> Result<Vec<CommitInfo>, GateError> {
+        let mut args = vec!["log", "-z", "--format=%H%x1f%B"];
+        args.extend_from_slice(selection);
+        args.push("--");
+        let raw = self.git_bytes(&args).await?;
+        let text = String::from_utf8_lossy(&raw);
+        text.split('\0')
+            .filter(|c| !c.trim().is_empty())
+            .map(|commit| {
+                let (sha, message) = commit
+                    .split_once('\u{1f}')
+                    .ok_or_else(|| bad_output("log", "a commit without a message".into()))?;
+                Ok(CommitInfo {
+                    sha: sha.trim().to_owned(),
+                    message: message.trim_end().to_owned(),
+                })
+            })
+            .collect()
+    }
+
+    async fn git(&self, args: &[&str]) -> Result<String, git::GitError> {
+        git::run_str(Some(&self.path), args).await
+    }
+
+    pub(super) async fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, git::GitError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        git::run_bytes(Some(&self.path), &args).await
+    }
+}
+
+/// A revision that git could take for an option is refused.
+pub(super) fn check_rev(rev: &str) -> Result<(), GateError> {
+    if rev.is_empty() || rev.starts_with('-') {
+        return Err(GateError::BadRevision(rev.to_owned()));
+    }
+    Ok(())
+}
+
+/// A component name that stays one folder level under `clones/`.
+fn check_component(name: &str) -> Result<(), GateError> {
+    let mut parts = Path::new(name).components();
+    let one_normal = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part == OsStr::new(name)
+    );
+    // `:` is a drive prefix (`C:x`) or an NTFS stream (`a:b`) on Windows.
+    if !one_normal || name.contains([':', '/', '\\']) {
+        return Err(GateError::BadComponent(name.to_owned()));
+    }
+    Ok(())
+}
+
+fn bad_output(command: &str, detail: String) -> GateError {
+    GateError::Output {
+        command: format!("git {command}"),
+        detail,
+    }
+}

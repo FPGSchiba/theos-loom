@@ -1,0 +1,39 @@
+# Loom's built-in weakening rules for Rust (docs/repo-contract.md, R6).
+# An attribute node's text is what stands between `#[` (or `#![`) and `]`.
+id: rust-ignore-without-reason
+language: rust
+message: "`#[ignore]` without a reason skips a test"
+rule:
+  kind: attribute
+  regex: ^ignore$
+metadata:
+  loom-ratchet: no-more
+---
+id: rust-allow
+language: rust
+message: "`#[allow(…)]` turns a lint off"
+rule:
+  kind: attribute
+  regex: ^allow\s*\(
+metadata:
+  loom-ratchet: no-more
+---
+id: rust-expect-without-reason
+language: rust
+message: "`#[expect(…)]` without a `reason` turns a lint off"
+rule:
+  kind: attribute
+  regex: ^expect\s*\(
+  not:
+    regex: \breason\s*=
+metadata:
+  loom-ratchet: no-more
+---
+id: rust-test
+language: rust
+message: "a `#[test]` or `#[tokio::test]` function is gone"
+rule:
+  kind: attribute
+  regex: ^(tokio::)?test(\s*\(|$)
+metadata:
+  loom-ratchet: no-fewer

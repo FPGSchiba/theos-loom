@@ -50,6 +50,7 @@ pub(crate) fn assemble(root: PathBuf, parts: Parts) -> PlanningRepo {
         components,
         decisions: parts.decisions,
         state_mirrors: parts.state_mirrors,
+        component_mirrors: parts.component_mirrors,
         documents: parts.documents,
         stray_plans: sink.stray_plans,
         read_findings,

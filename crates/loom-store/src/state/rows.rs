@@ -21,7 +21,7 @@ pub(super) const CURRENT_COLUMNS: &str =
     "project, kind, key, component, epic_key, state, blocked_from, seq";
 
 /// The text of a unit enum variant as serde names it (kebab-case).
-pub(super) fn name_of<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
+pub(crate) fn name_of<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
     match serde_json::to_value(value)? {
         Value::String(name) => Ok(name),
         other => Err(StoreError::Corrupt {
@@ -32,7 +32,7 @@ pub(super) fn name_of<T: serde::Serialize>(value: &T) -> Result<String, StoreErr
 }
 
 /// Parses a stored name; `None` when this Loom does not know it.
-fn parse_name<T: DeserializeOwned>(name: &str) -> Option<T> {
+pub(crate) fn parse_name<T: DeserializeOwned>(name: &str) -> Option<T> {
     serde_json::from_value(Value::String(name.to_owned())).ok()
 }
 

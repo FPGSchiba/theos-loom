@@ -1,0 +1,7 @@
+[[check]]
+name = "rust"
+command = "cargo test --locked"
+
+[[check]]
+name = "web"
+command = "pnpm --dir web test"

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DiskMirror",
+  "description": "The on-disk shape of [`ComponentMirror`]: `status` plus one `[[causes]]` table per cause.",
+  "type": "object",
+  "properties": {
+    "causes": {
+      "description": "Why the component is paused, one table per kind; absent when active.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DiskCause"
+      }
+    },
+    "format": {
+      "description": "Settings format; must be 1.",
+      "$ref": "#/$defs/Format"
+    },
+    "status": {
+      "description": "`active`, or `paused` with at least one cause.",
+      "$ref": "#/$defs/DiskStatus"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "status"
+  ],
+  "$defs": {
+    "DiskCause": {
+      "description": "One `[[causes]]` table.",
+      "oneOf": [
+        {
+          "description": "The audit found violated rules.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "drift"
+            },
+            "rules": {
+              "description": "The violated rules.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rules"
+          ]
+        },
+        {
+          "description": "Jann paused it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "jann"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The main branch is red.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "red-main"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "DiskStatus": {
+      "description": "`status = \"...\"` on disk.",
+      "type": "string",
+      "enum": [
+        "active",
+        "paused"
+      ]
+    },
+    "Format": {
+      "type": "integer",
+      "const": 1
+    }
+  }
+}

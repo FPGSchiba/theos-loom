@@ -1,0 +1,11 @@
+name: ci
+on: [pull_request]
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo test --locked
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pnpm --dir web test
