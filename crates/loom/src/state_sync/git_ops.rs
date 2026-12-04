@@ -127,12 +127,30 @@ pub(super) fn check_allowed(paths: &[String], allowed: &Allowed) -> Result<(), S
 }
 
 /// The blob id of `path` at `HEAD`, `None` when `HEAD` has no such file. Call after a reset.
+///
+/// `git ls-tree` prints nothing for an absent path and fails on any other trouble (a corrupt or
+/// missing object), so only an absent file is `None`; `rev-parse` fails alike for both.
+///
+/// # Errors
+/// [`GitError`] when git fails.
 pub(super) async fn blob_at_head(clone: &Path, path: &str) -> Result<Option<String>, GitError> {
-    let spec = format!("HEAD:{path}");
-    match run_str(Some(clone), &["rev-parse", "--verify", "-q", &spec]).await {
-        Ok(blob) => Ok(Some(blob)),
-        Err(GitError::Failed { .. }) => Ok(None),
-        Err(other) => Err(other),
+    let listed = run_str(
+        Some(clone),
+        &["ls-tree", "-z", "--full-tree", "HEAD", "--", path],
+    )
+    .await?;
+    Ok(blob_of_entry(&listed, path))
+}
+
+/// The blob id in `listed`, one `git ls-tree -z` entry, when it is the blob at `path`.
+fn blob_of_entry(listed: &str, path: &str) -> Option<String> {
+    let (meta, name) = listed.split_once('\t')?;
+    if name.trim_end_matches('\0') != path {
+        return None;
+    }
+    match meta.split_whitespace().collect::<Vec<_>>()[..] {
+        [_, "blob", id] => Some(id.to_owned()),
+        _ => None,
     }
 }
 
@@ -281,6 +299,62 @@ mod tests {
                 if paths == &["components/web/x.md", "_statefile"]),
             "{err:?}"
         );
+    }
+
+    /// A repository whose `HEAD` has `dir/file.md`.
+    fn repo() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let git = |args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
+            let out = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+            Ok(())
+        };
+        git(&["init", "-q"])?;
+        std::fs::create_dir(dir.path().join("dir"))?;
+        std::fs::write(dir.path().join("dir/file.md"), "story\n")?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "x"])?;
+        Ok(dir)
+    }
+
+    // AC: TU-06.4
+    #[tokio::test]
+    async fn a_blob_at_head_is_found_and_an_absent_path_is_none() {
+        let dir = repo().unwrap();
+        let blob = blob_at_head(dir.path(), "dir/file.md").await.unwrap();
+        assert_eq!(blob.map(|b| b.len()), Some(40));
+        assert_eq!(blob_at_head(dir.path(), "dir/none.md").await.unwrap(), None);
+        // A directory is no file.
+        assert_eq!(blob_at_head(dir.path(), "dir").await.unwrap(), None);
+    }
+
+    // AC: TU-06.4
+    #[tokio::test]
+    async fn a_git_failure_at_head_is_an_error_not_an_absent_file() {
+        let dir = repo().unwrap();
+        // The tree of `dir` is lost: git can't tell whether the file is there.
+        let tree = run_str(Some(dir.path()), &["rev-parse", "HEAD:dir"])
+            .await
+            .unwrap();
+        let object = dir
+            .path()
+            .join(".git/objects")
+            .join(&tree[..2])
+            .join(&tree[2..]);
+        std::fs::remove_file(object).unwrap();
+        let err = blob_at_head(dir.path(), "dir/file.md").await.unwrap_err();
+        assert!(matches!(err, GitError::Failed { .. }), "{err:?}");
+    }
+
+    // AC: TU-06.4
+    #[test]
+    fn an_entry_of_another_path_is_no_blob() {
+        assert_eq!(blob_of_entry("100644 blob abc\tother.md\0", "x.md"), None);
+        assert_eq!(blob_of_entry("", "x.md"), None);
     }
 
     // AC: TU-06.4
