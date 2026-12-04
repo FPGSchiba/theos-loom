@@ -1,0 +1,262 @@
+//! The run row: start, end, and the reads of the runs of an item.
+
+use loom_core::kit::Role;
+use loom_core::run::{RunId, StopCause};
+use loom_core::state::{ItemKind, ItemRef};
+use serde_json::Value;
+use sqlx::types::Json;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{RunInputs, RunStore};
+use crate::StoreError;
+
+/// A run to record when it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRun {
+    /// The run's id.
+    pub id: RunId,
+    /// The epic or story the run works on.
+    pub item: ItemRef,
+    /// The worker's role.
+    pub role: Role,
+    /// The attempt of this role on the item, from 1.
+    pub attempt: u8,
+    /// When it started.
+    pub started_at: OffsetDateTime,
+    /// The pinned ref of the workflow kit.
+    pub kit_ref: String,
+    /// The version the kit's manifest says.
+    pub kit_version: String,
+    /// The run's branch.
+    pub branch: String,
+    /// The commit the branch started from.
+    pub base_commit: String,
+    /// What the run was given.
+    pub inputs: RunInputs,
+}
+
+/// What is known when a run ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunEnd {
+    /// When it ended.
+    pub ended_at: OffsetDateTime,
+    /// Why it ended.
+    pub stop_cause: StopCause,
+    /// The verdict's report, as JSON.
+    pub verdict: Option<Value>,
+    /// The CLI version the run used.
+    pub cli_version: Option<String>,
+    /// The image the container ran.
+    pub image_id: Option<String>,
+    /// The branch's head commit at the end.
+    pub head_commit: Option<String>,
+}
+
+/// A stored run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunRow {
+    /// The run's id.
+    pub id: RunId,
+    /// The project.
+    pub project: String,
+    /// The component.
+    pub component: String,
+    /// Epic or story.
+    pub kind: ItemKind,
+    /// The item's key.
+    pub key: String,
+    /// The worker's role.
+    pub role: Role,
+    /// The attempt of this role on the item.
+    pub attempt: u8,
+    /// When it started.
+    pub started_at: OffsetDateTime,
+    /// When it ended; `None` while open.
+    pub ended_at: Option<OffsetDateTime>,
+    /// Why it ended.
+    pub stop_cause: Option<StopCause>,
+    /// The verdict's report.
+    pub verdict: Option<Value>,
+    /// The pinned ref of the workflow kit.
+    pub kit_ref: String,
+    /// The version the kit's manifest says.
+    pub kit_version: String,
+    /// The CLI version.
+    pub cli_version: Option<String>,
+    /// The image id.
+    pub image_id: Option<String>,
+    /// The run's branch.
+    pub branch: String,
+    /// The commit the branch started from.
+    pub base_commit: String,
+    /// The branch's head at the end.
+    pub head_commit: Option<String>,
+    /// What the run was given.
+    pub inputs: RunInputs,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RawRun {
+    id: Uuid,
+    project: String,
+    component: String,
+    kind: String,
+    key: String,
+    role: String,
+    attempt: i32,
+    started_at: OffsetDateTime,
+    ended_at: Option<OffsetDateTime>,
+    stop_cause: Option<Json<StopCause>>,
+    verdict: Option<Value>,
+    kit_ref: String,
+    kit_version: String,
+    cli_version: Option<String>,
+    image_id: Option<String>,
+    branch: String,
+    base_commit: String,
+    head_commit: Option<String>,
+    inputs: Json<RunInputs>,
+}
+
+const COLUMNS: &str = "id, project, component, kind, key, role, attempt, started_at, ended_at, \
+    stop_cause, verdict, kit_ref, kit_version, cli_version, image_id, branch, base_commit, \
+    head_commit, inputs";
+
+impl RawRun {
+    fn into_row(self) -> Result<RunRow, StoreError> {
+        let corrupt = |detail: String| StoreError::Corrupt {
+            item: format!("run {}", self.id),
+            detail,
+        };
+        let kind = match self.kind.as_str() {
+            "epic" => ItemKind::Epic,
+            "story" => ItemKind::Story,
+            other => return Err(corrupt(format!("unknown kind `{other}`"))),
+        };
+        let role = self
+            .role
+            .parse::<Role>()
+            .map_err(|e| corrupt(e.to_string()))?;
+        let attempt = u8::try_from(self.attempt).map_err(|e| corrupt(e.to_string()))?;
+        Ok(RunRow {
+            id: RunId(self.id),
+            project: self.project,
+            component: self.component,
+            kind,
+            key: self.key,
+            role,
+            attempt,
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+            stop_cause: self.stop_cause.map(|j| j.0),
+            verdict: self.verdict,
+            kit_ref: self.kit_ref,
+            kit_version: self.kit_version,
+            cli_version: self.cli_version,
+            image_id: self.image_id,
+            branch: self.branch,
+            base_commit: self.base_commit,
+            head_commit: self.head_commit,
+            inputs: self.inputs.0,
+        })
+    }
+}
+
+impl RunStore {
+    /// Records a run that starts.
+    ///
+    /// # Errors
+    /// Database errors; a run id used twice is a unique violation.
+    pub async fn start(&self, run: &NewRun) -> Result<(), StoreError> {
+        sqlx::query(
+            "insert into runs (id, project, component, kind, key, role, attempt, started_at, \
+             kit_ref, kit_version, branch, base_commit, inputs) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        )
+        .bind(run.id.0)
+        .bind(&run.item.project)
+        .bind(&run.item.component)
+        .bind(run.item.kind.to_string())
+        .bind(&run.item.key)
+        .bind(run.role.to_string())
+        .bind(i32::from(run.attempt))
+        .bind(run.started_at)
+        .bind(&run.kit_ref)
+        .bind(&run.kit_version)
+        .bind(&run.branch)
+        .bind(&run.base_commit)
+        .bind(Json(&run.inputs))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records how a run ended.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn end(&self, run: RunId, end: &RunEnd) -> Result<(), StoreError> {
+        sqlx::query(
+            "update runs set ended_at = $2, stop_cause = $3, verdict = $4, cli_version = $5, \
+             image_id = $6, head_commit = $7 where id = $1",
+        )
+        .bind(run.0)
+        .bind(end.ended_at)
+        .bind(Json(&end.stop_cause))
+        .bind(&end.verdict)
+        .bind(&end.cli_version)
+        .bind(&end.image_id)
+        .bind(&end.head_commit)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// One run; `None` when unknown.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
+    pub async fn get(&self, run: RunId) -> Result<Option<RunRow>, StoreError> {
+        let row: Option<RawRun> =
+            sqlx::query_as(&format!("select {COLUMNS} from runs where id = $1"))
+                .bind(run.0)
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(RawRun::into_row).transpose()
+    }
+
+    /// The runs of a story since its last move to `queued` (decision 0042), oldest first. A story
+    /// that never moved to `queued` has all its runs.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
+    pub async fn runs_of(&self, project: &str, key: &str) -> Result<Vec<RunRow>, StoreError> {
+        let rows: Vec<RawRun> = sqlx::query_as(&format!(
+            "select {COLUMNS} from runs \
+             where project = $1 and kind = 'story' and key = $2 \
+             and started_at >= coalesce((select max(at) from state_events \
+                 where project = $1 and kind = 'story' and key = $2 and to_state = 'queued'), \
+                 '-infinity'::timestamptz) \
+             order by started_at, id"
+        ))
+        .bind(project)
+        .bind(key)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(RawRun::into_row).collect()
+    }
+
+    /// The runs without an end, oldest first.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
+    pub async fn open(&self) -> Result<Vec<RunRow>, StoreError> {
+        let rows: Vec<RawRun> = sqlx::query_as(&format!(
+            "select {COLUMNS} from runs where ended_at is null order by started_at, id"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(RawRun::into_row).collect()
+    }
+}

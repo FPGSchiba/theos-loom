@@ -1,0 +1,59 @@
+//! Run records in PostgreSQL (spec P05 R-h, decisions 0029 and 0042): the run, its typed events,
+//! the decider calls of its worker, and the pull requests of a story.
+//!
+//! The raw stream stays in P03's `run_stream_chunks`, keyed by the same run id.
+
+mod decider_calls;
+mod events;
+mod prs;
+mod record;
+
+use loom_core::kit::{AskDecider, Brief, DeciderReply};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use time::OffsetDateTime;
+
+pub use prs::{PrRow, PrState};
+pub use record::{NewRun, RunEnd, RunRow};
+
+/// What a run was given: kept so the run can be explained afterwards (TU-05.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunInputs {
+    /// The prompt.
+    pub prompt: String,
+    /// The brief.
+    pub brief: Brief,
+    /// The mounts: container path and sha256 of the content.
+    pub mounts: Vec<(String, String)>,
+}
+
+/// One call of the worker's `ask_decider` tool, with its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeciderCall {
+    /// 1 for the run's first call, +1 per call.
+    pub seq: i32,
+    /// What the worker asked.
+    pub ask: AskDecider,
+    /// The decider's reply, when it answered.
+    pub reply: Option<DeciderReply>,
+    /// Why there is no reply.
+    pub error: Option<String>,
+    /// The commit of the clone when the call came.
+    pub head: String,
+    /// When the call came.
+    pub at: OffsetDateTime,
+}
+
+/// The run records on PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct RunStore {
+    pool: PgPool,
+}
+
+impl RunStore {
+    /// A store on `pool`; the migrations must have run.
+    #[must_use]
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}

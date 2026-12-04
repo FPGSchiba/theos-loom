@@ -7,6 +7,8 @@ mod error;
 mod migrate;
 mod price_list;
 mod raw_stream;
+pub mod runs;
+pub mod seen;
 pub mod state;
 pub mod testing;
 

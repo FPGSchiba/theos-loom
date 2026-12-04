@@ -1,0 +1,74 @@
+//! `StoreRunLookup` against a throwaway PostgreSQL.
+
+use loom::run_lookup::StoreRunLookup;
+use loom_core::kit::{BRIEF_FORMAT, Brief, PLAN_ROOT, Role};
+use loom_core::run::RunId;
+use loom_core::state::{ItemKind, ItemRef};
+use loom_gate::ports::RunLookup;
+use loom_gate::repo::RepoId;
+use loom_store::runs::{NewRun, RunInputs, RunStore};
+use loom_store::testing::TestDb;
+use time::OffsetDateTime;
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn story() -> ItemRef {
+    ItemRef {
+        project: "theos".into(),
+        kind: ItemKind::Story,
+        key: "ED-1".into(),
+        component: "core".into(),
+        epic: None,
+    }
+}
+
+fn run(role: Role, started: i64) -> Res<NewRun> {
+    let id = RunId::new();
+    Ok(NewRun {
+        id,
+        item: story(),
+        role,
+        attempt: 1,
+        started_at: OffsetDateTime::from_unix_timestamp(started)?,
+        kit_ref: "v1".into(),
+        kit_version: "1".into(),
+        branch: "b".into(),
+        base_commit: "c".into(),
+        inputs: RunInputs {
+            prompt: String::new(),
+            brief: Brief {
+                format: BRIEF_FORMAT,
+                role,
+                run_id: id,
+                story_runs: vec![id],
+                plan_root: PLAN_ROOT.into(),
+                story: None,
+                design_path: None,
+                plan_path: None,
+                output_dir: None,
+                epic: None,
+                decider_tool: "t".into(),
+            },
+            mounts: vec![],
+        },
+    })
+}
+
+#[tokio::test]
+async fn a_pr_maps_to_its_story_and_every_run_of_it() -> Res<()> {
+    let db = TestDb::create().await?;
+    let store = RunStore::new(db.pool().clone());
+    let refiner = run(Role::Refiner, 1_000)?;
+    let implementer = run(Role::Implementer, 2_000)?;
+    store.start(&refiner).await?;
+    store.start(&implementer).await?;
+    store.pr("o/n", 5, &story(), implementer.id).await?;
+    let lookup = StoreRunLookup::new(store);
+    let repo: RepoId = "o/n".parse()?;
+    let record = lookup.run_for_pr(&repo, 5).await?.ok_or("no record")?;
+    assert_eq!(record.story, "ED-1");
+    assert_eq!(record.runs, vec![refiner.id, implementer.id]);
+    assert_eq!(lookup.run_for_pr(&repo, 6).await?, None);
+    db.drop_db().await?;
+    Ok(())
+}
