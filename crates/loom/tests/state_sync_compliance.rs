@@ -315,3 +315,34 @@ async fn flush_leaves_a_story_jann_deleted() -> TestResult {
     assert!(!remote_has(&f.world, FIRST));
     Ok(())
 }
+
+// AC: TU-06.4
+#[tokio::test]
+async fn flush_refuses_a_story_of_a_component_that_is_no_folder_name() -> TestResult {
+    let f = fixture().await?;
+    let odd = |component: &str| NewComplianceStory {
+        component: ComponentRef {
+            project: PROJECT.into(),
+            component: component.into(),
+        },
+        kind: StoryKind::Files,
+        key: "SH-1".into(),
+        rules: BTreeSet::from(["R10".to_owned()]),
+        text: STORY_TEXT.to_owned(),
+    };
+    // One to push, and one closed as passed whose push was never recorded.
+    f.components.open_story(&odd("a/b")).await?;
+    let passed = f.components.open_story(&odd("c/d")).await?;
+    f.components.close(passed.id, StoryClose::Passed).await?;
+    let base = f.world.head()?;
+
+    let error = f.sync.flush().await.err();
+
+    assert!(
+        matches!(&error, Some(SyncError::OutsideState { paths })
+            if paths.iter().any(|p| p.starts_with("components/a/b/"))),
+        "{error:?}"
+    );
+    assert_eq!(f.world.head()?, base);
+    Ok(())
+}

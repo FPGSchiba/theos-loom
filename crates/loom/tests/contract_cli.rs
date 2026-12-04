@@ -150,3 +150,20 @@ async fn contract_cli_post_refused_names_the_pr_and_exits_2() -> Res<()> {
     assert!(String::from_utf8(out)?.contains("R5"));
     Ok(())
 }
+
+// AC: TU-06.3
+#[test]
+fn the_binary_runs_contract_and_exits_2_without_the_app() -> Res<()> {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
+        .args(["contract", "acme/pass", "1"])
+        .env_remove("LOOM_GITHUB_APP_ID")
+        .env_remove("LOOM_GITHUB_APP_KEY_FILE")
+        .output()?;
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("pull request 1 of acme/pass") && err.contains("LOOM_GITHUB_APP_ID"),
+        "{err}"
+    );
+    Ok(())
+}
