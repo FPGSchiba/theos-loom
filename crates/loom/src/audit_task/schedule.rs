@@ -197,4 +197,17 @@ mod tests {
         assert_eq!(next_at(at(3 * 3600), three()), at(27 * 3600));
         assert_eq!(next_at(at(5 * 3600), three()), at(27 * 3600));
     }
+
+    // AC: TU-06.4
+    #[test]
+    fn an_error_chain_names_every_source() {
+        let error = AuditTaskError::Audit {
+            component: "web".to_owned(),
+            source: anyhow::anyhow!("no route").context("cannot clone"),
+        };
+        assert_eq!(
+            error_chain(&error),
+            "cannot audit the component `web`: cannot clone: no route"
+        );
+    }
 }

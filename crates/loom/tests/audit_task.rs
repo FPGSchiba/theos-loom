@@ -20,14 +20,14 @@ use loom::audit_task::{AuditConfig, AuditTask, AuditTaskError, DriftOutcome};
 use loom::gate_deps::{Deps, PgMergedStories};
 use loom::state_sync::{BoxFuture, Clock, FlushOutcome, StateSync, SyncConfig, SystemClock};
 use loom_core::component::{
-    ComponentRef, ComponentStatus, PauseCause, RunPurpose, StoryKind, may_start,
+    ComponentRef, ComponentStatus, PauseCause, PauseKind, RunPurpose, StoryKind, may_start,
 };
 use loom_core::state::{Actor, Cause, ItemKind, ItemRef, StoryState};
 use loom_gate::audit::SecretScan;
 use loom_gate::ports::{GithubError, GithubFacts, GithubReader, PullRequestFacts};
 use loom_gate::repo::RepoId;
 use loom_gate::testing::{FakeApprovals, FakeGithub, FakeRuns};
-use loom_store::component::{ComplianceStory, ComponentStore};
+use loom_store::component::{ComplianceStory, ComponentStore, PauseChange, PauseRequest};
 use loom_store::state::{MoveRequest, StateStore, Target};
 use loom_store::testing::TestDb;
 use tokio::sync::watch;
@@ -855,6 +855,12 @@ async fn a_judged_failure_pauses_even_when_another_rule_is_unjudged() -> TestRes
                 if rules == &["R10".to_owned()] && drift.contains(rule)),
             "{id}: {error:?}"
         );
+        let message = error.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            message.contains("could not judge R10")
+                && message.contains(&format!("paused for drift on {rule}")),
+            "{message}"
+        );
         let rules = s.drift_rules(id).await?;
         assert!(rules.contains(rule), "{id}: {rules:?}");
         assert!(
@@ -885,6 +891,8 @@ async fn a_judged_failure_pauses_even_when_another_rule_is_unjudged() -> TestRes
         matches!(&error, Err(AuditTaskError::Unjudged { drift, .. }) if drift.is_empty()),
         "{error:?}"
     );
+    let message = error.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(!message.contains("paused for drift"), "{message}");
     assert!(
         s.drift_rules("prot").await?.contains("R3"),
         "the pause stays"
@@ -939,6 +947,92 @@ async fn the_paused_poll_leaves_a_head_found_unjudged_to_the_nightly_audit() -> 
         s.github.reads("chk") > newer,
         "the nightly audit skipped it"
     );
+
+    cancel.cancel();
+    running.await??;
+    Ok(())
+}
+
+impl Setup {
+    /// Applies `change` to `id` in the store.
+    async fn change(&self, id: &str, change: PauseChange, key: &str) -> TestResult {
+        self.components
+            .change(&PauseRequest {
+                component: Self::component(id),
+                change,
+                actor: Actor::Jann,
+                idempotency_key: key.into(),
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn the_loop_logs_what_it_cannot_do_and_goes_on() -> TestResult {
+    // A subscriber, so that what the loop logs is also rendered.
+    let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+    let _log = tracing::subscriber::set_default(subscriber);
+    let s = setup(&[("chk", check_drift()?)]).await?;
+    s.task.audit_component("chk").await?;
+    // `web` is paused by Jann only, `prot` was paused and is active again, and `ghost` drifts
+    // but is in no plan.
+    s.change("web", PauseChange::Pause(PauseCause::Jann), "w")
+        .await?;
+    s.change("prot", PauseChange::Pause(PauseCause::Jann), "p1")
+        .await?;
+    s.change("prot", PauseChange::Clear(PauseKind::Jann), "p2")
+        .await?;
+    let ghost = PauseCause::Drift {
+        rules: BTreeSet::from(["R1".to_owned()]),
+    };
+    s.change("ghost", PauseChange::Pause(ghost), "g").await?;
+    // `chk`'s remote no longer has its default branch.
+    let chk = s.repos.get("chk").ok_or("no chk")?;
+    gate_fixture::git(&chk.path, &["branch", "-m", "main", "trunk"])?;
+
+    let config = AuditConfig::default();
+    let cancel = CancellationToken::new();
+    let task = s.task.clone();
+    let stop = cancel.clone();
+    let running = tokio::spawn(async move { task.run(stop).await });
+    s.clock.settle().await?;
+    let reads = s.github.reads("chk");
+    s.clock.advance(config.paused_poll);
+    s.clock.settle().await?;
+    assert_eq!(s.github.reads("chk"), reads, "no head, no audit");
+    assert!(s.drift_rules("chk").await?.contains("R2"));
+    assert!(s.drift_rules("ghost").await?.contains("R1"));
+    assert_eq!(
+        s.status("web").await?,
+        ComponentStatus::Active.with(PauseCause::Jann)
+    );
+    assert_eq!(s.status("prot").await?, ComponentStatus::Active);
+
+    // The plan's `loom.toml` no longer parses: no project, so nothing can be audited.
+    let loom_toml = s.world.sync.join("loom.toml");
+    std::fs::write(&loom_toml, "this is [[ not toml\n")?;
+    let error = s.task.audit_component("web").await;
+    assert!(
+        matches!(&error, Err(AuditTaskError::NoProject { .. })),
+        "{error:?}"
+    );
+    let error = s.task.run(CancellationToken::new()).await;
+    assert!(
+        matches!(&error, Err(AuditTaskError::NoProject { .. })),
+        "{error:?}"
+    );
+    s.clock.advance(config.paused_poll);
+    s.clock.settle().await?;
+
+    // No planning repo at all at night: the nightly audit is skipped and the loop goes on.
+    std::fs::remove_file(&loom_toml)?;
+    s.clock
+        .set(SystemTime::UNIX_EPOCH + Duration::from_secs(DAY + 3 * 3600));
+    s.clock.settle().await?;
+    assert!(s.drift_rules("chk").await?.contains("R2"));
+    assert!(!running.is_finished(), "the loop stopped");
 
     cancel.cancel();
     running.await??;
