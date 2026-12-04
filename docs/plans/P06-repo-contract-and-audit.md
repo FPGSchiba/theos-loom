@@ -617,7 +617,7 @@ spec §5.10.
   with its reason, in the protected PR #31. The advisory database then flagged more of
   `octocrab`'s tree (`chrono` unmaintained, `crypto-bigint`, `curve25519-dalek`), and Jann chose
   to drop `octocrab`: the client is built on `reqwest` (rustls on `ring`) with typed `serde`
-  models, and `jsonwebtoken` 9 signs RS256 on `ring` (decision 0039, PR #34, replacing #31 and
+  models, and `jsonwebtoken` 9 signs RS256 on `ring` (decision 0043, PR #34, replacing #31 and
   ruling R-q). `cargo deny --locked check` passes with `deny.toml` unchanged.
 - [ ] **Step 5: The setup guide** in `crates/loom-gate/README.md`, section "Setting up the Loom
   GitHub App", written for Jann to follow without reading code (spec §5.10): create the App
