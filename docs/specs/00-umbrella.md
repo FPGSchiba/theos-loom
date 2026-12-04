@@ -1,6 +1,6 @@
 # theos-loom — umbrella spec
 
-Status: approved by Jann · version 10 · 27 Nov 2026 (version 1, the same day: first draft;
+Status: approved by Jann · version 11 · 27 Nov 2026 (version 1, the same day: first draft;
 version 2 adds epic slicing and the two-phase story run: refinement, then a fresh implementation;
 version 3 adds the board, story and epic pages, and short summaries: §7 item 0, P20;
 version 4 adds a manual trial and a two-stage build; version 5 removes the review brake again
@@ -12,7 +12,10 @@ and makes new models and CLI versions work without a code change: T14, decision 
 version 9, 28 Nov 2026, makes the planning repo follow the BMad PO's ticket tree, with Loom's keys
 added to it: §2.1, §3, TU-20.3, decisions 0020–0025;
 version 10, 1 Dec 2026, lets Loom push compliance stories, makes R6's rules data and notes
-automatic repair of drift for later: §2.1, §3.2, §6.2, §6.3, §11, §12, decisions 0034–0036)
+automatic repair of drift for later: §2.1, §3.2, §6.2, §6.3, §11, §12, decisions 0034–0036;
+version 11, 3 Dec 2026, keeps the stand-in decider in tests only and makes Loom v1.0.0 all 20
+phases, with Loom building the rest of itself before the editor joins: TU-05, §9, §10, §11, §12,
+decision 0043)
 Repo: `FPGSchiba/theos-loom`. A loom weaves many threads in parallel into one fabric.
 Owner of architecture: Jann · Built by: Claude Code with superpowers
 
@@ -539,19 +542,19 @@ Slices say what Jann can do once their phases are merged.
 | P19 | Deployment on the home server | S6 | P05 |
 | P20 | Board, story and epic pages | S5 | P13, P14 |
 
-**Build order.** Loom is built in three stages. Each starts only if the one before earns it.
+**Build order.** Loom is built in stages. Each starts only if the one before earns it
+(decision 0043).
 
-1. **Stage 1, the trial: Loom builds itself by hand.** The phases of the first version (P00–P05,
-   P06, P07, TU-08.1 and TU-08.2 of P08, P13 and P14) are built with the same two-phase loop Loom
-   will later run on its own, but driven by hand in Claude Code (O0). This both builds Loom and
-   is the test of whether the loop's output is good enough. The decider stays the P05 stand-in,
-   with escalations shown in the activity log.
-2. **Then the editor.** Once the first version runs, the editor is onboarded (O1–O6, O9) as
-   Loom's first real component, and Loom itself as its second.
-3. **The rest, if the first version proves out.** The full decider and context (P10–P12),
-   scheduler and budget (rest of P08), the board (P20), inbox and review queue (P15), controls
-   (P16), spend (P17), multi-project (P09), onboarding of the engine and Tower of Theos (P18,
-   O7, O8), and deployment polish (P19), all built by Loom itself.
+1. **Stage 1, the trial: Loom builds itself by hand.** P00–P08 and P10–P12 are built with the same
+   two-phase loop Loom will later run on its own, but driven by hand in Claude Code (O0). This
+   both builds Loom and is the test of whether the loop's output is good enough. Loom has no
+   stand-in decider in production: its server starts no worker until P11 has merged.
+2. **Stage 2: Loom builds the rest of itself.** With a real decider, budgets and a safe merge, Loom
+   becomes its own first component and builds P09 and P13–P20 through its own loop. Its runs are
+   the trial's numbers from here on.
+3. **Loom v1.0.0, then the editor.** Loom is v1.0.0 when all 20 phases have merged. Only then is
+   the editor onboarded (O1–O6, O9): full functionality first, no shortcuts to onboard it sooner.
+4. **The engine and Tower of Theos** (O7, O8), once the editor runs well.
 
 Jann decides between the stages, from O0's numbers and his own judgement of the code.
 
@@ -634,10 +637,11 @@ P00, P03, P04 and P06 can run in parallel. The UI phases start after P13.
 ### P05 · Story loop end to end
 
 **TU-05 One story, unattended**
-Until P11 lands, a stand-in decider runs these: it approves a design and plan when their builder
+In P05's tests, a stand-in decider runs these (Loom has no stand-in in production; it starts no
+worker until P11 brings the real decider, decision 0043): it approves a design and plan when their builder
 check reports nothing important, and approves a slicing PR when `loom plan check` passes. It
 answers every question with "decide by the directives and record your assumption in the design",
-so a story can pass refinement without input. The real answers arrive with P11.
+so a story can pass refinement without input.
 - TU-05.1 With a sandbox planning repo and a sandbox component repo, a `ready` story with no
   dependencies goes through refinement and implementation and becomes a PR, without any input.
 - TU-05.2 The PR's title, body and commits meet R8, and its tests carry the story's AC tags.
@@ -837,12 +841,13 @@ so a story can pass refinement without input. The real answers arrive with P11.
 
 ## 10. Onboarding Theos (work outside the build)
 
-Done by Jann with Claude in planning sessions. O0 is stage 1 itself; O1–O6 and O9 come once the first version works; O7 and O8 belong to stage 3 (§9). Each item lands in the planning
+Done by Jann with Claude in planning sessions. O0 is stages 1 and 2; O1–O6 and O9 come after
+Loom v1.0.0 (stage 3); O7 and O8 belong to stage 4 (§9). Each item lands in the planning
 repo or a component repo.
 
 | Item | What |
 |---|---|
-| O0 Trial: building Loom | Stage 1 of §9 is the trial. Each phase of it runs by hand through the loop of §3.1, with this umbrella as the plan, so no BMad planning is needed for Loom: (1) a refinement session writes the phase spec and plan, with Jann answering its questions in the decider's place; (2) a **fresh** session implements from them; (3) fresh reviewer sessions loop until one is clean; (4) the PR merges on green. A project skill in Loom's own repo (`.claude/skills/loom-phase/`) drives these steps, the way `theos-phase` does in the editor. Per phase, record tokens and cost per step, wall time, review rounds and findings, questions asked, and Jann's verdict on the code (would he have merged it as is?). Jann's answers become Loom's first decision records and seed its directives. |
+| O0 Trial: building Loom | Stages 1 and 2 of §9 are the trial. Each phase of stage 1 runs by hand through the loop of §3.1, with this umbrella as the plan, so no BMad planning is needed for Loom: (1) a refinement session writes the phase spec and plan, with Jann answering its questions in the decider's place; (2) a **fresh** session implements from them; (3) fresh reviewer sessions loop until one is clean; (4) the PR merges on green. A project skill in Loom's own repo (`.claude/skills/loom-phase/`) drives these steps, the way `theos-phase` does in the editor. Per phase, record tokens and cost per step, wall time, review rounds and findings, questions asked, and Jann's verdict on the code (would he have merged it as is?). Jann's answers become Loom's first decision records and seed its directives. In stage 2 Loom runs the same loop itself on its remaining phases, and the same numbers are recorded from its runs. |
 | O1 Planning repo (created in stage 1) | Create `FPGSchiba/theos-planning` with `loom project init`. Components: `engine` (Theos-Engine), `editor` (theos-editor), `game` (tower-of-theos) and `loom` (theos-loom, which runs through the same loop). Created early, on 27 Nov 2026, so P01 can test against real files. |
 | O2 Vision | Write `vision.md` from the project instructions, the Strategic Technical Evaluation v2 and the Tower of Theos canon summary. Jann approves it. |
 | O3 Directives | Project-wide: quality over speed; the canon authority Lore → UX → Tech; local-only LLM; no creative content by agents. Engine: Option B gated plan, single microkernel, ECS on `hecs`, `wgpu`, LLM agentic layer first. Editor: theos-editor's engineering directives and global constraints. Game: logic only, builds only from approved design, Theos UI design system and Visual Canon for UI. |
@@ -862,7 +867,10 @@ accounts or an API key per project. A GPU worker pool (Jann's PC) for stories th
 such as renderer tests and the local LLM. Learning the decider threshold from Jann's
 agree/disagree in the review queue. Automatic repair of drift: Loom fixes drift itself, GitHub
 settings included, without waiting for a story (decision 0035). Cost forecasts per
-epic before it starts.
+epic before it starts. A proper installation: Loom installed as a Linux service by a script, and
+updating itself when Jann approves an update or at times he configures (times he set count as his
+trigger, which would change TU-19.3 when this is planned; P19 ships a container image and a
+compose file meanwhile).
 
 ---
 
@@ -908,7 +916,8 @@ Decided by Claude, not by Jann. Each can be overruled with a one-line change.
 - **Blocked is a flag, not a column**, so a stuck card stays where its work is (§7).
 - **Jann answers the refiner's questions himself during the trial**, in the decider's place, so
   his answers seed the first decision records and directives (O0).
-- **Staged build.** Loom builds itself first, then the editor joins. The engine and Tower of
+- **Staged build.** Loom builds itself first, by hand and then through its own loop, and is v1.0.0
+  only with all 20 phases; then the editor joins (decision 0043). The engine and Tower of
   Theos come only in stage 3: the engine's GPU code is the hardest to check automatically, and
   Tower of Theos' game logic waits on designs that mostly don't exist yet (§9).
 - **Approval of protected changes** happens in the cockpit, and the App posts `loom-approval`.
