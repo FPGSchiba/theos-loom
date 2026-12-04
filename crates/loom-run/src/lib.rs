@@ -3,8 +3,10 @@
 pub mod caps;
 pub mod check;
 pub mod chunks;
+pub mod clone_hooks;
 pub mod config;
 mod deadline;
+pub mod decider_log;
 pub mod dispatch;
 pub mod egress;
 pub mod git;

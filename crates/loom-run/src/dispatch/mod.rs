@@ -6,7 +6,9 @@
 //! keep the log of every start, allowed or denied, which the stop check and the hook share.
 //! The skills log ([`record_skill`], [`sdd_loaded`]) holds that the worker loaded the kit's
 //! `subagent-driven-development`; before that every start is denied (decision 0040).
+//! The [`answers`] of builder-check subagents go in the same log file (spec R-k).
 
+pub mod answers;
 mod log;
 mod openings;
 mod skills;

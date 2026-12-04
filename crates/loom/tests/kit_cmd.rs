@@ -60,7 +60,10 @@ fn refined(plan: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> 
     git(root, &["config", "user.email", "t@example.com"])?;
     git(root, &["config", "user.name", "T"])?;
     git(root, &["config", "commit.gpgsign", "false"])?;
-    fs::write(root.join("design.md"), "# Design\n")?;
+    fs::write(
+        root.join("design.md"),
+        "# Design\n\n## Decisions during refinement\n\nNone.\n",
+    )?;
     fs::write(root.join("plan.md"), plan)?;
     git(root, &["add", "-A"])?;
     git(root, &["commit", "-q", "-m", "x"])?;

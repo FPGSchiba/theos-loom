@@ -26,7 +26,12 @@ pub fn run(
 ) -> Result<u8> {
     match command {
         KitCommand::Hook { event } => Ok(hook_cmd(event, stdin, out)),
-        KitCommand::Check { role, brief, work } => check(role, &brief, &work, out, err),
+        KitCommand::Check {
+            role,
+            brief,
+            work,
+            answered,
+        } => check(role, &brief, &work, answered, out, err),
         KitCommand::Keys { dir, epic } => keys(&dir, epic.as_deref(), out, err),
         KitCommand::Provision { dir, kit } => provision(&dir, &kit, out, err),
         KitCommand::Schemas { dir } => schemas(&dir, out, err),
@@ -37,6 +42,7 @@ fn event_of(event: HookEvent) -> Event {
     match event {
         HookEvent::SessionStart => Event::SessionStart,
         HookEvent::PreToolUse => Event::PreToolUse,
+        HookEvent::PostToolUse => Event::PostToolUse,
         HookEvent::Stop => Event::Stop,
     }
 }
@@ -119,6 +125,7 @@ fn check(
     role: Role,
     brief: &Path,
     work: &Path,
+    answered: Option<usize>,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<u8> {
@@ -129,7 +136,7 @@ fn check(
             return Ok(UNREADABLE);
         }
     };
-    match loom_run::check::run(role, &brief, work) {
+    match loom_run::check::run(role, &brief, work, answered) {
         Ok(report) => print_report(&report, out),
         Err(e) => {
             writeln!(err, "loom: {e}")?;

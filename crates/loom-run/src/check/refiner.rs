@@ -6,6 +6,9 @@
 //! match as a block of lines, however the plan indents it. The block must also start at the start
 //! of a line and end at the end of one; only a list or quote marker (`- `, `* `, `+ `, `> `,
 //! `1. `) may stand in front of its first line.
+//!
+//! The design also holds the section `## Decisions during refinement` (R-l), with at least as many
+//! list entries as the decider answered questions: the count, not the wording ([`decisions`]).
 
 use std::fs;
 use std::path::Path;
@@ -13,8 +16,15 @@ use std::path::Path;
 use loom_core::kit::Brief;
 
 use super::{CheckError, Failure, Report, git, safe_path};
+use crate::decider_log;
 
-pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
+mod decisions;
+
+pub(super) fn check(
+    brief: &Brief,
+    work: &Path,
+    answered: Option<usize>,
+) -> Result<Report, CheckError> {
     let story = brief
         .story
         .as_ref()
@@ -43,6 +53,19 @@ pub(super) fn check(brief: &Brief, work: &Path) -> Result<Report, CheckError> {
             report
                 .failures
                 .push(Failure::new(format!("{name} not committed: {rel}")));
+        }
+    }
+    if design_file.is_file() {
+        let text = fs::read_to_string(&design_file).map_err(|source| CheckError::Io {
+            what: format!("cannot read {design}"),
+            source,
+        })?;
+        let answered = match answered {
+            Some(count) => count,
+            None => decider_log::answered(work).map_err(CheckError::DeciderLog)?,
+        };
+        if let Some(what) = decisions::finding(&text, answered) {
+            report.failures.push(Failure::new(what));
         }
     }
     if plan_file.is_file() {

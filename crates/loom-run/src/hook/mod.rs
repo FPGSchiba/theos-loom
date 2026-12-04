@@ -1,5 +1,5 @@
-//! The kit's hooks (spec R-i, R-j, R-u, §5.3): what Claude Code's `SessionStart`, `PreToolUse`
-//! and `Stop` hooks print in a worker run.
+//! The kit's hooks (spec R-i, R-j, R-u, §5.3): what Claude Code's `SessionStart`, `PreToolUse`,
+//! `PostToolUse` and `Stop` hooks print in a worker run.
 //!
 //! [`handle`] reads the hook JSON the CLI sends on stdin and returns the JSON to print. It never
 //! panics and never fails outward: in worker mode every failure becomes a denial, a block or a
@@ -9,6 +9,7 @@
 
 mod input;
 mod output;
+mod post_tool_use;
 mod pre_tool_use;
 mod session_start;
 mod stop;
@@ -24,6 +25,8 @@ pub enum Event {
     SessionStart,
     /// A tool is about to run: some calls are denied.
     PreToolUse,
+    /// A tool has run: the builder check's answer is recorded.
+    PostToolUse,
     /// The agent wants to stop: the role's end-of-run check decides.
     Stop,
 }
@@ -64,6 +67,8 @@ pub fn unusable(event: Event, reason: &str) -> HookOutput {
     match event {
         Event::SessionStart => output::context(&format!("Loom workflow kit error: {reason}")),
         Event::PreToolUse => output::deny(reason),
+        // A tool that already ran cannot be denied, and the hook never blocks it.
+        Event::PostToolUse => HookOutput::empty(),
         Event::Stop => output::block(reason),
     }
 }
@@ -79,6 +84,7 @@ pub fn handle(event: Event, env: &HookEnv, stdin: &str) -> HookOutput {
     match event {
         Event::SessionStart => session_start::run(role, env, &input),
         Event::PreToolUse => pre_tool_use::run(role, env, &input, &work),
+        Event::PostToolUse => post_tool_use::run(role, env, &input, &work),
         Event::Stop => stop::run(role, env, &input, &work),
     }
 }

@@ -485,7 +485,8 @@ async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
         "the stub decider logged no call"
     );
     // The check on the clone.
-    let report = loom_run::check::run(Role::Refiner, &brief, &left.work).expect("the check runs");
+    let report =
+        loom_run::check::run(Role::Refiner, &brief, &left.work, None).expect("the check runs");
     assert!(
         report.failures.is_empty(),
         "the refiner check failed: {:?}",

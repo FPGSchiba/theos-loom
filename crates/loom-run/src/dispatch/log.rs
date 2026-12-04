@@ -94,17 +94,13 @@ fn log_path(work: &Path) -> io::Result<PathBuf> {
     Ok(git_dir(work)?.join("loom").join("dispatches.jsonl"))
 }
 
-/// Appends `entry` to the log, creating the log and its directory on the first call.
-///
-/// # Errors
-///
-/// When git cannot name the git directory or the log cannot be written.
-pub fn append(work: &Path, entry: &Entry) -> io::Result<()> {
+/// Appends one JSON line to the log, creating the log and its directory on the first call.
+pub(super) fn append_line(work: &Path, line: &impl Serialize) -> io::Result<()> {
     let path = log_path(work)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut line = serde_json::to_string(entry).map_err(io::Error::other)?;
+    let mut line = serde_json::to_string(line).map_err(io::Error::other)?;
     line.push('\n');
     OpenOptions::new()
         .create(true)
@@ -113,12 +109,8 @@ pub fn append(work: &Path, entry: &Entry) -> io::Result<()> {
         .write_all(line.as_bytes())
 }
 
-/// Reads the log in order; a missing log is empty.
-///
-/// # Errors
-///
-/// When git cannot name the git directory, or the log cannot be read or holds a bad line.
-pub fn read(work: &Path) -> io::Result<Vec<Entry>> {
+/// Every line of the log as JSON, in order; a missing log is empty.
+pub(super) fn read_lines(work: &Path) -> io::Result<Vec<serde_json::Value>> {
     let text = match fs::read_to_string(log_path(work)?) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -127,5 +119,28 @@ pub fn read(work: &Path) -> io::Result<Vec<Entry>> {
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).map_err(io::Error::other))
+        .collect()
+}
+
+/// Appends `entry` to the log, creating the log and its directory on the first call.
+///
+/// # Errors
+///
+/// When git cannot name the git directory or the log cannot be written.
+pub fn append(work: &Path, entry: &Entry) -> io::Result<()> {
+    append_line(work, entry)
+}
+
+/// Reads the subagent starts of the log in order; a missing log is empty. The recorded answers
+/// of subagents ([`super::answers`]) share the file and are skipped.
+///
+/// # Errors
+///
+/// When git cannot name the git directory, or the log cannot be read or holds a bad line.
+pub fn read(work: &Path) -> io::Result<Vec<Entry>> {
+    read_lines(work)?
+        .into_iter()
+        .filter(|line| line.get("answer").is_none())
+        .map(|line| serde_json::from_value(line).map_err(io::Error::other))
         .collect()
 }

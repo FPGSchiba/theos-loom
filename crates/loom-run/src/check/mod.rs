@@ -83,6 +83,9 @@ pub enum CheckError {
     /// The dispatch log could not be read.
     #[error("dispatch log: {0}")]
     Dispatch(#[source] std::io::Error),
+    /// The ask-decider log could not be read.
+    #[error("ask-decider log: {0}")]
+    DeciderLog(#[source] std::io::Error),
     /// The planning copy could not be read.
     #[error(transparent)]
     Plan(#[from] loom_plan::ReadError),
@@ -91,13 +94,20 @@ pub enum CheckError {
 /// Checks the work of a worker of `role` in `work` against its `brief`.
 ///
 /// The implementer check asks `gh` for the pull request; see [`run_with`] to ask something else.
+/// `answered` is the number of questions the decider answered, which the refiner check holds the
+/// design's decisions section to; `None` counts them in the clone's ask-decider log.
 ///
 /// # Errors
 ///
 /// [`CheckError`] when the brief is not for `role` or lacks a field, a path escapes `work`, or a
 /// tool does not run.
-pub fn run(role: Role, brief: &Brief, work: &Path) -> Result<Report, CheckError> {
-    run_with(role, brief, work, &gh::pr_view)
+pub fn run(
+    role: Role,
+    brief: &Brief,
+    work: &Path,
+    answered: Option<usize>,
+) -> Result<Report, CheckError> {
+    run_with(role, brief, work, answered, &gh::pr_view)
 }
 
 /// [`run`] with the pull request lookup given: `pr` returns the pull request of the branch checked
@@ -111,6 +121,7 @@ pub fn run_with(
     role: Role,
     brief: &Brief,
     work: &Path,
+    answered: Option<usize>,
     pr: &dyn Fn(&Path) -> Result<Option<PrView>, CheckError>,
 ) -> Result<Report, CheckError> {
     if brief.role != role {
@@ -120,7 +131,7 @@ pub fn run_with(
         });
     }
     match role {
-        Role::Refiner => refiner::check(brief, work),
+        Role::Refiner => refiner::check(brief, work, answered),
         Role::Implementer => implementer::check(work, pr),
         Role::Slicer => slicer::check(brief, work),
     }

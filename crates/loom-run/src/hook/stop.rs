@@ -98,7 +98,7 @@ fn failures(
             return Some(format!("cannot give the new stories their keys: {e}"));
         }
     }
-    match check::run(role, &brief, work) {
+    match check::run(role, &brief, work, None) {
         Ok(report) if report.failures.is_empty() => None,
         Ok(report) => Some(
             report

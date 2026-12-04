@@ -1701,6 +1701,7 @@ dependencies = [
  "loom-core",
  "loom-plan",
  "loom-store",
+ "pulldown-cmark",
  "rmcp",
  "rustix",
  "rustls",

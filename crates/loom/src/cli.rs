@@ -77,6 +77,8 @@ pub enum HookEvent {
     SessionStart,
     /// A tool is about to run.
     PreToolUse,
+    /// A tool has run.
+    PostToolUse,
     /// The agent wants to stop.
     Stop,
 }
@@ -101,6 +103,10 @@ pub enum KitCommand {
         /// The work tree.
         #[arg(long)]
         work: PathBuf,
+        /// The number of questions the decider answered (the refiner's decisions section must
+        /// list that many); counted in the work tree's ask-decider log when not given.
+        #[arg(long)]
+        answered: Option<usize>,
     },
     /// Assign keys to the new stories of a planning repo and print `<key> <path>` for each.
     Keys {

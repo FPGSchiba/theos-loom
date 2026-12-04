@@ -92,18 +92,21 @@ fn plan_text(eol: &str) -> String {
     lines.join("\n").replace('\n', eol)
 }
 
+/// A design with an empty decisions section.
+const DESIGN: &str = "# Design\n\n## Decisions during refinement\n\nNone.\n";
+
 /// A repo with a committed design and plan at the given paths.
 fn refined(design: &str, plan: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path())?;
-    write(dir.path(), design, "# Design\n")?;
+    write(dir.path(), design, DESIGN)?;
     write(dir.path(), plan, &plan_text("\n"))?;
     commit_all(dir.path())?;
     Ok(dir)
 }
 
 fn failures(brief: &Brief, dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let report = check::run(brief.role, brief, dir)?;
+    let report = check::run(brief.role, brief, dir, None)?;
     Ok(report.failures.into_iter().map(|f| f.what).collect())
 }
 
@@ -205,7 +208,7 @@ fn refiner_passes_for_a_crlf_plan() -> TestResult {
 fn refiner_refuses_paths_outside_the_work_tree() -> TestResult {
     let dir = refined("d.md", "p.md")?;
     for bad in ["../x.md", "a/../../x.md", "/etc/passwd", "C:/x.md"] {
-        let err = check::run(Role::Refiner, &refiner_brief(bad, "p.md"), dir.path())
+        let err = check::run(Role::Refiner, &refiner_brief(bad, "p.md"), dir.path(), None)
             .err()
             .ok_or("must fail")?;
         assert!(
@@ -222,10 +225,111 @@ fn a_brief_of_another_role_is_a_mismatch() -> TestResult {
     let dir = refined("d.md", "p.md")?;
     let mut brief = refiner_brief("d.md", "p.md");
     brief.role = Role::Slicer;
-    let err = check::run(Role::Refiner, &brief, dir.path())
+    let err = check::run(Role::Refiner, &brief, dir.path(), None)
         .err()
         .ok_or("must fail")?;
     assert!(matches!(err, CheckError::RoleMismatch { .. }), "{err}");
+    Ok(())
+}
+
+// --- decisions during refinement (R-l) ---
+
+const DECISIONS_FAIL: &str = "design lacks the section `## Decisions during refinement`";
+
+fn design_failures(
+    design: &str,
+    answered: Option<usize>,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let dir = refined("d.md", "p.md")?;
+    write(dir.path(), "d.md", design)?;
+    commit_all(dir.path())?;
+    let brief = refiner_brief("d.md", "p.md");
+    let report = check::run(Role::Refiner, &brief, dir.path(), answered)?;
+    Ok(report.failures.into_iter().map(|f| f.what).collect())
+}
+
+// AC: TU-05.3
+#[test]
+fn refiner_fails_a_design_without_the_decisions_heading() -> TestResult {
+    for design in [
+        "# Design\n",
+        "# Design\n\n## Decisions\n- a\n",
+        "# Design\n\n### Decisions during refinement\n- a\n",
+        "# Design\n\n```\n## Decisions during refinement\n```\n",
+    ] {
+        assert_eq!(
+            design_failures(design, Some(0))?,
+            [DECISIONS_FAIL],
+            "{design}"
+        );
+    }
+    Ok(())
+}
+
+// AC: TU-05.3
+#[test]
+fn refiner_fails_a_section_with_fewer_entries_than_answered() -> TestResult {
+    let design = "# D\n\n## Decisions during refinement\n\n- one\n  - nested\n- two\n\n## Next\n- x\n- y\n- z\n";
+    assert_eq!(
+        design_failures(design, Some(3))?,
+        ["the decisions section lists 2 entries but 3 questions were answered"]
+    );
+    Ok(())
+}
+
+// AC: TU-05.3
+#[test]
+fn refiner_passes_when_the_section_lists_every_answered_question() -> TestResult {
+    let design = "# D\n\n## Decisions during refinement\n\n1. one\n2. two\n\n## Next\n";
+    let none: [String; 0] = [];
+    assert_eq!(design_failures(design, Some(2))?, none);
+    assert_eq!(design_failures(design, Some(0))?, none);
+    // More entries than answers is fine; so is a list at the end of the file.
+    assert_eq!(
+        design_failures("## Decisions during refinement\n* a\n* b\n", Some(1))?,
+        none
+    );
+    Ok(())
+}
+
+// AC: TU-05.3
+#[test]
+fn refiner_counts_the_ask_decider_log_unless_told_the_number() -> TestResult {
+    use loom_core::kit::{AskDecider, AskKind, DecidedBy, DeciderReply, Outcome};
+    use loom_run::decider_log::{self, LogEntry};
+
+    let dir = refined("d.md", "p.md")?;
+    let ask = |kind| AskDecider {
+        kind,
+        question: "q".into(),
+        context: "c".into(),
+        options: Vec::new(),
+        recommendation: None,
+        reason: None,
+        document: None,
+    };
+    let reply = |outcome| DeciderReply {
+        outcome,
+        answer: "a".into(),
+        reasons: Vec::new(),
+        decided_by: DecidedBy::StandIn,
+    };
+    let entries = [
+        LogEntry::replied(ask(AskKind::Question), reply(Outcome::Answered)),
+        LogEntry::replied(ask(AskKind::Approval), reply(Outcome::Approved)),
+        LogEntry::failed(ask(AskKind::Question), "down".into()),
+    ];
+    for entry in &entries {
+        decider_log::append(dir.path(), entry)?;
+    }
+    assert_eq!(decider_log::answered(dir.path())?, 1);
+    let brief = refiner_brief("d.md", "p.md");
+    // The design lists none, one answer in the log is one too many.
+    let report = check::run(Role::Refiner, &brief, dir.path(), None)?;
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    // The argument wins over the log.
+    let report = check::run(Role::Refiner, &brief, dir.path(), Some(0))?;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
     Ok(())
 }
 
@@ -288,7 +392,7 @@ fn implement(
     dir: &Path,
     pr: impl Fn(&Path) -> Result<Option<PrView>, CheckError>,
 ) -> Result<check::Report, CheckError> {
-    check::run_with(Role::Implementer, &implementer_brief(), dir, &pr)
+    check::run_with(Role::Implementer, &implementer_brief(), dir, None, &pr)
 }
 
 // AC: TU-04.6
