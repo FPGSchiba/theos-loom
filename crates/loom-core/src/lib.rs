@@ -6,6 +6,7 @@
 //! the decider tool.
 
 pub mod component;
+pub mod decider;
 pub mod kit;
 pub mod run;
 pub mod schema_files;
