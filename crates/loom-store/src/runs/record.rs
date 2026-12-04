@@ -22,8 +22,6 @@ pub struct NewRun {
     pub role: Role,
     /// The attempt of this role on the item, from 1.
     pub attempt: u8,
-    /// When it started.
-    pub started_at: OffsetDateTime,
     /// The pinned ref of the workflow kit.
     pub kit_ref: String,
     /// The version the kit's manifest says.
@@ -164,15 +162,16 @@ impl RawRun {
 }
 
 impl RunStore {
-    /// Records a run that starts.
+    /// Records a run that starts and returns its start time, taken from the database clock so it
+    /// orders against `state_events.at` (which `runs_of` compares it with).
     ///
     /// # Errors
     /// Database errors; a run id used twice is a unique violation.
-    pub async fn start(&self, run: &NewRun) -> Result<(), StoreError> {
-        sqlx::query(
+    pub async fn start(&self, run: &NewRun) -> Result<OffsetDateTime, StoreError> {
+        let (started_at,): (OffsetDateTime,) = sqlx::query_as(
             "insert into runs (id, project, component, kind, key, role, attempt, started_at, \
              kit_ref, kit_version, branch, base_commit, inputs) \
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             values ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9, $10, $11, $12) \n             returning started_at",
         )
         .bind(run.id.0)
         .bind(&run.item.project)
@@ -181,15 +180,14 @@ impl RunStore {
         .bind(&run.item.key)
         .bind(run.role.to_string())
         .bind(i32::from(run.attempt))
-        .bind(run.started_at)
         .bind(&run.kit_ref)
         .bind(&run.kit_version)
         .bind(&run.branch)
         .bind(&run.base_commit)
         .bind(Json(&run.inputs))
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
-        Ok(())
+        Ok(started_at)
     }
 
     /// Records how a run ended.

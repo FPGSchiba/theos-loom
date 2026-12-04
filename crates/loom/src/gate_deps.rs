@@ -48,7 +48,8 @@ pub struct Deps {
 impl Deps {
     /// The production dependencies: the App client from `config`, no
     /// approvals until P07 (said once in the log), and the state store and run records when
-    /// [`DATABASE_URL_VAR`] is set.
+    /// [`DATABASE_URL_VAR`] is set; without it, R4's merged stories and the run lookup fail with
+    /// an error that names the variable, never pass.
     ///
     /// # Errors
     /// The App's key file can't be used, or the database can't be reached.
@@ -66,8 +67,7 @@ impl Deps {
                     Arc::new(StoreRunLookup::new(RunStore::new(pool))),
                 )
             } else {
-                tracing::info!("no database: every PR counts as the owner's (no run records)");
-                (Arc::new(NoStore), Arc::new(NoRuns))
+                (Arc::new(NoStore), Arc::new(NoRunRecords))
             };
         Ok(Self {
             app_id: client.app_id(),
@@ -170,17 +170,22 @@ async fn connect(url: &str) -> anyhow::Result<sqlx::PgPool> {
         .map_err(|_| anyhow::anyhow!("cannot connect to the database of {DATABASE_URL_VAR}"))
 }
 
-/// No database is configured, so there are no run records: every pull request is the owner's own.
+/// No database is configured: asking for the run behind a pull request is an error, so the
+/// contract never judges a PR as the owner's own for want of records.
 #[derive(Debug, Clone, Copy)]
-pub struct NoRuns;
+pub struct NoRunRecords;
 
-impl RunLookup for NoRuns {
+impl RunLookup for NoRunRecords {
     fn run_for_pr<'a>(
         &'a self,
         _repo: &'a RepoId,
         _pr: u64,
     ) -> BoxFuture<'a, Result<Option<RunRecord>, PortError>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async {
+            Err(PortError::Unavailable(format!(
+                "{DATABASE_URL_VAR} is required to find the run behind a pull request"
+            )))
+        })
     }
 }
 
@@ -231,9 +236,11 @@ mod tests {
 
     // AC: TU-06.3
     #[tokio::test]
-    async fn without_records_every_pr_is_the_owners_and_unapproved() -> Result<(), PortError> {
+    async fn without_a_database_the_run_lookup_errors_and_no_pr_is_approved()
+    -> Result<(), PortError> {
         let repo: RepoId = "a/b".parse().map_err(|_| PortError::Fake("repo".into()))?;
-        assert_eq!(NoRuns.run_for_pr(&repo, 1).await?, None);
+        let err = NoRunRecords.run_for_pr(&repo, 1).await.unwrap_err();
+        assert!(err.to_string().contains(DATABASE_URL_VAR), "{err}");
         assert!(!NoApprovals.approved(&repo, 1, "abc").await?);
         Ok(())
     }

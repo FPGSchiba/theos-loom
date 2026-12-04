@@ -8,7 +8,6 @@ use loom_gate::ports::RunLookup;
 use loom_gate::repo::RepoId;
 use loom_store::runs::{NewRun, RunInputs, RunStore};
 use loom_store::testing::TestDb;
-use time::OffsetDateTime;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -22,14 +21,13 @@ fn story() -> ItemRef {
     }
 }
 
-fn run(role: Role, started: i64) -> Res<NewRun> {
+fn run(role: Role) -> NewRun {
     let id = RunId::new();
-    Ok(NewRun {
+    NewRun {
         id,
         item: story(),
         role,
         attempt: 1,
-        started_at: OffsetDateTime::from_unix_timestamp(started)?,
         kit_ref: "v1".into(),
         kit_version: "1".into(),
         branch: "b".into(),
@@ -51,15 +49,15 @@ fn run(role: Role, started: i64) -> Res<NewRun> {
             },
             mounts: vec![],
         },
-    })
+    }
 }
 
 #[tokio::test]
 async fn a_pr_maps_to_its_story_and_every_run_of_it() -> Res<()> {
     let db = TestDb::create().await?;
     let store = RunStore::new(db.pool().clone());
-    let refiner = run(Role::Refiner, 1_000)?;
-    let implementer = run(Role::Implementer, 2_000)?;
+    let refiner = run(Role::Refiner);
+    let implementer = run(Role::Implementer);
     store.start(&refiner).await?;
     store.start(&implementer).await?;
     store.pr("o/n", 5, &story(), implementer.id).await?;

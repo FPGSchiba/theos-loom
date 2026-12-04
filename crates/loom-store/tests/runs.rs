@@ -43,14 +43,13 @@ fn inputs(run: RunId) -> RunInputs {
     }
 }
 
-fn new_run(key: &str, started_at: OffsetDateTime) -> NewRun {
+fn new_run(key: &str) -> NewRun {
     let id = RunId::new();
     NewRun {
         id,
         item: story(key),
         role: Role::Implementer,
         attempt: 1,
-        started_at,
         kit_ref: "v1".into(),
         kit_version: "1.2.3".into(),
         branch: format!("loom/{key}"),
@@ -92,8 +91,8 @@ async fn queue(state: &StateStore, key: &str, idem: &str) -> Result<(), loom_sto
 async fn a_run_reads_back_equal_with_events_calls_and_end() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());
-    let run = new_run("ED-1", at(1_000));
-    store.start(&run).await.unwrap();
+    let run = new_run("ED-1");
+    let started = store.start(&run).await.unwrap();
     let events = [
         RunEvent::Image { id: "img".into() },
         RunEvent::CliVersion {
@@ -147,7 +146,7 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
     assert_eq!(row.key.as_str(), "ED-1");
     assert_eq!(row.role, Role::Implementer);
     assert_eq!(row.attempt, 1);
-    assert_eq!(row.started_at, at(1_000));
+    assert_eq!(row.started_at, started);
     assert_eq!(row.ended_at, Some(at(1_100)));
     assert_eq!(row.stop_cause, Some(end.stop_cause));
     assert_eq!(row.verdict, end.verdict);
@@ -168,7 +167,7 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
 async fn the_inputs_of_a_run_are_stored_and_read_back() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());
-    let run = new_run("ED-1", at(1_000));
+    let run = new_run("ED-1");
     store.start(&run).await.unwrap();
     let row = store.get(run.id).await.unwrap().unwrap();
     assert_eq!(row.inputs, run.inputs);
@@ -185,16 +184,15 @@ async fn runs_of_returns_only_runs_since_the_last_move_to_queued() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());
     let state = StateStore::new(db.pool().clone());
-    let now = OffsetDateTime::now_utc();
-    let before = new_run("ED-1", now - Duration::hours(1));
-    let other = new_run("ED-2", now + Duration::minutes(1));
+    let before = new_run("ED-1");
+    let other = new_run("ED-2");
     store.start(&before).await.unwrap();
     store.start(&other).await.unwrap();
     // Never queued: all of its runs count.
     let all = store.runs_of(PROJECT, "ED-1").await.unwrap();
     assert_eq!(all.len(), 1);
     queue(&state, "ED-1", "q1").await.unwrap();
-    let after = new_run("ED-1", now + Duration::minutes(1));
+    let after = new_run("ED-1");
     store.start(&after).await.unwrap();
     let runs = store.runs_of(PROJECT, "ED-1").await.unwrap();
     assert_eq!(
@@ -208,8 +206,8 @@ async fn runs_of_returns_only_runs_since_the_last_move_to_queued() {
 async fn open_lists_runs_without_an_end() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());
-    let a = new_run("ED-1", at(1_000));
-    let b = new_run("ED-2", at(2_000));
+    let a = new_run("ED-1");
+    let b = new_run("ED-2");
     store.start(&a).await.unwrap();
     store.start(&b).await.unwrap();
     store
@@ -235,7 +233,7 @@ async fn open_lists_runs_without_an_end() {
 async fn a_story_pr_is_recorded_and_changes_state() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());
-    let run = new_run("ED-1", at(1_000));
+    let run = new_run("ED-1");
     store.start(&run).await.unwrap();
     assert!(store.pr_for("o/n", 7).await.unwrap().is_none());
     store.pr("o/n", 7, &story("ED-1"), run.id).await.unwrap();
