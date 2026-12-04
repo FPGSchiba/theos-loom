@@ -1,6 +1,6 @@
 # Trial record: P06 · Repo contract and audit
 
-Started: 1 Dec 2026, 11:21 WEST · Finished: <date, time>
+Started: 1 Dec 2026, 11:21 WEST · Finished: 4 Dec 2026 (review done, waiting for Jann's merge)
 
 ## Step 1: Refine
 
@@ -71,18 +71,25 @@ environment, not the code. The yanked `pin-project-lite` was fixed on `main` (#4
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
-| CI green on first push | yes / no |
+| Tokens (in / out) | From `/cost` (subagents included): Opus 5.5 780 in + 50.3M cache read + 1.3M cache write / 207.4k out; Haiku 5.5 162.8k in / 12.9k out |
+| Cost (API-equivalent) | $21.98 (Opus $21.95, Haiku $0.02) |
+| Wall time | 5 h 48 min 46 s of session wall time (API 34 min 20 s), over 3 Dec 2026 from 20:40 WEST and 4 Dec. It includes the overnight stop, a wait for the usage limit, answering P05's eight questions, docs PR #43 and resolving PR #34's conflicts |
+| CI green on first push | no. The first push failed `commit-msg` (two round 1 subjects, reworded with Jann's leave) and `test`/`coverage` (no gitleaks in CI until #29); then `coverage` failed (P06 lowered `loom` and `loom-store` by more than 1 point). Green from round 3 on |
+
+Final review: 5 rounds, then the last fix wave and a targeted review that found nothing worth
+fixing (decision 0008). In total 0 Critical, 5 Important, 14 Minor; 18 fixed, 4 ruled by the review
+(the fixers ruled a few more), plus decision 0042's change. Decisions from Jann in this step: 0041
+(R8 skips merge commits), 0042 (R8 accepts every run of the story), and leave to force-push the
+reworded commits.
 
 ## Verdict
 
-- **Would Jann have merged it as is?** yes / with changes / no
-- Why:
+- **Would Jann have merged it as is?** yes
+- Why: Jann: "yes I would merge it like that", after the five review rounds and with CI green on
+  the final head (`49a6c50`).
 
 ## Totals
 
 | Tokens | Cost | Wall time | Jann's time |
 |---|---|---|---|
-| | | | |
+| Refine: Opus 17.9M in (cache incl.) / 130.8k out; implement: n/a; review: Opus 51.6M in (cache incl.) / 207.4k out, Haiku 175.7k | $30.60 known (refine $8.62 + review $21.98); implementation n/a, never read from `/cost` | about 12 h 32 min (refine 54 min, implement about 5 h 50 min, review 5 h 49 min) | n/a: not measured; ten refinement answers, two during implementation, five during review (0041, 0042, P05's Q1 and Q2 together, the force-push, the verdict) |
