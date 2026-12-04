@@ -143,8 +143,8 @@ pub(super) fn normalise(text: &str) -> String {
         .join(" ")
 }
 
-/// Steps 1 and 2 of the rule; `None` when the file has no fenced block with a `prompt: |` line
-/// followed by a non-empty line.
+/// Steps 1 and 2 of the rule; `None` when the file has no fenced block or the block has no
+/// non-empty line (under its `prompt: |` line, when it has one).
 pub(super) fn opening_phrase(text: &str) -> Option<String> {
     let mut lines = text.lines();
     lines.find(|line| line.trim_end() == "```")?;
