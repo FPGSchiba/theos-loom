@@ -10,6 +10,7 @@ use gate_fixture::{Repo, Res, deps, facts};
 use loom::cli::{Cli, Command, ContractArgs};
 use loom::contract_cmd;
 use loom::gate_deps::NoStore;
+use loom_gate::ports::GithubError;
 use loom_gate::report::Report;
 use loom_gate::testing::FakeGithub;
 
@@ -123,5 +124,29 @@ async fn contract_cli_with_a_plan_needs_no_state_store() -> Res<()> {
     let mut out = Vec::new();
     let code = contract_cmd::run(&a, &d, &mut out).await?;
     assert_eq!(code, 1, "{}", String::from_utf8_lossy(&out));
+    Ok(())
+}
+
+// AC: TU-06.3
+#[tokio::test]
+async fn contract_cli_post_refused_names_the_pr_and_exits_2() -> Res<()> {
+    let repo = Repo::pass()?;
+    let pr = repo.with_claude_md_pr()?;
+    let github = Arc::new(FakeGithub::default().with_pr(pr));
+    let data = tempfile::tempdir()?;
+    let mut d = deps(&repo, &github, data.path());
+    d.poster = Arc::new(FakeGithub::default().failing(GithubError::Transport {
+        message: "refused".into(),
+    }));
+    let mut out = Vec::new();
+    let result = contract_cmd::run(&args(&["--post"])?, &d, &mut out).await;
+    let message = format!("{:#}", result.err().ok_or("expected an error")?);
+    assert!(
+        message.contains("cannot post loom-contract on acme/pass #1")
+            && message.contains("refused"),
+        "{message}"
+    );
+    // The report was written before the post was tried.
+    assert!(String::from_utf8(out)?.contains("R5"));
     Ok(())
 }
