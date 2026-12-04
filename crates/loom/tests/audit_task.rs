@@ -432,6 +432,34 @@ impl Setup {
         Ok(())
     }
 
+    /// A new commit on the default branch of `id`'s repository whose `.loom/checks.toml` gives no
+    /// check the role `secrets` (R10); returns the new head.
+    fn drop_secrets_role(&self, id: &str) -> Result<String, TestError> {
+        let repo = self.repos.get(id).ok_or("no such repo")?;
+        let checks = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../loom-gate/tests/fixtures/repos/overlays/r10-no-secrets-role/.loom/checks.toml",
+        ))?;
+        std::fs::write(repo.path.join(".loom/checks.toml"), checks)?;
+        gate_fixture::git(
+            &repo.path,
+            &["commit", "-q", "-am", "chore: drop the secrets role"],
+        )?;
+        gate_fixture::git(&repo.path, &["rev-parse", "HEAD"])
+    }
+
+    /// The head the last audit of `id` that could not judge every rule recorded, if any.
+    fn unjudged_head(&self, id: &str) -> Result<String, TestError> {
+        let clone = self.data.path().join("clones").join(id);
+        gate_fixture::git(
+            &clone,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/loom/unjudged/",
+            ],
+        )
+    }
+
     /// Moves the story `key` of `id` through `path` in P02's store.
     async fn move_story(&self, id: &str, key: &str, path: &[StoryState]) -> TestResult {
         for (n, to) in path.iter().enumerate() {
@@ -898,6 +926,42 @@ async fn a_judged_failure_pauses_even_when_another_rule_is_unjudged() -> TestRes
         "the pause stays"
     );
     assert_eq!(s.open("prot").await?.len(), 1, "the story stays");
+    Ok(())
+}
+
+// AC: TU-06.4
+#[tokio::test]
+async fn a_judged_violation_pauses_even_when_its_own_rule_also_met_an_error() -> TestResult {
+    let s = setup(&[]).await?;
+    let head = s.drop_secrets_role("chk")?;
+    let broken = s.task_without_gitleaks();
+
+    // R10 finds the missing role (judged) and can't run gitleaks (an error): the violation
+    // pauses the component with an R10 story.
+    let error = broken.audit_component("chk").await;
+    assert!(
+        matches!(&error, Err(AuditTaskError::Unjudged { rules, drift, reasons, .. })
+            if rules == &["R10".to_owned()]
+                && drift.contains("R10")
+                && reasons.iter().all(|r| r.contains("gitleaks"))),
+        "{error:?}"
+    );
+    assert!(s.drift_rules("chk").await?.contains("R10"));
+    let open = s.open("chk").await?;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].rules, BTreeSet::from(["R10".to_owned()]));
+    // Something could not be judged: the head is not audited, only recorded as unjudged.
+    assert_eq!(s.audited_head("chk")?, "");
+    assert_eq!(s.unjudged_head("chk")?, head);
+
+    s.sync.flush().await?;
+    let story = s.remote_file(CHK_FILES).ok_or("no files story")?;
+    assert!(story.contains("R10 Secrets"), "{story}");
+    assert!(story.contains("roles = [\"secrets\"]"), "{story}");
+    assert!(
+        !story.contains("no-such-gitleaks-binary"),
+        "an error is in the story: {story}"
+    );
     Ok(())
 }
 

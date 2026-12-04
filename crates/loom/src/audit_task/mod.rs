@@ -88,10 +88,11 @@ pub enum AuditTaskError {
         #[source]
         source: anyhow::Error,
     },
-    /// A tool, git or read error kept rules from judging the component (gitleaks missing, say).
-    /// Those rules say nothing about the repository: the rules that did judge and failed still
-    /// pause the component and open their stories, but no pause is cleared, no story is closed
-    /// as passed, and the head stays unaudited: the paused poll leaves it to the nightly audit.
+    /// A tool, git or read error kept rules from judging all of the component (gitleaks missing,
+    /// say). The errors say nothing about the repository: the judged violations, also those of a
+    /// rule that met an error, still pause the component and open their stories, but no pause is
+    /// cleared, no story is closed as passed, and the head stays unaudited: the paused poll
+    /// leaves it to the nightly audit.
     #[error(
         "the audit of `{component}` could not judge {}: {}{}",
         rules.join(", "),
@@ -101,9 +102,9 @@ pub enum AuditTaskError {
     Unjudged {
         /// The component.
         component: String,
-        /// The rules that could not judge (`"R10"`, …).
+        /// The rules an error kept from judging all of the rule (`"R10"`, …).
         rules: Vec<String>,
-        /// Their reasons.
+        /// The messages of those errors.
         reasons: Vec<String>,
         /// The judged failing rules the component was paused for; empty when none failed.
         drift: BTreeSet<String>,
@@ -198,14 +199,12 @@ impl AuditTask {
             },
             head: &audited.head,
         };
-        let unjudged: Vec<_> = audited
-            .report
-            .results
-            .iter()
-            .filter(|r| r.unjudged)
-            .collect();
+        // Every rule an error kept from judging all of it: unjudged, or a judged fail that met an
+        // error too.
+        let unjudged = audited.report.with_errors();
         if !unjudged.is_empty() {
-            // The judged failures are real: they pause as always. A pass is not judged.
+            // The judged failures are real: they pause as always, with their judged reasons
+            // only. A pass is not judged.
             let judged = audited.report.judged();
             if !judged.passed() {
                 drift.failed(&judged).await?;
@@ -216,7 +215,7 @@ impl AuditTask {
             return Err(AuditTaskError::Unjudged {
                 component: component.to_owned(),
                 rules: unjudged.iter().map(|r| r.rule.to_string()).collect(),
-                reasons: unjudged.iter().flat_map(|r| r.reasons.clone()).collect(),
+                reasons: unjudged.iter().flat_map(|r| r.errors().to_vec()).collect(),
                 drift: judged.failed().iter().map(ToString::to_string).collect(),
             });
         }

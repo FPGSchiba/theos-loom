@@ -59,16 +59,17 @@ fn result(report: &Report, rule: RuleId) -> Res<&RuleResult> {
         .ok_or_else(|| format!("{rule} did not run").into())
 }
 
-/// Asserts `rule` failed and one reason holds every one of `needles`.
+/// Asserts `rule` failed and one reason `loom audit` shows (judged or error) holds every one of
+/// `needles`.
 fn assert_fails(report: &Report, rule: RuleId, needles: &[&str]) -> TestResult {
     let got = result(report, rule)?;
-    assert_eq!(got.verdict, Verdict::Fail, "{rule}: {:?}", got.reasons);
+    let shown: Vec<&String> = got.shown_reasons().collect();
+    assert_eq!(got.verdict, Verdict::Fail, "{rule}: {shown:?}");
     assert!(
-        got.reasons
+        shown
             .iter()
             .any(|reason| needles.iter().all(|n| reason.contains(n))),
-        "{rule}: no reason has {needles:?}: {:?}",
-        got.reasons
+        "{rule}: no reason has {needles:?}: {shown:?}"
     );
     Ok(())
 }
@@ -480,7 +481,7 @@ async fn r10_fails_with_a_reason_when_gitleaks_is_missing() -> TestResult {
         &["gitleaks", "no-such-gitleaks-binary"],
     )?;
     // A scan that could not run judged nothing: it is no violation a pull request can fix.
-    assert!(result(&report, RuleId::R10)?.unjudged);
+    assert!(result(&report, RuleId::R10)?.is_unjudged());
     assert_eq!(report.unjudged(), [RuleId::R10]);
     Ok(())
 }
@@ -492,9 +493,9 @@ async fn r10_reports_gitleaks_own_error_when_its_config_does_not_parse() -> Test
     let fixture =
         Fixture::build_with("pass", &[], &[(".gitleaks.toml", "this is [[ not toml\n")]).await?;
     let report = audit(&fixture).await?;
-    assert!(result(&report, RuleId::R10)?.unjudged);
+    assert!(result(&report, RuleId::R10)?.is_unjudged());
     assert_fails(&report, RuleId::R10, &["gitleaks failed", "config"])?;
-    let reasons = &result(&report, RuleId::R10)?.reasons;
+    let reasons: Vec<&String> = result(&report, RuleId::R10)?.shown_reasons().collect();
     assert!(
         reasons.iter().all(|r| !r.contains("gitleaks' report")),
         "a missing report is blamed: {reasons:?}"
@@ -507,8 +508,42 @@ async fn r10_reports_gitleaks_own_error_when_its_config_does_not_parse() -> Test
 async fn a_real_violation_is_judged() -> TestResult {
     let report = audit(&built(&["r10-no-secrets-role"]).await?).await?;
     assert_fails(&report, RuleId::R10, &["secrets"])?;
-    assert!(!result(&report, RuleId::R10)?.unjudged);
+    assert!(!result(&report, RuleId::R10)?.is_unjudged());
     assert!(report.unjudged().is_empty(), "{:?}", report.unjudged());
+    Ok(())
+}
+
+// AC: TU-06.2
+#[tokio::test]
+async fn a_real_violation_stays_judged_when_gitleaks_cannot_run() -> TestResult {
+    let fixture = built(&["r10-no-secrets-role"]).await?;
+    let scan = SecretScan {
+        gitleaks: PathBuf::from("no-such-gitleaks-binary"),
+    };
+    let report = audit_with(&fixture, scan).await?;
+    let got = result(&report, RuleId::R10)?;
+    assert_eq!(got.verdict, Verdict::Fail);
+    assert!(!got.is_unjudged(), "the missing role is a judged violation");
+    assert!(report.unjudged().is_empty(), "{:?}", report.unjudged());
+    assert!(
+        got.reasons
+            .iter()
+            .any(|r| r.contains("roles = [\"secrets\"]")),
+        "{:?}",
+        got.reasons
+    );
+    assert!(
+        got.errors()
+            .iter()
+            .any(|e| e.contains("no-such-gitleaks-binary")),
+        "{:?}",
+        got.errors()
+    );
+    // The judged report keeps the violation and drops the error.
+    let judged = report.judged();
+    let r10 = result(&judged, RuleId::R10)?;
+    assert_eq!(r10.verdict, Verdict::Fail);
+    assert!(r10.errors().is_empty(), "{:?}", r10.errors());
     Ok(())
 }
 
