@@ -12,8 +12,9 @@ what it uses, with sources, or why custom work is needed; the refiner check fail
 without it, and the decider's approval judges its content. The implementer uses what the plan
 names and asks the decider before building its own version of something the plan didn't foresee.
 
-It is built in P05: the kit's refiner and implementer rules (kit 1.1.0) and the refiner check (a
-plan change Jann allowed).
+It is built in P05: the kit's refiner and implementer rules (kit 1.2.0) and the refiner check (a
+plan change Jann allowed). Kit 1.1.0 was already merged and tagged without this text, so it ships
+as kit 1.2.0 (Jann, 9 Dec 2026).
 
 ## Options considered
 
@@ -23,4 +24,5 @@ plan change Jann allowed).
 ## Consequences
 
 - Umbrella §4 states the principle.
-- P05's plan: Task A1 (kit text) and Task B7 (refiner check) grow by one rule each.
+- P05's plan: the kit text comes as a follow-up fork PR (kit 1.2.0, which P05 pins), and Task B7
+  (refiner check) grows by one rule.
