@@ -63,3 +63,4 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-03 | A reconciler drives the loop; every design lists its decisions: [0046](0046-reconciler-and-decisions-in-the-design.md). |
 | 2026-12-09 | The decider coordinates workers and keeps the spine under nine ordered quality points; new phase P21: [0047](0047-coordination-and-spine-upkeep.md). |
 | 2026-12-09 | Every worker uses what exists before building anything: [0048](0048-use-what-exists-in-every-worker.md). |
+| 2026-12-09 | No pull request is shot and forgotten: TU-07.6, and `pr-watch` for the hand-run sessions: [0049](0049-no-pr-is-shot-and-forgotten.md). |

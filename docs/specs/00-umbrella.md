@@ -17,7 +17,8 @@ version 11, 3 Dec 2026, keeps the stand-in decider in tests only and makes Loom 
 phases, with Loom building the rest of itself before the editor joins: TU-05, §9, §10, §11, §12,
 decision 0043; version 12, 9 Dec 2026, adds P21: the decider coordinates workers and keeps the
 architecture spine under nine quality points, and every worker uses what exists: §1.1, §3.2, §4,
-§5.1, §5.3, T11, §9, decisions 0047 and 0048)
+§5.1, §5.3, T11, §9, decisions 0047 and 0048; and a red PR gets a fix run, failures shared with
+main are fixed once: TU-07.6, decision 0049)
 Repo: `FPGSchiba/theos-loom`. A loom weaves many threads in parallel into one fabric.
 Owner of architecture: Jann · Built by: Claude Code with superpowers
 
@@ -696,6 +697,10 @@ so a story can pass refinement without input.
   protected paths gets `needs-jann` and waits.
 - TU-07.4 A red default branch after a merge triggers R11 within one poll interval.
 - TU-07.5 Every merge is added to the review queue with its risk score.
+- TU-07.6 A PR whose checks fail gets a fix run with the failing check's log, and its review loop
+  starts only once CI is green. A check that fails the same way on the default branch is not the
+  PR's: Loom opens one fix for the default branch, holds the affected PRs without counting it
+  against them, and reruns their checks after the fix merges.
 
 ### P08 · Scheduler and budget
 
