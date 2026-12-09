@@ -49,8 +49,10 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 
 fn run(cli: Cli) -> Result<u8> {
-    let mut out = io::stdout().lock();
-    let mut err = io::stderr().lock();
+    // The standard streams stay unlocked: `kit decider` serves MCP on them from the runtime's own
+    // threads, which a lock held here would block.
+    let mut out = io::stdout();
+    let mut err = io::stderr();
     let code = match cli.command {
         None => {
             Cli::command().write_help(&mut out)?;
@@ -69,9 +71,7 @@ fn run(cli: Cli) -> Result<u8> {
         Some(Command::Contract(args)) => {
             runtime()?.block_on(contract_cmd::execute(&args, &process_env, &mut out))?
         }
-        Some(Command::Kit(command)) => {
-            kit_cmd::run(command, &mut io::stdin().lock(), &mut out, &mut err)?
-        }
+        Some(Command::Kit(command)) => kit_cmd::run(command, &mut io::stdin(), &mut out, &mut err)?,
     };
     out.flush()?;
     Ok(code)

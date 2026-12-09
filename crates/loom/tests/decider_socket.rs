@@ -1,0 +1,490 @@
+//! `ask_decider` over a run's socket: the server (`loom::decider_socket`) against a throwaway
+//! PostgreSQL, and the shim `loom kit decider` driven by an `rmcp` client. Unix only (spec R-a).
+#![cfg(unix)]
+// Test code throughout.
+#![cfg(test)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use loom::decider_socket::{RunSocket, serve_run};
+use loom_core::decider::{
+    BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
+};
+use loom_core::kit::{
+    AskDecider, AskKind, BRIEF_FORMAT, Brief, DECIDER_TOOL, DecidedBy, DeciderReply, Outcome,
+    PLAN_ROOT, Role,
+};
+use loom_core::run::RunId;
+use loom_core::state::{ItemKind, ItemRef};
+use loom_run::decider_log::{self, LogEntry};
+use loom_store::runs::{NewRun, RunInputs, RunStore};
+use loom_store::testing::TestDb;
+use rmcp::ServiceExt;
+use rmcp::model::CallToolRequestParams;
+use serde_json::{Value, json};
+use support::stand_in::{ANSWER, StandIn};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn story() -> ItemRef {
+    ItemRef {
+        project: "theos".into(),
+        kind: ItemKind::Story,
+        key: "ED-1".into(),
+        component: "core".into(),
+        epic: None,
+    }
+}
+
+fn brief(run: RunId) -> Brief {
+    Brief {
+        format: BRIEF_FORMAT,
+        role: Role::Refiner,
+        run_id: run,
+        story_runs: vec![run],
+        plan_root: PLAN_ROOT.into(),
+        story: None,
+        design_path: Some("docs/design.md".into()),
+        plan_path: Some("docs/plan.md".into()),
+        output_dir: None,
+        epic: None,
+        decider_tool: DECIDER_TOOL.into(),
+    }
+}
+
+fn new_run(id: RunId) -> NewRun {
+    NewRun {
+        id,
+        item: story(),
+        role: Role::Refiner,
+        attempt: 1,
+        kit_ref: "v1".into(),
+        kit_version: "1".into(),
+        branch: "story/ED-1".into(),
+        base_commit: "base".into(),
+        inputs: RunInputs {
+            prompt: String::new(),
+            brief: brief(id),
+            mounts: vec![],
+        },
+    }
+}
+
+fn question() -> AskDecider {
+    AskDecider {
+        kind: AskKind::Question,
+        question: "Which cache?".into(),
+        context: "Two fit.".into(),
+        options: vec![],
+        recommendation: None,
+        reason: None,
+        document: None,
+    }
+}
+
+fn plan_approval() -> AskDecider {
+    AskDecider {
+        kind: AskKind::Approval,
+        document: Some("docs/plan.md".into()),
+        ..question()
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> Res<String> {
+    let out = Command::new("git").current_dir(dir).args(args).output()?;
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// A clone with one commit; its `HEAD`.
+fn clone() -> Res<(tempfile::TempDir, String)> {
+    let dir = tempfile::tempdir()?;
+    git(dir.path(), &["init", "-q"])?;
+    git(
+        dir.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    )?;
+    let head = git(dir.path(), &["rev-parse", "HEAD"])?;
+    Ok((dir, head))
+}
+
+/// A decider that always fails.
+struct Failing;
+
+fn failed<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DeciderError>> {
+    Box::pin(async { Err(DeciderError::Failed("out of ideas".into())) })
+}
+
+impl Decider for Failing {
+    fn answer<'a>(
+        &'a self,
+        _: &'a AskDecider,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        failed()
+    }
+    fn approve<'a>(
+        &'a self,
+        _: &'a AskDecider,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        failed()
+    }
+    fn review_slicing<'a>(
+        &'a self,
+        _: &'a SlicingPr,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<SlicingVerdict, DeciderError>> {
+        failed()
+    }
+    fn intake_epic<'a>(
+        &'a self,
+        _: &'a ItemRef,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        failed()
+    }
+    fn intake_story<'a>(
+        &'a self,
+        _: &'a ItemRef,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        failed()
+    }
+}
+
+/// A served run: its socket, its clone, its store and the server task.
+struct Served {
+    db: TestDb,
+    store: RunStore,
+    run: RunId,
+    head: String,
+    socket: PathBuf,
+    cancel: CancellationToken,
+    server: JoinHandle<()>,
+    _clone: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+}
+
+/// Serves a run with `decider`; the run is in the store only when `started`.
+async fn serve(decider: Arc<dyn Decider>, started: bool) -> Res<Served> {
+    let db = TestDb::create().await?;
+    let store = RunStore::new(db.pool().clone());
+    let run = RunId::new();
+    if started {
+        store.start(&new_run(run)).await?;
+    }
+    let (clone, head) = clone()?;
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("decider.sock");
+    let listener = UnixListener::bind(&socket)?;
+    let ctx = DeciderContext {
+        project: "theos".into(),
+        item: story(),
+        run: Some(run),
+        work: Some(clone.path().to_owned()),
+        brief: Some(brief(run)),
+    };
+    let cancel = CancellationToken::new();
+    let run_socket = RunSocket {
+        decider,
+        ctx,
+        store: store.clone(),
+        run,
+    };
+    let server = tokio::spawn(serve_run(listener, run_socket, cancel.clone()));
+    Ok(Served {
+        db,
+        store,
+        run,
+        head,
+        socket,
+        cancel,
+        server,
+        _clone: clone,
+        _dir: dir,
+    })
+}
+
+/// One connection that sends lines and reads the reply lines.
+struct Client {
+    lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    write: tokio::net::unix::OwnedWriteHalf,
+}
+
+impl Client {
+    async fn connect(socket: &Path) -> Res<Self> {
+        let (read, write) = UnixStream::connect(socket).await?.into_split();
+        Ok(Self {
+            lines: BufReader::new(read).lines(),
+            write,
+        })
+    }
+
+    async fn send(&mut self, line: &str) -> Res<Value> {
+        self.write.write_all(format!("{line}\n").as_bytes()).await?;
+        let reply = self.lines.next_line().await?.ok_or("no reply")?;
+        Ok(serde_json::from_str(&reply)?)
+    }
+
+    async fn ask(&mut self, ask: &AskDecider) -> Res<Value> {
+        self.send(&json!({ "ask": ask }).to_string()).await
+    }
+}
+
+fn reply_of(value: &Value) -> Res<DeciderReply> {
+    Ok(serde_json::from_value(
+        value.get("reply").ok_or("no reply")?.clone(),
+    )?)
+}
+
+fn error_of(value: &Value) -> Res<String> {
+    Ok(value
+        .get("error")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("no error in {value}"))?
+        .to_owned())
+}
+
+// AC: TU-05.3
+#[tokio::test]
+async fn a_question_and_an_approval_are_decided_by_kind_and_recorded_with_head() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let mut client = Client::connect(&served.socket).await?;
+
+    let answered = reply_of(&client.ask(&question()).await?)?;
+    // A plan before its design is returned: only `approve` knows documents.
+    let returned = reply_of(&client.ask(&plan_approval()).await?)?;
+
+    assert_eq!(answered.outcome, Outcome::Answered);
+    assert_eq!(answered.answer, ANSWER);
+    assert_eq!(answered.decided_by, DecidedBy::StandIn);
+    assert_eq!(returned.outcome, Outcome::Returned);
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 2);
+    assert_eq!((calls[0].seq, calls[1].seq), (1, 2));
+    assert_eq!(calls[0].ask, question());
+    assert_eq!(calls[0].reply.as_ref(), Some(&answered));
+    assert_eq!(calls[1].ask, plan_approval());
+    assert_eq!(calls[1].reply.as_ref(), Some(&returned));
+    for call in &calls {
+        assert_eq!(call.head, served.head);
+        assert_eq!(call.error, None);
+    }
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn bad_json_gets_an_error_is_recorded_and_the_connection_keeps_serving() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let mut client = Client::connect(&served.socket).await?;
+
+    let bad = client.send("{not json").await?;
+    let wrong_shape = client.send(r#"{"ask":{"kind":"question"}}"#).await?;
+    let good = client.ask(&question()).await?;
+
+    error_of(&bad)?;
+    error_of(&wrong_shape)?;
+    assert_eq!(reply_of(&good)?.answer, ANSWER);
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].error.is_some() && calls[0].reply.is_none());
+    assert!(calls[0].ask.context.contains("{not json"), "{:?}", calls[0]);
+    assert!(calls[1].error.is_some() && calls[1].reply.is_none());
+    assert!(calls[2].reply.is_some());
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_decider_error_is_an_error_reply_recorded_and_the_server_keeps_serving() -> Res<()> {
+    let served = serve(Arc::new(Failing), true).await?;
+
+    let first = Client::connect(&served.socket)
+        .await?
+        .ask(&question())
+        .await?;
+    let second = Client::connect(&served.socket)
+        .await?
+        .ask(&question())
+        .await?;
+
+    assert!(error_of(&first)?.contains("out of ideas"), "{first}");
+    assert!(error_of(&second)?.contains("out of ideas"), "{second}");
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert!(call.reply.is_none());
+        assert!(
+            call.error
+                .as_deref()
+                .is_some_and(|e| e.contains("out of ideas"))
+        );
+        assert_eq!(call.head, served.head);
+    }
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_after_cancel_gets_an_error_and_is_recorded() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let mut client = Client::connect(&served.socket).await?;
+    assert!(client.ask(&question()).await?.get("reply").is_some());
+
+    served.cancel.cancel();
+    served.server.await?;
+    let late = client.ask(&question()).await?;
+
+    assert!(error_of(&late)?.contains("ended"), "{late}");
+    assert!(
+        UnixStream::connect(&served.socket).await.is_err(),
+        "a new connection was accepted after cancel"
+    );
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].seq, 2);
+    assert!(calls[1].reply.is_none() && calls[1].error.is_some());
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_that_cannot_be_recorded_gets_an_error_and_the_server_keeps_serving() -> Res<()> {
+    // The run is not in the store, so recording its calls fails.
+    let served = serve(Arc::new(StandIn::default()), false).await?;
+
+    let first = Client::connect(&served.socket)
+        .await?
+        .ask(&question())
+        .await?;
+    let second = Client::connect(&served.socket)
+        .await?
+        .ask(&question())
+        .await?;
+
+    assert!(error_of(&first)?.contains("record"), "{first}");
+    assert!(error_of(&second)?.contains("record"), "{second}");
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+/// The shim `loom kit decider` as a child process, its stdio the client's transport.
+fn shim(socket: &Path, log: &Path) -> Res<tokio::process::Child> {
+    Ok(tokio::process::Command::new(env!("CARGO_BIN_EXE_loom"))
+        .args(["kit", "decider", "--socket"])
+        .arg(socket)
+        .arg("--log")
+        .arg(log)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?)
+}
+
+/// P04's input schema of `ask_decider`.
+fn ask_schema() -> Res<Value> {
+    let (_, schema) = loom_core::kit::schemas()
+        .into_iter()
+        .find(|(name, _)| *name == "ask-decider")
+        .ok_or("no ask-decider schema")?;
+    Ok(schema.to_value())
+}
+
+async fn call_shim(
+    socket: &Path,
+    log: &Path,
+    ask: &AskDecider,
+) -> Res<(Vec<rmcp::model::Tool>, rmcp::model::CallToolResult)> {
+    let mut child = shim(socket, log)?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stdin = child.stdin.take().ok_or("no stdin")?;
+    let client = ().serve((stdout, stdin)).await?;
+    let tools = client.list_all_tools().await?;
+    let Value::Object(arguments) = serde_json::to_value(ask)? else {
+        return Err("an ask is an object".into());
+    };
+    let result = client
+        .call_tool(CallToolRequestParams::new("ask_decider").with_arguments(arguments))
+        .await?;
+    client.cancel().await?;
+    Ok((tools, result))
+}
+
+// AC: TU-05.3
+#[tokio::test]
+async fn the_shim_lists_ask_decider_forwards_a_call_and_logs_it() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let (work, _) = clone()?;
+    let log = work.path().join(".git/loom/ask-decider.jsonl");
+
+    let (tools, result) = call_shim(&served.socket, &log, &question()).await?;
+
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "ask_decider");
+    assert_eq!(
+        Value::Object((*tools[0].input_schema).clone()),
+        ask_schema()?
+    );
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let reply: DeciderReply =
+        serde_json::from_value(result.structured_content.ok_or("no structured content")?)?;
+    assert_eq!(reply.outcome, Outcome::Answered);
+    assert_eq!(reply.answer, ANSWER);
+    assert_eq!(
+        decider_log::read(work.path())?,
+        vec![LogEntry::replied(question(), reply.clone())]
+    );
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].reply.as_ref(), Some(&reply));
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_shim_returns_and_logs_an_error_when_the_socket_is_gone() -> Res<()> {
+    let (work, _) = clone()?;
+    let log = work.path().join(".git/loom/ask-decider.jsonl");
+    let gone = work.path().join("no.sock");
+
+    let (_, result) = call_shim(&gone, &log, &question()).await?;
+
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let entries = decider_log::read(work.path())?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].ask, question());
+    assert!(entries[0].reply.is_none());
+    assert!(entries[0].error.is_some());
+    Ok(())
+}

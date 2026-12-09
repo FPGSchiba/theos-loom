@@ -129,6 +129,16 @@ pub enum KitCommand {
         /// The directory to write into; it must exist.
         dir: PathBuf,
     },
+    /// Serve the `ask_decider` MCP tool on stdio, forwarding each call over the run's socket.
+    /// Linux only.
+    Decider {
+        /// The run's decider socket.
+        #[arg(long)]
+        socket: PathBuf,
+        /// The ask-decider log every call is appended to.
+        #[arg(long)]
+        log: PathBuf,
+    },
 }
 
 /// The `loom plan` subcommands.
@@ -191,6 +201,14 @@ mod tests {
         assert!(Cli::try_parse_from(["loom", "kit", "keys", "d"]).is_ok());
         assert!(Cli::try_parse_from(["loom", "kit", "keys", "d", "--epic", "e"]).is_ok());
         assert!(Cli::try_parse_from(["loom", "kit", "schemas", "d"]).is_ok());
+        let decider = Cli::try_parse_from([
+            "loom", "kit", "decider", "--socket", "s.sock", "--log", "l.jsonl",
+        ])?;
+        assert!(matches!(
+            decider.command,
+            Some(Command::Kit(KitCommand::Decider { .. }))
+        ));
+        assert!(Cli::try_parse_from(["loom", "kit", "decider", "--socket", "s"]).is_err());
         assert!(Cli::try_parse_from(["loom", "kit", "hook", "nope"]).is_err());
         assert!(
             Cli::try_parse_from([

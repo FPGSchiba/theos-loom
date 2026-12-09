@@ -35,7 +35,31 @@ pub fn run(
         KitCommand::Keys { dir, epic } => keys(&dir, epic.as_deref(), out, err),
         KitCommand::Provision { dir, kit } => provision(&dir, &kit, out, err),
         KitCommand::Schemas { dir } => schemas(&dir, out, err),
+        KitCommand::Decider { socket, log } => decider(socket, log, err),
     }
+}
+
+/// `loom kit decider`: serves MCP on the process's own stdin and stdout (not on `out`) until the
+/// client ends the session.
+#[cfg(unix)]
+fn decider(socket: PathBuf, log: PathBuf, err: &mut impl Write) -> Result<u8> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    match runtime.block_on(loom::decider_mcp::serve(socket, log)) {
+        Ok(()) => Ok(OK),
+        Err(e) => {
+            writeln!(err, "loom: {e}")?;
+            Ok(UNREADABLE)
+        }
+    }
+}
+
+/// `loom kit decider` needs a Unix socket: elsewhere it only says so.
+#[cfg(not(unix))]
+fn decider(_socket: PathBuf, _log: PathBuf, err: &mut impl Write) -> Result<u8> {
+    writeln!(err, "loom: loom kit decider runs on Linux only")?;
+    Ok(UNREADABLE)
 }
 
 fn event_of(event: HookEvent) -> Event {

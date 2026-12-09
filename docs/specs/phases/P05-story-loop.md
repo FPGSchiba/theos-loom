@@ -114,6 +114,7 @@ refresh and stream pruning job (P19, the service's schedule).
 | D3 | **The live test uses two private sandbox repos on GitHub** (planning and component), which later phases and end-to-end tests reuse. | 0044 |
 | D4 | **P05 runs `ready` backlog stories**, without an epic, so compliance stories (P06) can clear a drift pause. | 0045 |
 | D5 | **A reconciler drives the loop.** Each pass computes the next step of every item from git and PostgreSQL, as Rust `match`es over the states. P08 adds the scheduling policy over its candidates; there is no job queue. | 0046 |
+| D7 | **Every worker uses what exists** (plan change allowed by Jann, 9 Dec 2026). The refiner researches before it designs; its design has a section `## What exists` naming, for each part, what it uses, with sources, or why custom work is needed; the refiner check fails without it. The implementer asks the decider before building its own version of something the plan didn't foresee. Kit 1.1.0 carries the text. | 0048 |
 | D6 | **Every design lists its decisions.** A section *Decisions during refinement* holds one entry per answered question; `loom kit check` enforces it. TU-05.3's assumptions are this rule with the stand-in. | 0046 |
 
 Answered in P06's final review (from this refinement's questions): R8 accepts every run of a
@@ -323,6 +324,11 @@ A new step is one module plus one line in the step dispatch; a new fact is one f
 A fork PR on `FPGSchiba/bmad-method`, waiting for Jann (decision 0030):
 - `overlay/refiner.md`: write the section `## Decisions during refinement` in the design, one list
   entry per answer: the question, the answer, and what the design does because of it.
+- `overlay/refiner.md`: research what exists (standards, tools, libraries, state of the art) before
+  designing; the design's section `## What exists` names, for each part, what it uses, with sources,
+  or why custom work is needed (D7).
+- `overlay/implementer.md`: before building its own version of something the plan didn't foresee,
+  ask the decider (D7).
 - `overlay/implementer.md`: the PR body ends with `Loom-Story: <key>` and `Loom-Run: <run id>` from
   the brief; commit trailers are added by Loom's hook.
 - `hooks/hooks.json`: `PostToolUse` for `Agent|Task` → the shim (R-k).

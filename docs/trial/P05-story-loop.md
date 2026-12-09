@@ -24,6 +24,8 @@ Questions to the decider (Jann):
 | 7 | What the refiner records about the decider's answers: a "Decisions during refinement" section in every design, checked in code (A), or only the test stand-in's assumptions (B)? | A. Jann added two wishes for the umbrella's "Later": a Linux service installed by a script, and self-update on approval or at configured times. | 0046 |
 | 8 | Approve the phase spec (with Claude's calls R-a–R-w after the builder check), and open the protected PR. | Approved ("Sounds good to me"). Protected PR: #44. | – |
 | 9 | Approve the plan. | Approved on 4 Dec 2026 ("Yes I approve the plan"). | – |
+| 10 | (Jann's note, 9 Dec 2026) The decider should coordinate Loom's workers, renumber, and adjust the architecture spine. Which sessions, which rule, and where? | Loom's own workers. The decider prepares and approves spine changes, tightening and widening, under nine ordered quality points (Jann named generalizability and "no workaround"), fresh reviewers by an autonomy table (hard to undo: decider + 2 reviewers), never-cross lines; renumbering and coordination need no Jann. A new phase P21. Protected PR #46. | 0047 |
+| 11 | "Don't reinvent the wheel" for every worker: where? | A principle of the kit, folded into P05 (kit 1.1.0 text and the refiner check): a plan change Jann allowed. | 0048 |
 
 Side work in this step: #44's `gate` failed on a yanked crate (`pin-project-lite 0.2.18`), unrelated to its
 content; fixed in #45 (`Cargo.lock` only, auto-merge). At Jann's request, `main` (with #43) was
@@ -36,9 +38,11 @@ without a scope, it merged on 4 Dec 2026, and #44 merged after it.
 |---|---|
 | Tokens (in / out) | |
 | Cost (API-equivalent) | |
-| Wall time | |
-| Plan gaps raised | |
+| Wall time | 4 Dec 2026 afternoon (stopped by the weekly usage limit during B8), 9 Dec 2026 evening; paused at Jann's request with B8 in progress |
+| Plan gaps raised | none so far; rulings 1–9 in the SDD ledger (task order, Linux tests via CI, scope names, B12 split, decider context gets the brief, no-database run lookup errors) |
 | Plan changes allowed | |
+
+Fork PR (kit 1.1.0): https://github.com/FPGSchiba/bmad-method/pull/2, merged by Jann 4 Dec 2026; tag `kit-v1.1.0`.
 
 ## Step 3: Review
 

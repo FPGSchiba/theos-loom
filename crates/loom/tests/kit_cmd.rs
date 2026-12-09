@@ -331,3 +331,14 @@ fn schemas_exits_2_when_the_directory_is_a_file() -> TestResult {
     assert!(String::from_utf8(out.stderr)?.contains("cannot write schemas"));
     Ok(())
 }
+
+#[cfg(not(unix))]
+#[test]
+fn decider_says_it_runs_on_linux_only_elsewhere() -> TestResult {
+    let out = loom()
+        .args(["kit", "decider", "--socket", "s.sock", "--log", "l.jsonl"])
+        .output()?;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8(out.stderr)?.contains("loom kit decider runs on Linux only"));
+    Ok(())
+}

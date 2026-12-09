@@ -57,13 +57,23 @@ fn log_path(work: &Path) -> io::Result<PathBuf> {
     Ok(git_dir(work)?.join("loom").join("ask-decider.jsonl"))
 }
 
-/// Appends `entry` to the log, creating the log and its directory on the first call.
+/// Appends `entry` to the log of the work tree `work`, creating the log and its directory on the
+/// first call.
 ///
 /// # Errors
 ///
 /// When git cannot name the git directory or the log cannot be written.
 pub fn append(work: &Path, entry: &LogEntry) -> io::Result<()> {
-    let path = log_path(work)?;
+    append_to(&log_path(work)?, entry)
+}
+
+/// Appends `entry` to the log at `path`, creating it and its directory on the first call. The
+/// shim `loom kit decider --log <path>` writes through this: it is told the path and needs no git.
+///
+/// # Errors
+///
+/// When the log cannot be written.
+pub fn append_to(path: &Path, entry: &LogEntry) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

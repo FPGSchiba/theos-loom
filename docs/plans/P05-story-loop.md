@@ -198,7 +198,7 @@ Names every task uses. Exact field lists beyond these are the builder's (spec §
 
 - `loom_core::kit::Brief` (format 2): P04's fields plus `run_id: RunId`, `story_runs: Vec<RunId>`
   and `plan_root: String`; `BRIEF_FORMAT = 2`; `PLAN_ROOT = "/plan"`;
-  `DECISIONS_HEADING = "## Decisions during refinement"`.
+  `DECISIONS_HEADING = "## Decisions during refinement"`; `WHAT_EXISTS_HEADING = "## What exists"`.
 - `loom_core::decider`:
   `type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>`;
   `struct DeciderContext { project: String, item: ItemRef, run: Option<RunId>, work: Option<PathBuf> }`;
@@ -245,7 +245,11 @@ Names every task uses. Exact field lists beyond these are the builder's (spec §
   question: the question, the answer, and what the design does because of it (spec D6). In
   `implementer.md`, step 5: the PR body ends with the lines `Loom-Story: <key>` and
   `Loom-Run: <run id>` from the brief (`story.key`, `run_id`); commit trailers are added by Loom's
-  hook. Keep each overlay file under 8,000 characters.
+  hook. Decision 0048 (plan change allowed by Jann, 9 Dec 2026): in `refiner.md`, before step 1,
+  research what exists (standards, tools, libraries, state of the art; the web is open) and give
+  the design a section `## What exists` naming, for each part, what it uses with sources, or why
+  custom work is needed; in `implementer.md`, ask the decider before building its own version of
+  something the plan didn't foresee. Keep each overlay file under 8,000 characters.
 - [ ] **Step 2:** `hooks/hooks.json`: a `PostToolUse` entry with matcher `Agent|Task` that runs the
   shim with `post-tool-use` (spec R-k). Manifest `version` `1.1.0`. README "Changes from upstream":
   one line per changed path, as P04's §5.2 requires.
@@ -365,7 +369,8 @@ implementing P06's `RunLookup`.
   `latest_builder_check` returns the last one. The refiner check fails a design without
   `## Decisions during refinement`, and one whose section has fewer list entries than the answered
   count (from `.git/loom/ask-decider.jsonl`, or the `answered` argument when given), and passes
-  otherwise (`// AC: TU-05.3`). `install_commit_msg` makes `git commit -m "feat: x"` in a fixture
+  otherwise (`// AC: TU-05.3`). It also fails a design without a non-empty `## What exists`
+  section (decision 0048; plan change allowed by Jann, 9 Dec 2026). `install_commit_msg` makes `git commit -m "feat: x"` in a fixture
   clone produce both trailers once, and a second commit with the trailers already present gets no
   duplicate (`// AC: TU-05.2`).
 - [ ] **Step 2–5:** FAIL, implement (the check takes `answered: Option<usize>`; update P04's

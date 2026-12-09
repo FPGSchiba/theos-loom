@@ -5,6 +5,10 @@ pub mod audit_cmd;
 pub mod audit_task;
 pub mod cli;
 pub mod contract_cmd;
+#[cfg(unix)]
+pub mod decider_mcp;
+#[cfg(unix)]
+pub mod decider_socket;
 pub mod gate_config;
 pub mod gate_deps;
 pub mod gate_target;
