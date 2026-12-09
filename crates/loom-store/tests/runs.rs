@@ -262,3 +262,208 @@ async fn seen_items_round_trip() {
     assert_eq!(seen.get(PROJECT, "ED-2").await.unwrap(), None);
     db.drop_db().await.unwrap();
 }
+
+async fn exec(db: &TestDb, sql: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(sql).execute(db.pool()).await.map(|_| ())
+}
+
+fn is_corrupt(error: Option<loom_store::StoreError>, needle: &str) -> bool {
+    matches!(error, Some(loom_store::StoreError::Corrupt { detail, .. }) if detail.contains(needle))
+}
+
+fn end_completed() -> RunEnd {
+    RunEnd {
+        ended_at: at(1),
+        stop_cause: StopCause::Completed,
+        verdict: None,
+        cli_version: None,
+        image_id: None,
+        head_commit: None,
+    }
+}
+
+fn plain_call() -> DeciderCall {
+    DeciderCall {
+        seq: 1,
+        ask: ask(),
+        reply: None,
+        error: Some("down".into()),
+        head: "h".into(),
+        at: at(5),
+    }
+}
+
+#[tokio::test]
+async fn a_pr_goes_through_every_state() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    store.pr("o/n", 1, &story("ED-1"), run.id).await.unwrap();
+    for state in [PrState::Closed, PrState::Open, PrState::Merged] {
+        store.pr_state("o/n", 1, state).await.unwrap();
+        let pr = store.pr_for("o/n", 1).await.unwrap().unwrap();
+        assert_eq!(pr.state, state);
+        assert_eq!((pr.repo.as_str(), pr.number), ("o/n", 1));
+        assert_eq!(pr.project, PROJECT);
+    }
+    // An unknown pull request changes nothing and is no error.
+    store.pr_state("o/n", 99, PrState::Closed).await.unwrap();
+    assert!(store.pr_for("o/n", 99).await.unwrap().is_none());
+    // A pull request recorded twice is refused.
+    assert!(store.pr("o/n", 1, &story("ED-1"), run.id).await.is_err());
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pr_with_an_unknown_state_is_corrupt() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    store.pr("o/n", 3, &story("ED-1"), run.id).await.unwrap();
+    exec(
+        &db,
+        "alter table story_prs drop constraint story_prs_state_check",
+    )
+    .await
+    .unwrap();
+    exec(&db, "update story_prs set state = 'weird'")
+        .await
+        .unwrap();
+    let error = store.pr_for("o/n", 3).await.err();
+    assert!(is_corrupt(error, "unknown state `weird`"));
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pr_number_beyond_bigint_is_corrupt() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    let big = u64::MAX;
+    assert!(is_corrupt(
+        store.pr("o/n", big, &story("ED-1"), run.id).await.err(),
+        "bigint"
+    ));
+    assert!(is_corrupt(store.pr_for("o/n", big).await.err(), "bigint"));
+    assert!(is_corrupt(
+        store.pr_state("o/n", big, PrState::Open).await.err(),
+        "bigint"
+    ));
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_row_this_loom_does_not_understand_is_corrupt() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    assert!(store.get(RunId::new()).await.unwrap().is_none());
+
+    exec(&db, "update runs set attempt = -1").await.unwrap();
+    let error = store.get(run.id).await.err();
+    assert!(matches!(
+        error,
+        Some(loom_store::StoreError::Corrupt { .. })
+    ));
+    assert!(store.open().await.is_err());
+    assert!(store.runs_of(PROJECT, "ED-1").await.is_err());
+
+    exec(&db, "update runs set attempt = 1").await.unwrap();
+    exec(&db, "alter table runs drop constraint runs_role_check")
+        .await
+        .unwrap();
+    exec(&db, "update runs set role = 'janitor'").await.unwrap();
+    let error = store.get(run.id).await.err();
+    assert!(matches!(
+        error,
+        Some(loom_store::StoreError::Corrupt { .. })
+    ));
+
+    exec(&db, "alter table runs drop constraint runs_kind_check")
+        .await
+        .unwrap();
+    exec(&db, "update runs set kind = 'saga'").await.unwrap();
+    let error = store.get(run.id).await.err();
+    assert!(is_corrupt(error, "unknown kind `saga`"));
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_epic_run_reads_back_as_an_epic() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let mut run = new_run("EP-1");
+    run.item.kind = ItemKind::Epic;
+    run.role = Role::Slicer;
+    store.start(&run).await.unwrap();
+    let row = store.get(run.id).await.unwrap().unwrap();
+    assert_eq!((row.kind, row.role), (ItemKind::Epic, Role::Slicer));
+    // `runs_of` is about stories only.
+    assert_eq!(store.runs_of(PROJECT, "EP-1").await.unwrap(), vec![]);
+    // Ending an unknown run is no error and ends nothing.
+    store.end(RunId::new(), &end_completed()).await.unwrap();
+    assert_eq!(store.open().await.unwrap().len(), 1);
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn events_and_calls_of_an_unknown_run_are_refused_or_empty() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    let event = RunEvent::Image { id: "img".into() };
+    let call = plain_call();
+    assert_eq!(store.events(run.id).await.unwrap(), vec![]);
+    assert_eq!(store.calls(run.id).await.unwrap(), vec![]);
+    // No such run: the foreign key refuses.
+    assert!(store.event(RunId::new(), 1, &event).await.is_err());
+    assert!(store.call(RunId::new(), &call).await.is_err());
+    // A seq used twice is refused.
+    store.event(run.id, 1, &event).await.unwrap();
+    assert!(store.event(run.id, 1, &event).await.is_err());
+    store.call(run.id, &call).await.unwrap();
+    assert!(store.call(run.id, &call).await.is_err());
+    // Starting a run id twice is refused.
+    assert!(store.start(&run).await.is_err());
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failing_database_is_a_database_error_for_runs_and_seen_items() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let seen = SeenStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    exec(
+        &db,
+        "drop table story_prs, decider_calls, run_events, seen_items, runs",
+    )
+    .await
+    .unwrap();
+    let id = RunId::new();
+    let event = RunEvent::Image { id: "i".into() };
+    let errors = [
+        store.start(&run).await.err(),
+        store.end(id, &end_completed()).await.err(),
+        store.get(id).await.err(),
+        store.runs_of(PROJECT, "ED-1").await.err(),
+        store.open().await.err(),
+        store.event(id, 1, &event).await.err(),
+        store.events(id).await.err(),
+        store.call(id, &plain_call()).await.err(),
+        store.calls(id).await.err(),
+        store.pr("o/n", 1, &story("ED-1"), id).await.err(),
+        store.pr_for("o/n", 1).await.err(),
+        store.pr_state("o/n", 1, PrState::Open).await.err(),
+        seen.get(PROJECT, "k").await.err(),
+        seen.set(PROJECT, "k", "h").await.err(),
+    ];
+    for error in errors {
+        assert!(matches!(error, Some(loom_store::StoreError::Database(_))));
+    }
+    db.drop_db().await.unwrap();
+}
