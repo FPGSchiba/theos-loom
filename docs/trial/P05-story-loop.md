@@ -40,7 +40,7 @@ without a scope, it merged on 4 Dec 2026, and #44 merged after it.
 | Cost (API-equivalent) | |
 | Wall time | 4 Dec 2026 afternoon (stopped by the weekly usage limit during B8), 9 Dec 2026 evening; paused at Jann's request with B8 in progress |
 | Plan gaps raised | none so far; rulings 1–9 in the SDD ledger (task order, Linux tests via CI, scope names, B12 split, decider context gets the brief, no-database run lookup errors) |
-| Plan changes allowed | |
+| Plan changes allowed | Decision 0048 (What exists), folded in by the refinement session on 9 Dec 2026. Implementation question: kit 1.1.0 was already merged and tagged, so which version carries 0048's text? Jann: 1.2.0 (9 Dec 2026). |
 
 Fork PR (kit 1.1.0): https://github.com/FPGSchiba/bmad-method/pull/2, merged by Jann 4 Dec 2026; tag `kit-v1.1.0`.
 
