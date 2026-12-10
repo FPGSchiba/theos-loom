@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use loom::decider_socket::{RunSocket, serve_run};
+use loom::decider_socket::{MAX_LINE, RunSocket, serve_run};
 use loom_core::decider::{
     BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
 };
@@ -184,8 +184,9 @@ struct Served {
     _dir: tempfile::TempDir,
 }
 
-/// Serves a run with `decider`; the run is in the store only when `started`.
-async fn serve(decider: Arc<dyn Decider>, started: bool) -> Res<Served> {
+/// Serves a run with `decider`; the run is in the store only when `started`, and the decider
+/// is told its clone only when `with_work`.
+async fn serve(decider: Arc<dyn Decider>, started: bool, with_work: bool) -> Res<Served> {
     let db = TestDb::create().await?;
     let store = RunStore::new(db.pool().clone());
     let run = RunId::new();
@@ -200,7 +201,7 @@ async fn serve(decider: Arc<dyn Decider>, started: bool) -> Res<Served> {
         project: "theos".into(),
         item: story(),
         run: Some(run),
-        work: Some(clone.path().to_owned()),
+        work: with_work.then(|| clone.path().to_owned()),
         brief: Some(brief(run)),
     };
     let cancel = CancellationToken::new();
@@ -267,7 +268,7 @@ fn error_of(value: &Value) -> Res<String> {
 // AC: TU-05.3
 #[tokio::test]
 async fn a_question_and_an_approval_are_decided_by_kind_and_recorded_with_head() -> Res<()> {
-    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let served = serve(Arc::new(StandIn::default()), true, true).await?;
     let mut client = Client::connect(&served.socket).await?;
 
     let answered = reply_of(&client.ask(&question()).await?)?;
@@ -297,7 +298,7 @@ async fn a_question_and_an_approval_are_decided_by_kind_and_recorded_with_head()
 
 #[tokio::test]
 async fn bad_json_gets_an_error_is_recorded_and_the_connection_keeps_serving() -> Res<()> {
-    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let served = serve(Arc::new(StandIn::default()), true, true).await?;
     let mut client = Client::connect(&served.socket).await?;
 
     let bad = client.send("{not json").await?;
@@ -321,7 +322,7 @@ async fn bad_json_gets_an_error_is_recorded_and_the_connection_keeps_serving() -
 
 #[tokio::test]
 async fn a_decider_error_is_an_error_reply_recorded_and_the_server_keeps_serving() -> Res<()> {
-    let served = serve(Arc::new(Failing), true).await?;
+    let served = serve(Arc::new(Failing), true, true).await?;
 
     let first = Client::connect(&served.socket)
         .await?
@@ -353,7 +354,7 @@ async fn a_decider_error_is_an_error_reply_recorded_and_the_server_keeps_serving
 
 #[tokio::test]
 async fn a_call_after_cancel_gets_an_error_and_is_recorded() -> Res<()> {
-    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let served = serve(Arc::new(StandIn::default()), true, true).await?;
     let mut client = Client::connect(&served.socket).await?;
     assert!(client.ask(&question()).await?.get("reply").is_some());
 
@@ -377,7 +378,7 @@ async fn a_call_after_cancel_gets_an_error_and_is_recorded() -> Res<()> {
 #[tokio::test]
 async fn a_call_that_cannot_be_recorded_gets_an_error_and_the_server_keeps_serving() -> Res<()> {
     // The run is not in the store, so recording its calls fails.
-    let served = serve(Arc::new(StandIn::default()), false).await?;
+    let served = serve(Arc::new(StandIn::default()), false, true).await?;
 
     let first = Client::connect(&served.socket)
         .await?
@@ -436,13 +437,17 @@ async fn call_shim(
         .call_tool(CallToolRequestParams::new("ask_decider").with_arguments(arguments))
         .await?;
     client.cancel().await?;
+    // The shim ends by itself once the client closes the session (and so writes its coverage
+    // profile in full, which a kill would cut short).
+    let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await??;
+    assert!(status.success(), "the shim ended with {status}");
     Ok((tools, result))
 }
 
 // AC: TU-05.3
 #[tokio::test]
 async fn the_shim_lists_ask_decider_forwards_a_call_and_logs_it() -> Res<()> {
-    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let served = serve(Arc::new(StandIn::default()), true, true).await?;
     let (work, _) = clone()?;
     let log = work.path().join(".git/loom/ask-decider.jsonl");
 
@@ -486,5 +491,87 @@ async fn the_shim_returns_and_logs_an_error_when_the_socket_is_gone() -> Res<()>
     assert_eq!(entries[0].ask, question());
     assert!(entries[0].reply.is_none());
     assert!(entries[0].error.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_line_that_is_too_long_gets_an_error_is_recorded_and_the_next_is_served() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true, true).await?;
+    let mut client = Client::connect(&served.socket).await?;
+
+    let long = client.send(&"x".repeat(MAX_LINE + 1)).await?;
+    let good = client.ask(&question()).await?;
+
+    assert!(error_of(&long)?.contains("longer than"), "{long}");
+    assert_eq!(reply_of(&good)?.answer, ANSWER);
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].reply.is_none() && calls[0].error.is_some());
+    assert_eq!(calls[0].head, served.head);
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_without_a_clone_to_read_head_from_gets_an_error_and_is_recorded() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true, false).await?;
+
+    let reply = Client::connect(&served.socket)
+        .await?
+        .ask(&question())
+        .await?;
+
+    assert!(error_of(&reply)?.contains("HEAD"), "{reply}");
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].reply.is_none());
+    assert_eq!(calls[0].head, "");
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+/// A socket whose server answers each connection with `answer` (nothing when empty) and closes.
+fn answering(dir: &Path, answer: &'static str) -> Res<PathBuf> {
+    let socket = dir.join("odd.sock");
+    let listener = UnixListener::bind(&socket)?;
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            let _ = BufReader::new(read).read_line(&mut line).await;
+            let _ = write.write_all(answer.as_bytes()).await;
+        }
+    });
+    Ok(socket)
+}
+
+#[tokio::test]
+async fn the_shim_returns_an_error_for_no_reply_and_for_a_reply_it_cannot_read() -> Res<()> {
+    let (work, _) = clone()?;
+    let log = work.path().join(".git/loom/ask-decider.jsonl");
+    let dir = tempfile::tempdir()?;
+    let silent_dir = tempfile::tempdir()?;
+    let garbled = answering(dir.path(), "nonsense\n")?;
+    let silent = answering(silent_dir.path(), "")?;
+
+    let (_, unreadable) = call_shim(&garbled, &log, &question()).await?;
+    let (_, closed) = call_shim(&silent, &log, &question()).await?;
+
+    assert_eq!(unreadable.is_error, Some(true), "{unreadable:?}");
+    assert_eq!(closed.is_error, Some(true), "{closed:?}");
+    let errors: Vec<String> = decider_log::read(work.path())?
+        .into_iter()
+        .filter_map(|entry| entry.error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors[0].contains("cannot read the decider's reply"),
+        "{errors:?}"
+    );
+    assert!(errors[1].contains("without a reply"), "{errors:?}");
     Ok(())
 }
