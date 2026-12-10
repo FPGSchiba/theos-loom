@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use loom::verdict::{Approval, Check, Evidence, PrFacts, PrView, Report, verdict};
+use loom::verdict::{Approval, Check, Evidence, GhCli, PrFacts, PrView, Report, verdict};
 use loom_core::decider::BoxFuture;
 use loom_core::kit::{
     AskDecider, AskKind, BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, DecidedBy,
@@ -582,5 +582,33 @@ async fn a_brief_of_another_role_is_an_error() -> TestResult {
     )
     .await;
     assert!(matches!(got, Err(CheckError::RoleMismatch { .. })));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_base_branch_the_clone_does_not_have_is_an_error_not_a_finding() -> TestResult {
+    let b = branch(&both_tags(), &good_message)?;
+    let brief = brief(Role::Implementer, &[b.run]);
+    let mut facts = pr_facts(GOOD_TITLE, &body(b.run), "");
+    facts.base = "gone".into();
+    let got = verdict(
+        Role::Implementer,
+        &brief,
+        b.dir.path(),
+        &no_evidence(),
+        &FakePr(Some(facts)),
+    )
+    .await;
+    assert!(matches!(got, Err(CheckError::Git(_))), "{got:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_gh_cli_finds_no_pull_request_in_a_directory_that_is_no_repo() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    // `gh` may be missing or may refuse a directory that is no repository: either is an error,
+    // never a pull request.
+    let got = GhCli.pr(dir.path()).await;
+    assert!(!matches!(got, Ok(Some(_))), "{got:?}");
     Ok(())
 }

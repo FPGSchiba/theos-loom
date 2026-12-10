@@ -217,6 +217,69 @@ fn check_exits_1_for_a_refiner_whose_plan_was_not_approved() -> TestResult {
     Ok(())
 }
 
+// AC: TU-05.3
+#[test]
+fn check_takes_the_answered_count_from_the_flag() -> TestResult {
+    let dir = refined(&format!(
+        "# Plan
+- ED-12.1 {CRITERION}
+"
+    ))?;
+    let brief = write_brief(dir.path())?;
+    let out = loom()
+        .args([
+            "kit",
+            "check",
+            "--role",
+            "refiner",
+            "--answered",
+            "4",
+            "--brief",
+        ])
+        .arg(&brief)
+        .arg("--work")
+        .arg(dir.path())
+        .output()?;
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout)?,
+        "fail: the decisions section lists 0 entries but 4 questions were answered
+"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_stop_hook_blocks_a_refiner_whose_plan_was_not_approved() -> TestResult {
+    let dir = refined(&format!(
+        "# Plan
+- ED-12.1 {CRITERION}
+"
+    ))?;
+    fs::remove_file(dir.path().join(".git/loom/ask-decider.jsonl"))?;
+    approve(dir.path(), &["design.md"])?;
+    let brief = write_brief(dir.path())?;
+    let mut child = loom()
+        .args(["kit", "hook", "stop"])
+        .env(ENV_ROLE, "refiner")
+        .env("LOOM_BRIEF", &brief)
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().ok_or("no stdin")?.write_all(b"{}")?;
+    let out = child.wait_with_output()?;
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(json["decision"], "block", "{json}");
+    assert!(
+        json["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("plan.md is not approved")),
+        "{json}"
+    );
+    Ok(())
+}
+
 // AC: TU-04.6
 #[test]
 fn check_exits_2_for_an_unreadable_brief() -> TestResult {

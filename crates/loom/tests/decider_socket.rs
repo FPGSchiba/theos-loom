@@ -497,6 +497,25 @@ async fn the_shim_returns_and_logs_an_error_when_the_socket_is_gone() -> Res<()>
 }
 
 #[tokio::test]
+async fn a_log_outside_any_git_directory_is_written_with_an_empty_head() -> Res<()> {
+    let dir = tempfile::tempdir()?;
+    let log = dir.path().join("loom").join("ask-decider.jsonl");
+    let gone = dir.path().join("no.sock");
+
+    let (_, result) = call_shim(&gone, &log, &question()).await?;
+
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let text = std::fs::read_to_string(&log)?;
+    let entry: LogEntry = serde_json::from_str(text.trim())?;
+    assert_eq!(
+        entry.head, "",
+        "the shim cannot name a head outside a git directory"
+    );
+    assert!(entry.error.is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_line_that_is_too_long_gets_an_error_is_recorded_and_the_next_is_served() -> Res<()> {
     let served = serve(Arc::new(StandIn::default()), true, true).await?;
     let mut client = Client::connect(&served.socket).await?;
