@@ -4,21 +4,32 @@
 //! tagged at `HEAD`; the pull request gives title and body; the brief gives the story, its
 //! criteria and the story's runs. The rules themselves are P06's.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use loom_core::kit::Brief;
 use loom_gate::GateError;
 use loom_gate::contract::{LocalPr, StoryCriterion, head_tag_ids, judge_local};
 use loom_gate::ports::RunRecord;
-use loom_gate::repo::Checkout;
+use loom_gate::repo::{Checkout, CommitInfo};
 use loom_gate::report::{RuleId, RuleResult, Verdict};
 use loom_run::check::CheckError;
 
 use super::pr::PrFacts;
 use super::report::{Check, Finding};
 
-fn git(e: &GateError) -> CheckError {
-    CheckError::Git(e.to_string())
+/// What the clone says of the branch: its head, its commits since the merge base with
+/// `origin/<base>` (no merges) and the criterion ids tagged at the head.
+async fn clone_facts(
+    work: &Path,
+    base: &str,
+) -> Result<(String, Vec<CommitInfo>, BTreeSet<String>), GateError> {
+    let clone = Checkout::at(work);
+    let head = clone.resolve("HEAD").await?;
+    let merge_base = clone.merge_base("HEAD", &format!("origin/{base}")).await?;
+    let commits = clone.commits(&merge_base, &head).await?;
+    let tagged = head_tag_ids(&clone, &head).await?;
+    Ok((head, commits, tagged))
 }
 
 /// The findings of R4 and R8 for the pull request `pr` of the branch in `work`.
@@ -31,14 +42,9 @@ pub(super) async fn findings(
         .story
         .as_ref()
         .ok_or(CheckError::MissingField { field: "story" })?;
-    let clone = Checkout::at(work);
-    let head = clone.resolve("HEAD").await.map_err(|e| git(&e))?;
-    let base = clone
-        .merge_base("HEAD", &format!("origin/{}", pr.base))
+    let (head, commits, tagged) = clone_facts(work, &pr.base)
         .await
-        .map_err(|e| git(&e))?;
-    let commits = clone.commits(&base, &head).await.map_err(|e| git(&e))?;
-    let tagged = head_tag_ids(&clone, &head).await.map_err(|e| git(&e))?;
+        .map_err(|e| CheckError::Git(e.to_string()))?;
     let results = judge_local(LocalPr {
         number: pr.number,
         title: pr.title.clone(),
