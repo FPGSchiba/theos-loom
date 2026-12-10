@@ -1,0 +1,98 @@
+//! A fake `gh` CLI for `loom`'s tests (spec R-f, R-n, R-o, R-p). Test tooling, not shipped code.
+//!
+//! Cargo builds it as the example `fake_gh` (see `crates/loom/Cargo.toml`); tests start it through
+//! `Gh::with_program`. It does nothing but record and serve:
+//!
+//! - **Call log**: when `FAKE_GH_LOG` names a file, each call appends one JSON line
+//!   `{"argv": [..], "cwd": "<dir>", "env_keys": [..], "gh_token": "<value>"|null}`. `argv`
+//!   excludes the program name; `env_keys` are the sorted names of the variables whose name starts
+//!   with `FAKE_` or is `GH_TOKEN` (never other values); `gh_token` is the `GH_TOKEN` value.
+//! - **PR state**: when `FAKE_GH_STATE` names a file, it holds one JSON object that maps a PR
+//!   number as a string (or `"current"`, the PR of the checked-out branch) to what
+//!   `gh pr view --json number,state,title,body,headRefName,headRefOid,baseRefName` prints. The
+//!   `pr view [<number>]` command prints that entry; with no entry it prints
+//!   `no pull requests found for branch` to stderr and exits 1.
+//! - `pr create` prints `https://github.com/o/r/pull/<n>` with `n` = `FAKE_GH_CREATE_NUMBER`
+//!   (default 42), as `gh` does.
+//! - Every other command (`pr edit`, `pr close`, `pr merge`, ...) exits 0 silently.
+//! - `FAKE_GH_FAIL=1` makes every command exit 1 after printing `fake gh failure` and the value of
+//!   `GH_TOKEN` to stderr (to prove the caller scrubs it).
+
+use std::io::Write;
+use std::process::ExitCode;
+
+use serde_json::{Value, json};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    record(&args);
+    if std::env::var("FAKE_GH_FAIL").is_ok_and(|v| v == "1") {
+        let token = std::env::var("GH_TOKEN").unwrap_or_default();
+        return fail(&format!("fake gh failure {token}"));
+    }
+    match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
+        (Some("pr"), Some("view")) => view(&args),
+        (Some("pr"), Some("create")) => {
+            let n = std::env::var("FAKE_GH_CREATE_NUMBER").unwrap_or_else(|_| "42".into());
+            out(&format!("https://github.com/o/r/pull/{n}"))
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+fn record(args: &[String]) {
+    let Ok(path) = std::env::var("FAKE_GH_LOG") else {
+        return;
+    };
+    let mut keys: Vec<String> = std::env::vars()
+        .map(|(k, _)| k)
+        .filter(|k| k.starts_with("FAKE_") || k == "GH_TOKEN")
+        .collect();
+    keys.sort();
+    let line = json!({
+        "argv": args,
+        "cwd": std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+        "env_keys": keys,
+        "gh_token": std::env::var("GH_TOKEN").ok(),
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        // Nothing more can be done when the log is gone.
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn out(text: &str) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    // Nothing more can be done when stdout is gone.
+    let _ = writeln!(stdout, "{text}");
+    ExitCode::SUCCESS
+}
+
+fn fail(message: &str) -> ExitCode {
+    // Nothing more can be done when stderr is gone.
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+    ExitCode::from(1)
+}
+
+fn view(args: &[String]) -> ExitCode {
+    let key = args
+        .get(2)
+        .filter(|a| !a.starts_with('-'))
+        .map_or("current", String::as_str);
+    let state: Value = std::env::var("FAKE_GH_STATE")
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    match state.get(key) {
+        Some(pr) => out(&pr.to_string()),
+        None => fail("no pull requests found for branch"),
+    }
+}

@@ -12,6 +12,7 @@ pub mod decider_socket;
 pub mod gate_config;
 pub mod gate_deps;
 pub mod gate_target;
+pub mod github;
 pub mod run_lookup;
 pub mod state_sync;
 pub mod verdict;

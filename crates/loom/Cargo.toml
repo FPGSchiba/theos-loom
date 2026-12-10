@@ -14,6 +14,11 @@ workspace = true
 # Named crash points (`fail`), compiled in only for tests.
 failpoints = ["dep:fail", "fail/failpoints", "loom-store/failpoints"]
 
+# A fake `gh` for the tests (`tests/support/fake_gh.rs`); Cargo builds it with the tests.
+[[example]]
+name = "fake_gh"
+path = "tests/support/fake_gh.rs"
+
 [dependencies]
 fail = { workspace = true, optional = true }
 loom-gate = { path = "../loom-gate" }

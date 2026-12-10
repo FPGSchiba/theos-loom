@@ -7,6 +7,9 @@ use serde::Deserialize;
 
 use super::CheckError;
 
+/// The `--json` fields of `gh pr view` that [`PrView`] reads.
+pub const PR_JSON_FIELDS: &str = "number,state,title,body,headRefName,headRefOid,baseRefName";
+
 /// What `gh pr view --json number,state,title,body,headRefName,headRefOid,baseRefName` prints.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct PrView {
@@ -38,12 +41,7 @@ pub struct PrView {
 pub fn pr_view(work: &Path) -> Result<Option<PrView>, CheckError> {
     let out = Command::new("gh")
         .current_dir(work)
-        .args([
-            "pr",
-            "view",
-            "--json",
-            "number,state,title,body,headRefName,headRefOid,baseRefName",
-        ])
+        .args(["pr", "view", "--json", PR_JSON_FIELDS])
         .output()
         .map_err(|e| CheckError::Gh(format!("cannot start gh: {e}")))?;
     let stderr = String::from_utf8_lossy(&out.stderr);

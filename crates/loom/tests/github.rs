@@ -1,0 +1,222 @@
+//! `loom::github::Gh` against the fake `gh` (`tests/support/fake_gh.rs`; its file formats are
+//! documented there). No AC of its own.
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+
+use loom::github::{Gh, GithubError};
+use loom::verdict::PrView;
+use serde_json::{Value, json};
+
+const TOKEN: &str = "ghp_secret-value-123";
+const VAR: &str = "LOOM_TEST_GH_TOKEN_B10";
+
+fn fake_gh() -> PathBuf {
+    let exe = std::env::current_exe().expect("the test binary's path");
+    let profile = exe
+        .parent()
+        .and_then(Path::parent)
+        .expect("the test binary lives in <target>/<profile>/deps");
+    let path = profile
+        .join("examples")
+        .join(format!("fake_gh{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.is_file(),
+        "the fake gh is not built at {}; build it with `cargo build -p loom --example fake_gh`",
+        path.display()
+    );
+    path
+}
+
+fn same_dir(a: &str, b: &Path) -> bool {
+    std::fs::canonicalize(a).expect("a") == std::fs::canonicalize(b).expect("b")
+}
+
+struct Setup {
+    dir: tempfile::TempDir,
+    gh: Gh,
+}
+
+impl Setup {
+    /// A `Gh` whose token variable holds `TOKEN`, with the fake's files in `dir`.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let log = dir.path().join("calls.jsonl");
+        let state = dir.path().join("state.json");
+        let gh = Gh::new(VAR)
+            .with_program(fake_gh())
+            .with_env_source(|name| (name == VAR).then(|| TOKEN.to_owned()))
+            .with_env("FAKE_GH_LOG", log.display().to_string())
+            .with_env("FAKE_GH_STATE", state.display().to_string());
+        Self { dir, gh }
+    }
+
+    fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.gh = self.gh.with_env(name, value);
+        self
+    }
+
+    fn state(&self, value: &Value) {
+        std::fs::write(self.dir.path().join("state.json"), value.to_string()).expect("state");
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("a JSON line"))
+            .collect()
+    }
+
+    fn last_argv(&self) -> Vec<String> {
+        let calls = self.calls();
+        let last = calls.last().expect("a recorded call");
+        serde_json::from_value(last["argv"].clone()).expect("argv")
+    }
+}
+
+fn pr_json(number: u64, state: &str) -> Value {
+    json!({"number": number, "state": state, "title": "t", "body": "b",
+           "headRefName": "loom/x", "headRefOid": "abc123", "baseRefName": "main"})
+}
+
+#[tokio::test]
+async fn create_returns_the_number() {
+    let s = Setup::new().with_env("FAKE_GH_CREATE_NUMBER", "17");
+    let n =
+        s.gh.create(s.dir.path(), "main", "loom/slice-E1", "feat: slice", "body")
+            .await
+            .expect("create");
+    assert_eq!(n, 17);
+    assert_eq!(
+        s.last_argv(),
+        [
+            "pr",
+            "create",
+            "--base",
+            "main",
+            "--head",
+            "loom/slice-E1",
+            "--title",
+            "feat: slice",
+            "--body",
+            "body"
+        ]
+    );
+    let cwd = s.calls()[0]["cwd"].as_str().expect("cwd").to_owned();
+    assert!(same_dir(&cwd, s.dir.path()));
+}
+
+#[tokio::test]
+async fn view_parses_the_facts() {
+    let s = Setup::new();
+    s.state(&json!({"7": pr_json(7, "MERGED")}));
+    let facts = s.gh.view("o/r", 7).await.expect("view");
+    assert_eq!(facts.number, 7);
+    assert_eq!(facts.state, "MERGED");
+    assert_eq!(facts.head, "abc123");
+    assert_eq!(facts.title, "t");
+    assert_eq!(facts.body, "b");
+    let argv = s.last_argv();
+    assert_eq!(&argv[..5], ["pr", "view", "7", "--repo", "o/r"]);
+    assert_eq!(argv[5], "--json");
+}
+
+#[tokio::test]
+async fn edit_close_and_merge_issue_the_expected_commands() {
+    let s = Setup::new();
+    s.gh.edit_body("o/r", 7, "new body").await.expect("edit");
+    assert_eq!(
+        s.last_argv(),
+        ["pr", "edit", "7", "--repo", "o/r", "--body", "new body"]
+    );
+    s.gh.close("o/r", 7, "run R1 failed").await.expect("close");
+    assert_eq!(
+        s.last_argv(),
+        [
+            "pr",
+            "close",
+            "7",
+            "--repo",
+            "o/r",
+            "--comment",
+            "run R1 failed"
+        ]
+    );
+    s.gh.merge_squash("o/r", 7).await.expect("merge");
+    assert_eq!(
+        s.last_argv(),
+        ["pr", "merge", "7", "--repo", "o/r", "--squash"]
+    );
+}
+
+#[tokio::test]
+async fn the_token_is_passed_as_gh_token_and_never_recorded_in_arguments() {
+    let s = Setup::new();
+    s.state(&json!({"7": pr_json(7, "OPEN")}));
+    s.gh.view("o/r", 7).await.expect("view");
+    s.gh.edit_body("o/r", 7, "b").await.expect("edit");
+    for call in s.calls() {
+        assert_eq!(call["gh_token"], TOKEN);
+        let argv = call["argv"].to_string();
+        assert!(!argv.contains(TOKEN), "token in argv: {argv}");
+        assert!(!argv.contains(VAR), "variable name in argv: {argv}");
+    }
+    assert!(!format!("{:?}", s.gh).contains(TOKEN));
+}
+
+#[tokio::test]
+async fn the_token_is_read_from_the_named_process_variable() {
+    // `PATH` is set in every test process; no test may set a variable (`unsafe`).
+    let dir = tempfile::tempdir().expect("dir");
+    let log = dir.path().join("calls.jsonl");
+    let gh = Gh::new("PATH")
+        .with_program(fake_gh())
+        .with_env("FAKE_GH_LOG", log.display().to_string());
+    gh.merge_squash("o/r", 1).await.expect("merge");
+    let line = std::fs::read_to_string(&log).expect("log");
+    let call: Value = serde_json::from_str(line.lines().next().expect("a call")).expect("json");
+    assert_eq!(call["gh_token"], std::env::var("PATH").expect("PATH"));
+}
+
+#[tokio::test]
+async fn a_missing_token_variable_is_its_own_error() {
+    let gh = Gh::new("LOOM_TEST_GH_TOKEN_B10_UNSET").with_program(fake_gh());
+    let err = gh.merge_squash("o/r", 1).await.expect_err("no token");
+    assert!(
+        matches!(&err, GithubError::MissingToken { var } if var == "LOOM_TEST_GH_TOKEN_B10_UNSET"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_gh_is_a_typed_error_naming_the_command_without_the_token() {
+    let s = Setup::new().with_env("FAKE_GH_FAIL", "1");
+    let err = s.gh.merge_squash("o/r", 7).await.expect_err("fails");
+    match &err {
+        GithubError::Failed {
+            command, stderr, ..
+        } => {
+            assert_eq!(command, "gh pr merge");
+            assert!(stderr.contains("fake gh failure"), "{stderr}");
+        }
+        other => panic!("wrong error: {other:?}"),
+    }
+    for text in [err.to_string(), format!("{err:?}")] {
+        assert!(!text.contains(TOKEN), "token leaked: {text}");
+        assert!(text.contains("gh pr merge"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn the_verdict_client_finds_the_pr_of_the_checked_out_branch() {
+    let s = Setup::new();
+    let work = tempfile::tempdir().expect("work");
+    assert!(s.gh.pr(work.path()).await.expect("none").is_none());
+    s.state(&json!({"current": pr_json(9, "OPEN")}));
+    let facts = s.gh.pr(work.path()).await.expect("pr").expect("a pr");
+    assert_eq!(facts.number, 9);
+    let call = s.calls().pop().expect("call");
+    assert_eq!(call["gh_token"], TOKEN);
+    assert!(same_dir(call["cwd"].as_str().expect("cwd"), work.path()));
+}
