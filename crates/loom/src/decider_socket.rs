@@ -259,7 +259,7 @@ mod tests {
             outcome: Outcome::Answered,
             answer: "a".into(),
             reasons: vec![],
-            decided_by: DecidedBy::StandIn,
+            decided_by: DecidedBy::Decider,
         };
         let text = serde_json::to_value(Response::Reply(reply)).expect("serialize");
         assert_eq!(text["reply"]["answer"], "a");
