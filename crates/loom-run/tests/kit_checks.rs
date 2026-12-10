@@ -92,8 +92,9 @@ fn plan_text(eol: &str) -> String {
     lines.join("\n").replace('\n', eol)
 }
 
-/// A design with an empty decisions section.
-const DESIGN: &str = "# Design\n\n## Decisions during refinement\n\nNone.\n";
+/// A design with a what-exists section and an empty decisions section.
+const DESIGN: &str =
+    "# Design\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\nNone.\n";
 
 /// A repo with a committed design and plan at the given paths.
 fn refined(design: &str, plan: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
@@ -252,10 +253,10 @@ fn design_failures(
 #[test]
 fn refiner_fails_a_design_without_the_decisions_heading() -> TestResult {
     for design in [
-        "# Design\n",
-        "# Design\n\n## Decisions\n- a\n",
-        "# Design\n\n### Decisions during refinement\n- a\n",
-        "# Design\n\n```\n## Decisions during refinement\n```\n",
+        "# Design\n\n## What exists\n\nThe crate x.\n\n",
+        "# Design\n\n## What exists\n\nThe crate x.\n\n## Decisions\n- a\n",
+        "# Design\n\n## What exists\n\nThe crate x.\n\n### Decisions during refinement\n- a\n",
+        "# Design\n\n## What exists\n\nThe crate x.\n\n```\n## Decisions during refinement\n```\n",
     ] {
         assert_eq!(
             design_failures(design, Some(0))?,
@@ -269,7 +270,7 @@ fn refiner_fails_a_design_without_the_decisions_heading() -> TestResult {
 // AC: TU-05.3
 #[test]
 fn refiner_fails_a_section_with_fewer_entries_than_answered() -> TestResult {
-    let design = "# D\n\n## Decisions during refinement\n\n- one\n  - nested\n- two\n\n## Next\n- x\n- y\n- z\n";
+    let design = "# D\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\n- one\n  - nested\n- two\n\n## Next\n- x\n- y\n- z\n";
     assert_eq!(
         design_failures(design, Some(3))?,
         ["the decisions section lists 2 entries but 3 questions were answered"]
@@ -280,15 +281,54 @@ fn refiner_fails_a_section_with_fewer_entries_than_answered() -> TestResult {
 // AC: TU-05.3
 #[test]
 fn refiner_passes_when_the_section_lists_every_answered_question() -> TestResult {
-    let design = "# D\n\n## Decisions during refinement\n\n1. one\n2. two\n\n## Next\n";
+    let design = "# D\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\n1. one\n2. two\n\n## Next\n";
     let none: [String; 0] = [];
     assert_eq!(design_failures(design, Some(2))?, none);
     assert_eq!(design_failures(design, Some(0))?, none);
     // More entries than answers is fine; so is a list at the end of the file.
     assert_eq!(
-        design_failures("## Decisions during refinement\n* a\n* b\n", Some(1))?,
+        design_failures(
+            "## What exists\n\nThe crate x.\n\n## Decisions during refinement\n* a\n* b\n",
+            Some(1)
+        )?,
         none
     );
+    Ok(())
+}
+
+const WHAT_FAIL: &str = "design lacks the section `## What exists`";
+const WHAT_EMPTY: &str = "the section `## What exists` is empty";
+const DECISIONS_OK: &str = "## Decisions during refinement\n\nNone.\n";
+
+#[test]
+fn refiner_fails_a_design_without_a_what_exists_section() -> TestResult {
+    for design in [
+        format!("# Design\n\n{DECISIONS_OK}"),
+        format!("# Design\n\n## What exist\nx\n\n{DECISIONS_OK}"),
+        format!("# Design\n\n### What exists\nx\n\n{DECISIONS_OK}"),
+        format!("# Design\n\n```\n## What exists\nx\n```\n\n{DECISIONS_OK}"),
+    ] {
+        assert_eq!(design_failures(&design, Some(0))?, [WHAT_FAIL], "{design}");
+    }
+    Ok(())
+}
+
+#[test]
+fn refiner_fails_an_empty_what_exists_section() -> TestResult {
+    for design in [
+        format!("# Design\n\n## What exists\n\n   \n\n{DECISIONS_OK}"),
+        format!("# Design\n\n{DECISIONS_OK}\n## What exists\n"),
+    ] {
+        assert_eq!(design_failures(&design, Some(0))?, [WHAT_EMPTY], "{design}");
+    }
+    Ok(())
+}
+
+#[test]
+fn refiner_passes_a_filled_what_exists_section() -> TestResult {
+    let design = format!("# Design\n\n{DECISIONS_OK}\n## What exists\n- `loom_core::kit`\n");
+    let none: [String; 0] = [];
+    assert_eq!(design_failures(&design, Some(0))?, none);
     Ok(())
 }
 

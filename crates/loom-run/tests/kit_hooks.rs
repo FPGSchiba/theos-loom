@@ -117,7 +117,8 @@ fn context(stdout: &str) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 /// A design that passes the refiner check's decisions rule with no answered question.
-const DESIGN: &str = "# Design\n\n## Decisions during refinement\n\nNone.\n";
+const DESIGN: &str =
+    "# Design\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\nNone.\n";
 
 const ROLES: [Role; 3] = [Role::Slicer, Role::Refiner, Role::Implementer];
 

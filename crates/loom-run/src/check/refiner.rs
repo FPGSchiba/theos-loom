@@ -9,6 +9,7 @@
 //!
 //! The design also holds the section `## Decisions during refinement` (R-l), with at least as many
 //! list entries as the decider answered questions: the count, not the wording ([`decisions`]).
+//! It also holds a non-empty `## What exists` section (decision 0048, [`what_exists`]).
 
 use std::fs;
 use std::path::Path;
@@ -19,6 +20,8 @@ use super::{CheckError, Failure, Report, git, safe_path};
 use crate::decider_log;
 
 mod decisions;
+mod section;
+mod what_exists;
 
 pub(super) fn check(
     brief: &Brief,
@@ -64,9 +67,13 @@ pub(super) fn check(
             Some(count) => count,
             None => decider_log::answered(work).map_err(CheckError::DeciderLog)?,
         };
-        if let Some(what) = decisions::finding(&text, answered) {
-            report.failures.push(Failure::new(what));
-        }
+        let findings = [
+            decisions::finding(&text, answered),
+            what_exists::finding(&text),
+        ];
+        report
+            .failures
+            .extend(findings.into_iter().flatten().map(Failure::new));
     }
     if plan_file.is_file() {
         let text = fs::read_to_string(&plan_file).map_err(|source| CheckError::Io {

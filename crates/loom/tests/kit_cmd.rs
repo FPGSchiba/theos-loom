@@ -62,7 +62,7 @@ fn refined(plan: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> 
     git(root, &["config", "commit.gpgsign", "false"])?;
     fs::write(
         root.join("design.md"),
-        "# Design\n\n## Decisions during refinement\n\nNone.\n",
+        "# Design\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\nNone.\n",
     )?;
     fs::write(root.join("plan.md"), plan)?;
     git(root, &["add", "-A"])?;

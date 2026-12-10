@@ -34,6 +34,8 @@ pub const BRIEF_FORMAT: u32 = 2;
 pub const PLAN_ROOT: &str = "/plan";
 /// The heading of the refiner's section that lists the decisions made during refinement.
 pub const DECISIONS_HEADING: &str = "## Decisions during refinement";
+/// The heading of the design's section that names what already exists and is used (decision 0048).
+pub const WHAT_EXISTS_HEADING: &str = "## What exists";
 
 /// The JSON Schemas of the contract, by name: `brief`, `ask-decider`, `decider-reply`.
 #[must_use]
@@ -77,6 +79,7 @@ mod tests {
             assert!(text.contains(field), "{field}");
         }
         assert_eq!(DECISIONS_HEADING, "## Decisions during refinement");
+        assert_eq!(WHAT_EXISTS_HEADING, "## What exists");
     }
 
     #[test]
