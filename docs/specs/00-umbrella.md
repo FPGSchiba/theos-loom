@@ -1,6 +1,6 @@
 # theos-loom — umbrella spec
 
-Status: approved by Jann · version 11 · 27 Nov 2026 (version 1, the same day: first draft;
+Status: approved by Jann · version 12 · 27 Nov 2026 (version 1, the same day: first draft;
 version 2 adds epic slicing and the two-phase story run: refinement, then a fresh implementation;
 version 3 adds the board, story and epic pages, and short summaries: §7 item 0, P20;
 version 4 adds a manual trial and a two-stage build; version 5 removes the review brake again
@@ -15,7 +15,10 @@ version 10, 1 Dec 2026, lets Loom push compliance stories, makes R6's rules data
 automatic repair of drift for later: §2.1, §3.2, §6.2, §6.3, §11, §12, decisions 0034–0036;
 version 11, 3 Dec 2026, keeps the stand-in decider in tests only and makes Loom v1.0.0 all 20
 phases, with Loom building the rest of itself before the editor joins: TU-05, §9, §10, §11, §12,
-decision 0043)
+decision 0043; version 12, 9 Dec 2026, adds P21: the decider coordinates workers and keeps the
+architecture spine under nine quality points, and every worker uses what exists: §1.1, §3.2, §4,
+§5.1, §5.3, T11, §9, decisions 0047 and 0048; and a red PR gets a fix run, failures shared with
+main are fixed once: TU-07.6, decision 0049)
 Repo: `FPGSchiba/theos-loom`. A loom weaves many threads in parallel into one fabric.
 Owner of architecture: Jann · Built by: Claude Code with superpowers
 
@@ -60,7 +63,8 @@ Loom is built for **many projects** from the start. Theos is the first.
   follow-up stories as PRs he merges.
 - Not a multi-user product. One user (Jann), one Claude subscription, one home server
   (constraint T2).
-- Not a chat with the agents.
+- Not a chat with the agents. Workers settling details with each other through the decider is
+  coordination, not a chat (§5.1, P21).
 - No creative content. Per project, the directives say which content agents may never touch.
   For Theos that means lore, design concepts, world content and art (R7 in §6.2, O8).
 
@@ -208,7 +212,9 @@ lines (`R<n>`). A story's **ACs** are its numbered criteria. Priority is the bui
   straight to `main` only in those two: `_state/` mirrors, and new decision records (append-only,
   never edited); and one exception: a **compliance story** (§6.3) is pushed as a new file into the
   component's `backlog/`, never over an existing file. Like a sliced story it stays Loom's until
-  Jann edits it (decision 0035). Everything else Loom wants in the planning repo (follow-up story drafts, a
+  Jann edits it (decision 0035). The second exception: a change to an initiative's architecture
+  spine that passes P21's rules (nine quality points, fresh reviewers, never-cross lines) is a PR
+  that Loom merges, and lands in Jann's review queue (decision 0047). Everything else Loom wants in the planning repo (follow-up story drafts, a
   proposed directive or check text) goes as a **PR that Jann merges**. So T11 holds: Loom never
   changes his files without his merge.
 - Status a person sets: draft (no `loom` key), `loom: ready`, `loom: paused`, and the BMad PO's
@@ -278,6 +284,11 @@ lines (`R<n>`). A story's **ACs** are its numbered criteria. Priority is the bui
   - Finishing is always a PR with auto-merge, unless it touches a protected path.
   - Every decider answer given during an epic is stored and offered to later runs of the same
     epic, so the same question isn't asked twice.
+- **Use what exists** (decision 0048). Every worker researches what exists (standards, tools,
+  libraries, state of the art) before it designs, and uses it unless the design states why not.
+  The refiner's design names, for each part, what it uses, with sources, or why custom work is
+  needed, and its check fails without that. The implementer asks the decider before building its
+  own version of something the plan didn't foresee.
 - **Pinning.** Each component names its kit version in `component.toml`. The version shows on
   every run in the activity log, so a failure can be traced to the kit that was in use.
 
@@ -290,7 +301,9 @@ lines (`R<n>`). A story's **ACs** are its numbered criteria. Priority is the bui
 Intake of an epic. Review of a slicing PR. Questions during brainstorming, and approval of a
 refiner's design and plan. A blocker raised by a worker. A review loop that hit its cap. A main branch
 that turned red after a merge. A free-text command (§7, item 4). A conflict ruling between two implementers.
-Turning Jann's review flags into proposed directives or checks.
+Turning Jann's review flags into proposed directives or checks. A question between running
+stories, the merge order of PRs that depend on each other, and changes to the architecture spine
+(P21, decision 0047).
 
 ### 5.2 Briefing (always included, built by code)
 
@@ -312,6 +325,8 @@ Turning Jann's review flags into proposed directives or checks.
 - **Read-only tools** through an MCP server that Loom runs: `state_query`, `search`,
   `read_file` (planning and component repos), `run_log`, `pr_status`. Nothing in this toolset can
   change anything.
+- **The decider's only writes** (P21) go through Loom's service, never through these tools: a
+  number for a decision record or a story key, a ruling, and a spine change PR under P21's rules.
 
 ### 5.4 Deciding and escalating
 
@@ -501,7 +516,8 @@ component. The default is a self-hosted ntfy topic (my call).
 - **T10** Escalations never contain internal numbering (§5.4).
 - **T11** No worker, reviewer or decider run weakens a gate or posts a Loom check (only the App
   does, T4a). Loom never merges a PR that touches a protected path without `loom-approval`, and
-  never edits Jann's planning files. Moves Jann makes on the board are his own edits (§3.2).
+  never edits Jann's planning files, except the spine changes of P21's rules, merged as PRs that
+  land in his review queue (§3.2). Moves Jann makes on the board are his own edits (§3.2).
 - **T12** Every AC below has at least one test tagged with its id. Loom's own repo meets the
   repo contract (§6.2), with theos-editor's gate as the model.
 - **T13** The engineering directives of theos-editor's `CLAUDE.md` (maintainability first, use
@@ -541,6 +557,7 @@ Slices say what Jann can do once their phases are merged.
 | P18 | Onboarding toolkit | S6 | P06, P09 |
 | P19 | Deployment on the home server | S6 | P05 |
 | P20 | Board, story and epic pages | S5 | P13, P14 |
+| P21 | Coordination and spine upkeep | S4 | P07, P11, P12, P15 |
 
 **Build order.** Loom is built in stages. Each starts only if the one before earns it
 (decision 0043).
@@ -550,9 +567,9 @@ Slices say what Jann can do once their phases are merged.
    both builds Loom and is the test of whether the loop's output is good enough. Loom has no
    stand-in decider in production: its server starts no worker until P11 has merged.
 2. **Stage 2: Loom builds the rest of itself.** With a real decider, budgets and a safe merge, Loom
-   becomes its own first component and builds P09 and P13–P20 through its own loop. Its runs are
+   becomes its own first component and builds P09 and P13–P21 through its own loop. Its runs are
    the trial's numbers from here on.
-3. **Loom v1.0.0, then the editor.** Loom is v1.0.0 when all 20 phases have merged. Only then is
+3. **Loom v1.0.0, then the editor.** Loom is v1.0.0 when all 21 phases have merged. Only then is
    the editor onboarded (O1–O6, O9): full functionality first, no shortcuts to onboard it sooner.
 4. **The engine and Tower of Theos** (O7, O8), once the editor runs well.
 
@@ -680,6 +697,10 @@ so a story can pass refinement without input.
   protected paths gets `needs-jann` and waits.
 - TU-07.4 A red default branch after a merge triggers R11 within one poll interval.
 - TU-07.5 Every merge is added to the review queue with its risk score.
+- TU-07.6 A PR whose checks fail gets a fix run with the failing check's log, and its review loop
+  starts only once CI is green. A check that fails the same way on the default branch is not the
+  PR's: Loom opens one fix for the default branch, holds the affected PRs without counting it
+  against them, and reruns their checks after the fix merges.
 
 ### P08 · Scheduler and budget
 
@@ -837,6 +858,35 @@ so a story can pass refinement without input.
 - TU-20.7 A summary is at most 60 words, plain words, and passes the plain-words check of
   TU-12.4.
 
+### P21 · Coordination and spine upkeep
+
+**TU-21 Settling what lies between stories** (decision 0047)
+- TU-21.1 Decision numbers and story keys handed out by Loom's service are unique per project
+  under concurrent runs (property test). A clash between two branches is renumbered in the branch
+  that merges second, with its references.
+- TU-21.2 A worker's question about another running story reaches the decider. It answers from
+  that story's approved design and plan, or asks the running worker and returns its answer. The
+  exchange is stored as a ruling linked to both stories.
+- TU-21.3 When two ready PRs overlap, or one's story reads what another's writes, the decider sets
+  their merge order and the merge pipeline follows it (scripted scenario).
+- TU-21.4 A spine proposal answers each of the ordered quality points read from the planning repo
+  (by default: fits the vision and directives, no workaround, generalizable, one source of truth,
+  uses what exists, enforceable, cheap to undo or a higher bar, as small as it can be while
+  general, traceable in plain words). A proposal that misses one fails validation.
+- TU-21.5 Fresh read-only reviewer runs that didn't write the proposal judge it, as many as the
+  autonomy table requires. A "no" on the first or second point rejects it, any other "no" returns
+  it for rework, and it merges only when every required reviewer agrees.
+- TU-21.6 A proposal that touches the never-cross list (vision, directives, an epic's scope and
+  criteria, forbidden and protected paths, the gate, and what Jann lists) escalates to Jann and
+  never merges (tested for each kind).
+- TU-21.7 The autonomy table lives in `loom.toml` with strict defaults: tightening or completing,
+  and widening inside one component, need one reviewer; widening across components, and changes
+  that are hard to undo, need two independent reviewers. A report shows how past spine decisions
+  would have gone at other settings; Loom never changes the settings itself.
+- TU-21.8 An approved spine change is a planning-repo PR that Loom merges, with a decision record
+  (kind `ruling`) holding the points, the verdicts and the sources. It enters the review queue
+  ranked by risk, and *flag* and *revert* work on it.
+
 ---
 
 ## 10. Onboarding Theos (work outside the build)
@@ -917,7 +967,7 @@ Decided by Claude, not by Jann. Each can be overruled with a one-line change.
 - **Jann answers the refiner's questions himself during the trial**, in the decider's place, so
   his answers seed the first decision records and directives (O0).
 - **Staged build.** Loom builds itself first, by hand and then through its own loop, and is v1.0.0
-  only with all 20 phases; then the editor joins (decision 0043). The engine and Tower of
+  only with all its phases (21 since decision 0047); then the editor joins (decision 0043). The engine and Tower of
   Theos come only in stage 3: the engine's GPU code is the hardest to check automatically, and
   Tower of Theos' game logic waits on designs that mostly don't exist yet (§9).
 - **Approval of protected changes** happens in the cockpit, and the App posts `loom-approval`.
