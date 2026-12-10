@@ -14,3 +14,4 @@ pub mod gate_deps;
 pub mod gate_target;
 pub mod run_lookup;
 pub mod state_sync;
+pub mod verdict;

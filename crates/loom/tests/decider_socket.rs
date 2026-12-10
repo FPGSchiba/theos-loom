@@ -448,7 +448,7 @@ async fn call_shim(
 #[tokio::test]
 async fn the_shim_lists_ask_decider_forwards_a_call_and_logs_it() -> Res<()> {
     let served = serve(Arc::new(StandIn::default()), true, true).await?;
-    let (work, _) = clone()?;
+    let (work, head) = clone()?;
     let log = work.path().join(".git/loom/ask-decider.jsonl");
 
     let (tools, result) = call_shim(&served.socket, &log, &question()).await?;
@@ -464,9 +464,11 @@ async fn the_shim_lists_ask_decider_forwards_a_call_and_logs_it() -> Res<()> {
         serde_json::from_value(result.structured_content.ok_or("no structured content")?)?;
     assert_eq!(reply.outcome, Outcome::Answered);
     assert_eq!(reply.answer, ANSWER);
+    let logged = decider_log::read(work.path())?;
+    // The shim also records the clone's head; the clone here has a commit.
     assert_eq!(
-        decider_log::read(work.path())?,
-        vec![LogEntry::replied(question(), reply.clone())]
+        logged,
+        vec![LogEntry::replied(question(), reply.clone()).with_head(head)]
     );
     let calls = served.store.calls(served.run).await?;
     assert_eq!(calls.len(), 1);

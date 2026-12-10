@@ -22,6 +22,10 @@ pub struct LogEntry {
     /// Why the call failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The clone's `HEAD` when the call came; empty when the shim could not tell. An approval
+    /// holds only while its document did not change since this commit (spec R-v).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head: String,
 }
 
 impl LogEntry {
@@ -32,6 +36,7 @@ impl LogEntry {
             ask,
             reply: Some(reply),
             error: None,
+            head: String::new(),
         }
     }
 
@@ -42,7 +47,15 @@ impl LogEntry {
             ask,
             reply: None,
             error: Some(error),
+            head: String::new(),
         }
+    }
+
+    /// This entry with the clone's `HEAD` at the time of the call.
+    #[must_use]
+    pub fn with_head(mut self, head: String) -> Self {
+        self.head = head;
+        self
     }
 
     /// Whether this is a question that got a reply (not an approval request, not a failure).

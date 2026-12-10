@@ -14,9 +14,9 @@ mod pre_tool_use;
 mod session_start;
 mod stop;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use loom_core::kit::Role;
+use loom_core::kit::{Brief, Role};
 
 /// A hook event the kit handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,9 +73,32 @@ pub fn unusable(event: Event, reason: &str) -> HookOutput {
     }
 }
 
+/// The end-of-run check the Stop hook runs: the failures of the work of `role` in the work tree
+/// against its brief (empty when it passes), or why the check could not be made.
+pub type EndCheck<'a> = &'a dyn Fn(Role, &Brief, &Path) -> Result<Vec<String>, String>;
+
+/// P04's own end-of-run check ([`crate::check::run`]), which counts the answers in the clone's log.
+fn role_check(role: Role, brief: &Brief, work: &Path) -> Result<Vec<String>, String> {
+    crate::check::run(role, brief, work, None)
+        .map(|report| report.failures.into_iter().map(|f| f.what).collect())
+        .map_err(|e| e.to_string())
+}
+
 /// Handles one hook call: `stdin` is the hook JSON the CLI sent.
 #[must_use]
 pub fn handle(event: Event, env: &HookEnv, stdin: &str) -> HookOutput {
+    handle_with(event, env, stdin, &role_check)
+}
+
+/// [`handle`] with the Stop hook's end-of-run check given: the `loom` binary passes the combined
+/// verdict, which needs `loom-gate` and so lives above this crate.
+#[must_use]
+pub fn handle_with(
+    event: Event,
+    env: &HookEnv,
+    stdin: &str,
+    end_check: EndCheck<'_>,
+) -> HookOutput {
     let Some(role) = env.role else {
         return HookOutput::empty();
     };
@@ -85,7 +108,7 @@ pub fn handle(event: Event, env: &HookEnv, stdin: &str) -> HookOutput {
         Event::SessionStart => session_start::run(role, env, &input),
         Event::PreToolUse => pre_tool_use::run(role, env, &input, &work),
         Event::PostToolUse => post_tool_use::run(role, env, &input, &work),
-        Event::Stop => stop::run(role, env, &input, &work),
+        Event::Stop => stop::run(role, env, &input, &work, end_check),
     }
 }
 

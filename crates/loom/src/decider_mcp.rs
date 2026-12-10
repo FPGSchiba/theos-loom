@@ -83,7 +83,8 @@ impl Shim {
         let entry = match &result {
             Ok(reply) => LogEntry::replied(ask, reply.clone()),
             Err(error) => LogEntry::failed(ask, error.clone()),
-        };
+        }
+        .with_head(clone_head(&self.log));
         if let Err(e) = decider_log::append_to(&self.log, &entry) {
             tracing::warn!(
                 "cannot append to the ask-decider log {}: {e}",
@@ -108,6 +109,23 @@ impl ServerHandler for Shim {
             ..ListToolsResult::default()
         }))
     }
+}
+
+/// The clone's `HEAD`, asked of git from the log's directory (inside the clone's git directory);
+/// empty when git cannot say, which an approval check then reads as "no known head".
+fn clone_head(log: &Path) -> String {
+    let Some(dir) = log.parent() else {
+        return String::new();
+    };
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default()
 }
 
 /// Sends `ask` over the socket at `socket` and reads the reply; every failure is its text.

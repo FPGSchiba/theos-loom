@@ -5,6 +5,7 @@
 //! sends the report as the check run `loom-contract` through Loom's GitHub App.
 
 mod input;
+mod local;
 mod post;
 mod summary;
 
@@ -13,6 +14,7 @@ use crate::report::{Report, RuleId, RuleResult};
 pub use crate::plan_criteria::StoryCriterion;
 pub use crate::rules::contract::CONTRACT_RULES;
 pub use input::{ContractInput, PlanFacts, build_input};
+pub use local::{LocalPr, judge_local};
 pub use post::{CHECK_NAME, post, to_check_run};
 pub use summary::{SUMMARY_CAP, cap_summary};
 

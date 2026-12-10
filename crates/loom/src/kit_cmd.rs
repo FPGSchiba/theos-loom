@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
+use loom::verdict::{self, Evidence, GhCli, Report};
 use loom_core::kit::{Brief, ENV_BRIEF, ENV_ROLE, Role};
-use loom_run::check::Report;
 use loom_run::hook::{self, Event, HookEnv};
 
 use crate::plan_cmd::{FINDINGS, OK, UNREADABLE};
@@ -142,7 +142,13 @@ fn hook_text(
         plugin_root: env::var_os("CLAUDE_PLUGIN_ROOT").map(PathBuf::from),
         work,
     };
-    hook::handle(event, &hook_env, &String::from_utf8_lossy(&input)).stdout
+    hook::handle_with(
+        event,
+        &hook_env,
+        &String::from_utf8_lossy(&input),
+        &end_check,
+    )
+    .stdout
 }
 
 fn check(
@@ -160,7 +166,7 @@ fn check(
             return Ok(UNREADABLE);
         }
     };
-    match loom_run::check::run(role, &brief, work, answered) {
+    match verdict_of(role, &brief, work, answered) {
         Ok(report) => print_report(&report, out),
         Err(e) => {
             writeln!(err, "loom: {e}")?;
@@ -169,7 +175,34 @@ fn check(
     }
 }
 
-/// Prints a role check's failures and notes; the exit code is `FINDINGS` when there are failures.
+/// The verdict of the run in the clone `work`: the decider's evidence is the clone's ask-decider
+/// log, `answered` replacing its count of answered questions, and the pull request comes from `gh`.
+fn verdict_of(
+    role: Role,
+    brief: &Brief,
+    work: &Path,
+    answered: Option<usize>,
+) -> Result<Report, String> {
+    let mut evidence = Evidence::from_log(work).map_err(|e| e.to_string())?;
+    if let Some(count) = answered {
+        evidence.answered = count;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start a runtime: {e}"))?;
+    runtime
+        .block_on(verdict::verdict(role, brief, work, &evidence, &GhCli))
+        .map_err(|e| e.to_string())
+}
+
+/// The Stop hook's end-of-run check: the failures of [`verdict_of`].
+fn end_check(role: Role, brief: &Brief, work: &Path) -> Result<Vec<String>, String> {
+    verdict_of(role, brief, work, None)
+        .map(|report| report.failures.into_iter().map(|f| f.what).collect())
+}
+
+/// Prints the verdict's failures and notes; the exit code is `FINDINGS` when there are failures.
 fn print_report(report: &Report, out: &mut impl Write) -> Result<u8> {
     for failure in &report.failures {
         writeln!(out, "fail: {}", failure.what)?;
@@ -244,7 +277,7 @@ fn write_schemas(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 mod tests {
     use std::ffi::OsString;
 
-    use loom_run::check::Failure;
+    use loom::verdict::{Check, Finding};
 
     use super::*;
 
@@ -357,7 +390,8 @@ mod tests {
         );
         let mut failing = Vec::new();
         let report = Report {
-            failures: vec![Failure {
+            failures: vec![Finding {
+                check: Check::Role,
                 what: "no plan".to_owned(),
             }],
             notes: Vec::new(),
