@@ -4,16 +4,14 @@
 //! tagged at `HEAD`; the pull request gives title and body; the brief gives the story, its
 //! criteria and the story's runs. The rules themselves are P06's.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use loom_core::kit::Brief;
 use loom_gate::GateError;
-use loom_gate::contract::{LocalPr, StoryCriterion, judge_local};
+use loom_gate::contract::{LocalPr, StoryCriterion, head_tag_ids, judge_local};
 use loom_gate::ports::RunRecord;
 use loom_gate::repo::Checkout;
 use loom_gate::report::{RuleId, RuleResult, Verdict};
-use loom_gate::tags::scan_tags;
 use loom_run::check::CheckError;
 
 use super::pr::PrFacts;
@@ -40,12 +38,7 @@ pub(super) async fn findings(
         .await
         .map_err(|e| git(&e))?;
     let commits = clone.commits(&base, &head).await.map_err(|e| git(&e))?;
-    let mut tagged = BTreeSet::new();
-    for path in clone.files(&head).await.map_err(|e| git(&e))? {
-        if let Some(bytes) = clone.read(&head, &path).await.map_err(|e| git(&e))? {
-            tagged.extend(scan_tags(&path, &bytes).into_iter().flat_map(|t| t.ids));
-        }
-    }
+    let tagged = head_tag_ids(&clone, &head).await.map_err(|e| git(&e))?;
     let results = judge_local(LocalPr {
         number: pr.number,
         title: pr.title.clone(),

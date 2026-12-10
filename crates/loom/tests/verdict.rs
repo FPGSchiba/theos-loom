@@ -100,6 +100,7 @@ fn pr_facts(title: &str, body: &str, head: &str) -> PrFacts {
         state: "OPEN".into(),
         title: title.into(),
         body: body.into(),
+        head_ref_name: "phase/x".into(),
         head: head.into(),
         base: "main".into(),
     }

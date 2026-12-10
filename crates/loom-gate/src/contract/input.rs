@@ -214,7 +214,10 @@ async fn changed_file_tags(
 }
 
 /// Every criterion id tagged in the tracked files of `head`.
-async fn head_tag_ids(checkout: &Checkout, head: &str) -> Result<BTreeSet<String>, GateError> {
+///
+/// # Errors
+/// [`GateError`] when git fails.
+pub async fn head_tag_ids(checkout: &Checkout, head: &str) -> Result<BTreeSet<String>, GateError> {
     let mut ids = BTreeSet::new();
     for path in checkout.files(head).await? {
         if let Some(bytes) = checkout.read(head, &path).await? {

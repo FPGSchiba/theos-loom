@@ -434,6 +434,7 @@ fn pr(state: &str) -> impl Fn(&Path) -> Result<Option<PrView>, CheckError> {
         Ok(Some(PrView {
             state: state.clone(),
             head_ref_name: "phase/x".into(),
+            ..PrView::default()
         }))
     }
 }

@@ -183,7 +183,13 @@ fn verdict_of(
     work: &Path,
     answered: Option<usize>,
 ) -> Result<Report, String> {
-    let mut evidence = Evidence::from_log(work).map_err(|e| e.to_string())?;
+    // Only the refiner's verdict reads the decider's evidence: a corrupt log cannot fail the
+    // others.
+    let mut evidence = if role == Role::Refiner {
+        Evidence::from_log(work).map_err(|e| e.to_string())?
+    } else {
+        Evidence::default()
+    };
     if let Some(count) = answered {
         evidence.answered = count;
     }

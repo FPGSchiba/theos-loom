@@ -42,12 +42,7 @@ pub async fn verdict(
         Role::Refiner | Role::Slicer => None,
     };
     let seen = facts.clone();
-    let lookup = move |_: &Path| {
-        Ok(seen.clone().map(|p| check::PrView {
-            state: p.state,
-            head_ref_name: String::new(),
-        }))
-    };
+    let lookup = move |_: &Path| Ok(seen.clone());
     let base = check::run_with(role, brief, work, Some(evidence.answered), &lookup)?;
     let mut report = Report {
         failures: base

@@ -7,21 +7,43 @@ use serde::Deserialize;
 
 use super::CheckError;
 
-/// What `gh pr view --json state,headRefName` prints.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What `gh pr view --json number,state,title,body,headRefName,headRefOid,baseRefName` prints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct PrView {
+    /// The number.
+    pub number: u64,
     /// `OPEN`, `CLOSED` or `MERGED`.
     pub state: String,
+    /// The title.
+    pub title: String,
+    /// The body.
+    pub body: String,
     /// The branch the pull request is from.
+    #[serde(rename = "headRefName")]
     pub head_ref_name: String,
+    /// The head commit.
+    #[serde(rename = "headRefOid")]
+    pub head: String,
+    /// The base branch.
+    #[serde(rename = "baseRefName")]
+    pub base: String,
 }
 
-/// Runs `gh pr view` in `work`; `None` when the branch has no pull request.
-pub(super) fn pr_view(work: &Path) -> Result<Option<PrView>, CheckError> {
+/// Runs `gh pr view` in `work`; `None` when the branch has no pull request. The one runner of
+/// `gh pr view`: P04's implementer check and the verdict both use it. It blocks on the process.
+///
+/// # Errors
+///
+/// [`CheckError::Gh`] when `gh` does not run or its output is not what was asked for.
+pub fn pr_view(work: &Path) -> Result<Option<PrView>, CheckError> {
     let out = Command::new("gh")
         .current_dir(work)
-        .args(["pr", "view", "--json", "state,headRefName"])
+        .args([
+            "pr",
+            "view",
+            "--json",
+            "number,state,title,body,headRefName,headRefOid,baseRefName",
+        ])
         .output()
         .map_err(|e| CheckError::Gh(format!("cannot start gh: {e}")))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -44,12 +66,17 @@ mod tests {
 
     #[test]
     fn reads_the_json_gh_prints() {
-        let got = parse(r#"{"headRefName":"phase/x","state":"OPEN"}"#);
+        let json = r#"{"number":7,"state":"OPEN","title":"t","body":"b","headRefName":"phase/x","headRefOid":"abc","baseRefName":"main"}"#;
         assert_eq!(
-            got.ok(),
+            parse(json).ok(),
             Some(PrView {
+                number: 7,
                 state: "OPEN".into(),
-                head_ref_name: "phase/x".into()
+                title: "t".into(),
+                body: "b".into(),
+                head_ref_name: "phase/x".into(),
+                head: "abc".into(),
+                base: "main".into(),
             })
         );
         assert!(parse("not json").is_err());
