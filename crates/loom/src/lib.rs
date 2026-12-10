@@ -9,10 +9,12 @@ pub mod contract_cmd;
 pub mod decider_mcp;
 #[cfg(unix)]
 pub mod decider_socket;
+pub mod facts;
 pub mod gate_config;
 pub mod gate_deps;
 pub mod gate_target;
 pub mod github;
+pub mod poll;
 pub mod run_lookup;
 pub mod state_sync;
 pub mod verdict;

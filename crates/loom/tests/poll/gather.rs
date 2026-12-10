@@ -1,0 +1,765 @@
+//! `gather`: the facts of a pass from a real poll and a throwaway PostgreSQL.
+
+use std::collections::HashSet;
+
+use loom::facts::{GatherInput, Stores, gather};
+use loom::poll::{Poll, PollConfig, Poller, clone_path};
+use loom::verdict::{Check, Finding, Report};
+use loom_core::component::{ComponentRef, ComponentStatus, PauseCause};
+use loom_core::decider::{IntakeVerdict, SlicingVerdict};
+use loom_core::kit::{
+    AskDecider, AskKind, BRIEF_FORMAT, Brief, DecidedBy, DeciderReply, Outcome, PLAN_ROOT, Role,
+};
+use loom_core::reconcile::{
+    Facts, Mark, NotCounted, PrState, RunOutcome, SlicingMode, Step, next_steps,
+};
+use loom_core::run::{RunId, StopCause};
+use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, ItemStatus, StoryState};
+use loom_store::component::{PauseChange, PauseRequest};
+use loom_store::runs::{DeciderCall, NewRun, PrState as Stored, RunEnd, RunInputs};
+use loom_store::state::{MoveRequest, Target};
+use loom_store::testing::TestDb;
+use time::{Duration, OffsetDateTime};
+
+use crate::common::TestError;
+use crate::planning::{ADD, CLEAR, EPIC, Planning, REMOVE, WISHLIST};
+
+type TestResult = Result<(), TestError>;
+
+const REPO: &str = "jann/planning";
+
+/// The planning repo, a poller on it and a database with every store.
+struct Env {
+    world: Planning,
+    db: TestDb,
+    stores: Stores,
+    poller: Poller,
+    started: OffsetDateTime,
+}
+
+impl Env {
+    async fn new() -> Result<Env, TestError> {
+        let world = Planning::new()?;
+        let db = TestDb::create().await?;
+        let stores = Stores::new(db.pool());
+        let poller = Poller::new(PollConfig {
+            project: "shop".into(),
+            remote: world.remote(),
+            branch: "main".into(),
+            clone: clone_path(world.data()),
+        });
+        Ok(Env {
+            world,
+            db,
+            stores,
+            poller,
+            started: OffsetDateTime::now_utc() - Duration::hours(1),
+        })
+    }
+
+    async fn facts_of(&self, poll: &Poll, running: &HashSet<RunId>) -> Result<Facts, TestError> {
+        let input = GatherInput {
+            poll,
+            project: "shop",
+            planning_repo: REPO,
+            running_here: running,
+            server_started: self.started,
+            max_runs: 1,
+            now: 1_000,
+        };
+        Ok(gather(&self.stores, &input).await?)
+    }
+
+    async fn facts(&self) -> Result<Facts, TestError> {
+        let poll = self.poller.poll().await?;
+        self.facts_of(&poll, &HashSet::new()).await
+    }
+
+    async fn finish(self) -> TestResult {
+        self.db.drop_db().await?;
+        Ok(())
+    }
+
+    async fn go(&self, of: &ItemRef, to: Target, once: &str) -> TestResult {
+        self.stores
+            .state
+            .apply(&MoveRequest {
+                item: of.clone(),
+                to,
+                actor: Actor::Loom,
+                cause: Cause::Scripted { note: "t".into() },
+                idempotency_key: once.into(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Moves a story through `states`, one after the other.
+    async fn walk(&self, of: &ItemRef, states: &[StoryState]) -> TestResult {
+        for (n, state) in states.iter().enumerate() {
+            let once = format!("{}-{n}-{state:?}", of.key);
+            self.go(of, Target::Story(*state), &once).await?;
+        }
+        Ok(())
+    }
+}
+
+fn epic() -> ItemRef {
+    ItemRef {
+        project: "shop".into(),
+        kind: ItemKind::Epic,
+        key: "SH-1".into(),
+        component: "web".into(),
+        epic: None,
+    }
+}
+
+fn story(key: &str) -> ItemRef {
+    ItemRef {
+        project: "shop".into(),
+        kind: ItemKind::Story,
+        key: key.into(),
+        component: "web".into(),
+        epic: (key != "SH-5").then(|| "SH-1".to_owned()),
+    }
+}
+
+/// The facts of the item with this key. A macro, so that the `expect` sits in the test.
+macro_rules! item {
+    ($facts:expr, $key:expr) => {
+        $facts
+            .items
+            .iter()
+            .find(|i| i.item.key == $key)
+            .expect("the item is in the facts")
+    };
+}
+
+fn hash_of(poll: &Poll, key: &str) -> String {
+    poll.items
+        .iter()
+        .find(|p| p.item.key == key)
+        .map(|p| p.hash.clone())
+        .unwrap_or_default()
+}
+
+fn new_run(item: &ItemRef, role: Role, attempt: u8) -> NewRun {
+    let id = RunId::new();
+    NewRun {
+        id,
+        item: item.clone(),
+        role,
+        attempt,
+        kit_ref: "v1".into(),
+        kit_version: "1.2.0".into(),
+        branch: format!("loom/{}", item.key),
+        base_commit: "base".into(),
+        inputs: RunInputs {
+            prompt: "go".into(),
+            brief: Brief {
+                format: BRIEF_FORMAT,
+                role,
+                run_id: id,
+                story_runs: vec![id],
+                plan_root: PLAN_ROOT.into(),
+                story: None,
+                design_path: None,
+                plan_path: None,
+                output_dir: None,
+                epic: None,
+                decider_tool: "mcp__loom__ask_decider".into(),
+            },
+            mounts: vec![],
+        },
+    }
+}
+
+fn end(cause: StopCause, verdict: Option<&Report>) -> RunEnd {
+    RunEnd {
+        ended_at: OffsetDateTime::now_utc(),
+        stop_cause: cause,
+        verdict: verdict.and_then(|r| serde_json::to_value(r).ok()),
+        cli_version: None,
+        image_id: None,
+        head_commit: None,
+    }
+}
+
+fn escalation() -> DeciderCall {
+    DeciderCall {
+        seq: 1,
+        ask: AskDecider {
+            kind: AskKind::Question,
+            question: "which?".into(),
+            context: "c".into(),
+            options: vec![],
+            recommendation: None,
+            reason: None,
+            document: None,
+        },
+        reply: Some(DeciderReply {
+            outcome: Outcome::Escalated,
+            answer: "ask Jann".into(),
+            reasons: vec![],
+            decided_by: DecidedBy::Decider,
+        }),
+        error: None,
+        head: "h".into(),
+        at: OffsetDateTime::now_utc(),
+    }
+}
+
+fn passing() -> Report {
+    Report::default()
+}
+
+fn failing() -> Report {
+    Report {
+        failures: vec![Finding {
+            check: Check::Role,
+            what: "the push is missing".into(),
+        }],
+        notes: vec![],
+    }
+}
+
+#[tokio::test]
+async fn every_item_of_the_poll_is_a_fact_and_a_new_item_is_changed_until_it_is_seen() -> TestResult
+{
+    let env = Env::new().await?;
+    let poll = env.poller.poll().await?;
+    let facts = env.facts_of(&poll, &HashSet::new()).await?;
+    assert_eq!(facts.items.len(), 5);
+    assert_eq!((facts.max_runs, facts.now, facts.running), (1, 1_000, 0));
+    assert!(!facts.auth_failed);
+    for fact in &facts.items {
+        assert_eq!(fact.status, None, "{}", fact.item.key);
+        assert!(fact.changed, "{}", fact.item.key);
+        assert_eq!(fact.component, ComponentStatus::Active);
+        assert_eq!(fact.runs.len(), 0);
+        assert_eq!(fact.pr, None);
+        assert_eq!(fact.intake, None);
+    }
+    assert_eq!(item!(&facts, "SH-1").mark, Mark::Ready);
+    assert_eq!(item!(&facts, "SH-1").slicing, SlicingMode::Auto);
+
+    env.stores
+        .seen
+        .set("shop", "SH-5", &hash_of(&poll, "SH-5"))
+        .await?;
+    let facts = env.facts_of(&poll, &HashSet::new()).await?;
+    assert!(!item!(&facts, "SH-5").changed);
+    assert!(item!(&facts, "SH-3").changed);
+
+    // The planning repo changes: the story is changed again, the others are not.
+    let text = env
+        .world
+        .read(WISHLIST)?
+        .replace("Keep a wishlist", "Keep wishlists");
+    env.world.write(WISHLIST, &text)?;
+    env.world.push("docs: reword")?;
+    env.stores
+        .seen
+        .set("shop", "SH-3", &hash_of(&poll, "SH-3"))
+        .await?;
+    let facts = env.facts().await?;
+    assert!(item!(&facts, "SH-5").changed);
+    assert!(!item!(&facts, "SH-3").changed);
+    env.finish().await
+}
+
+#[tokio::test]
+async fn the_facts_feed_the_reconciler_new_ready_items_enter_intake() -> TestResult {
+    let env = Env::new().await?;
+    let facts = env.facts().await?;
+    let steps = next_steps(&facts);
+    assert!(
+        steps.contains(&Step::IntakeEpic { epic: epic() }),
+        "{steps:#?}"
+    );
+    assert!(
+        steps.contains(&Step::IntakeStory {
+            story: story("SH-5")
+        }),
+        "{steps:#?}"
+    );
+    env.finish().await
+}
+
+#[tokio::test]
+async fn a_story_waits_for_its_dependencies_until_they_are_merged() -> TestResult {
+    let env = Env::new().await?;
+    let text = env.world.read(CLEAR)?.replace(
+        "loom: ready",
+        "loom: ready\nafter: [story-add, story-remove]",
+    );
+    env.world.write(CLEAR, &text)?;
+    env.world.push("docs: dependencies")?;
+    let facts = env.facts().await?;
+    assert_eq!(item!(&facts, "SH-4").waits_for, ["SH-2", "SH-3"]);
+    assert_eq!(item!(&facts, "SH-2").waits_for, Vec::<String>::new());
+    assert_eq!(item!(&facts, "SH-1").waits_for, Vec::<String>::new());
+
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    env.go(&epic(), Target::Epic(EpicState::Active), "e2")
+        .await?;
+    let to_merged = [
+        StoryState::Queued,
+        StoryState::Refining,
+        StoryState::Refined,
+        StoryState::Implementing,
+        StoryState::InReview,
+        StoryState::Merged,
+    ];
+    env.walk(&story("SH-2"), &to_merged).await?;
+    env.walk(&story("SH-3"), &to_merged[..5]).await?;
+    let facts = env.facts().await?;
+    // Merged is done; in review is not.
+    assert_eq!(item!(&facts, "SH-4").waits_for, ["SH-3"]);
+    env.walk(&story("SH-3"), &[StoryState::Merged]).await?;
+    let facts = env.facts().await?;
+    assert_eq!(item!(&facts, "SH-4").waits_for, Vec::<String>::new());
+    assert_eq!(
+        item!(&facts, "SH-2").status.map(ItemStatus::name),
+        Some("merged")
+    );
+    env.finish().await
+}
+
+#[tokio::test]
+async fn compliance_and_the_component_status_are_gathered() -> TestResult {
+    let env = Env::new().await?;
+    let text = env
+        .world
+        .read(WISHLIST)?
+        .replace("loom: ready", "loom: ready\norigin: compliance");
+    env.world.write(WISHLIST, &text)?;
+    env.world.push("docs: compliance story")?;
+    env.stores
+        .components
+        .change(&PauseRequest {
+            component: ComponentRef {
+                project: "shop".into(),
+                component: "web".into(),
+            },
+            change: PauseChange::Pause(PauseCause::Jann),
+            actor: Actor::Jann,
+            idempotency_key: "p1".into(),
+        })
+        .await?;
+    let facts = env.facts().await?;
+    assert!(item!(&facts, "SH-5").compliance);
+    assert!(!item!(&facts, "SH-2").compliance);
+    assert_eq!(
+        item!(&facts, "SH-2").component,
+        ComponentStatus::Paused {
+            causes: vec![PauseCause::Jann]
+        }
+    );
+    env.finish().await
+}
+
+#[tokio::test]
+async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-2");
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    env.go(&epic(), Target::Epic(EpicState::Active), "e2")
+        .await?;
+    env.walk(&target, &[StoryState::Queued]).await?;
+    let runs = &env.stores.runs;
+
+    let passed = new_run(&target, Role::Refiner, 1);
+    let failed = new_run(&target, Role::Refiner, 2);
+    let limited = new_run(&target, Role::Implementer, 1);
+    let escalated = new_run(&target, Role::Implementer, 1);
+    let alive = new_run(&target, Role::Implementer, 1);
+    let left = new_run(&target, Role::Implementer, 1);
+    for run in [&passed, &failed, &limited, &escalated, &alive, &left] {
+        runs.start(run).await?;
+    }
+    runs.end(passed.id, &end(StopCause::Completed, Some(&passing())))
+        .await?;
+    runs.end(failed.id, &end(StopCause::Completed, Some(&failing())))
+        .await?;
+    runs.end(
+        limited.id,
+        &end(
+            StopCause::RateLimited {
+                resets_at: Some(5_000),
+            },
+            None,
+        ),
+    )
+    .await?;
+    runs.end(escalated.id, &end(StopCause::Completed, Some(&passing())))
+        .await?;
+    runs.call(escalated.id, &escalation()).await?;
+
+    let poll = env.poller.poll().await?;
+    let running = HashSet::from([alive.id]);
+    let facts = env.facts_of(&poll, &running).await?;
+    let got = &item!(&facts, "SH-2").runs;
+    let outcomes: Vec<(RunOutcome, u8)> =
+        got.iter().map(|r| (r.outcome.clone(), r.attempt)).collect();
+    assert_eq!(
+        got.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![
+            passed.id,
+            failed.id,
+            limited.id,
+            escalated.id,
+            alive.id,
+            left.id
+        ]
+    );
+    assert_eq!(
+        outcomes,
+        vec![
+            (RunOutcome::Passed, 1),
+            (
+                RunOutcome::Failed {
+                    note: "Loom's check of the run failed".into()
+                },
+                2
+            ),
+            (
+                RunOutcome::NotCounted {
+                    why: NotCounted::RateLimited {
+                        resets_at: Some(5_000)
+                    }
+                },
+                1
+            ),
+            (RunOutcome::Escalated, 1),
+            (RunOutcome::Running, 1),
+            (
+                RunOutcome::NotCounted {
+                    why: NotCounted::Interrupted
+                },
+                1
+            ),
+        ]
+    );
+    assert_eq!(got[0].role, Role::Refiner);
+    // One run runs in this server.
+    assert_eq!(facts.running, 1);
+    assert!(!facts.auth_failed);
+    env.finish().await
+}
+
+#[tokio::test]
+async fn a_run_that_ended_without_a_verdict_did_not_pass() -> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-5");
+    env.walk(&target, &[StoryState::Queued]).await?;
+    let run = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&run).await?;
+    env.stores
+        .runs
+        .end(run.id, &end(StopCause::Completed, None))
+        .await?;
+    let facts = env.facts().await?;
+    assert!(matches!(
+        item!(&facts, "SH-5").runs[0].outcome,
+        RunOutcome::Failed { .. }
+    ));
+    env.finish().await
+}
+
+#[tokio::test]
+async fn auth_failed_counts_only_when_a_run_ended_so_since_the_server_started() -> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-5");
+    env.walk(&target, &[StoryState::Queued]).await?;
+    let old = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&old).await?;
+    let mut ended = end(StopCause::AuthFailed, None);
+    ended.ended_at = env.started - Duration::minutes(5);
+    env.stores.runs.end(old.id, &ended).await?;
+    assert!(!env.facts().await?.auth_failed);
+    let recent = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&recent).await?;
+    env.stores
+        .runs
+        .end(recent.id, &end(StopCause::AuthFailed, None))
+        .await?;
+    let facts = env.facts().await?;
+    assert!(facts.auth_failed);
+    assert!(matches!(
+        item!(&facts, "SH-5").runs.last().map(|r| &r.outcome),
+        Some(RunOutcome::NotCounted {
+            why: NotCounted::AuthFailed
+        })
+    ));
+    env.finish().await
+}
+
+#[tokio::test]
+async fn a_storys_pull_request_is_the_latest_recorded_one() -> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-5");
+    env.walk(&target, &[StoryState::Queued]).await?;
+    assert_eq!(item!(&env.facts().await?, "SH-5").pr, None);
+    let first = new_run(&target, Role::Implementer, 1);
+    let second = new_run(&target, Role::Implementer, 2);
+    env.stores.runs.start(&first).await?;
+    env.stores.runs.start(&second).await?;
+    env.stores
+        .runs
+        .pr("jann/shop", 4, &target, first.id)
+        .await?;
+    env.stores
+        .runs
+        .pr("jann/shop", 6, &target, second.id)
+        .await?;
+    env.stores
+        .runs
+        .pr_state("jann/shop", 4, Stored::Closed)
+        .await?;
+    let pr = item!(&env.facts().await?, "SH-5")
+        .pr
+        .clone()
+        .ok_or("no pr")?;
+    assert_eq!(
+        (pr.number, pr.run, pr.state.clone(), pr.verdict),
+        (6, second.id, PrState::Open, None)
+    );
+    env.stores
+        .runs
+        .pr_state("jann/shop", 6, Stored::Merged)
+        .await?;
+    let pr = item!(&env.facts().await?, "SH-5")
+        .pr
+        .clone()
+        .ok_or("no pr")?;
+    assert_eq!(pr.state, PrState::Merged { commit: None });
+    env.finish().await
+}
+
+#[tokio::test]
+async fn an_epics_slicing_pull_request_carries_the_deciders_verdict_and_the_merge_commit()
+-> TestResult {
+    let env = Env::new().await?;
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    env.go(&epic(), Target::Epic(EpicState::Slicing), "e2")
+        .await?;
+    let run = new_run(&epic(), Role::Slicer, 1);
+    env.stores.runs.start(&run).await?;
+    env.stores
+        .runs
+        .end(run.id, &end(StopCause::Completed, Some(&passing())))
+        .await?;
+    env.stores.runs.pr(REPO, 7, &epic(), run.id).await?;
+    let facts = env.facts().await?;
+    let fact = item!(&facts, "SH-1");
+    assert_eq!(fact.runs.len(), 1);
+    assert_eq!(fact.runs[0].role, Role::Slicer);
+    let pr = fact.pr.clone().ok_or("no pr")?;
+    assert_eq!((pr.number, pr.state, pr.verdict), (7, PrState::Open, None));
+
+    env.stores
+        .verdicts
+        .record_slicing(REPO, 7, &SlicingVerdict::Approved)
+        .await?;
+    env.stores
+        .verdicts
+        .record_slicing_merge(REPO, 7, "abc123")
+        .await?;
+    env.stores.runs.pr_state(REPO, 7, Stored::Merged).await?;
+    let facts = env.facts().await?;
+    let pr = item!(&facts, "SH-1").pr.clone().ok_or("no pr")?;
+    assert_eq!(pr.verdict, Some(SlicingVerdict::Approved));
+    assert_eq!(
+        pr.state,
+        PrState::Merged {
+            commit: Some("abc123".into())
+        }
+    );
+    // The slicer's run belongs to the epic, not to a story with the same key text.
+    assert_eq!(item!(&facts, "SH-2").runs.len(), 0);
+    env.finish().await
+}
+
+#[tokio::test]
+async fn looms_own_slicing_merge_is_not_a_change_by_jann() -> TestResult {
+    let env = Env::new().await?;
+    let seen = env.poller.poll().await?;
+    env.stores
+        .seen
+        .set("shop", "SH-1", &hash_of(&seen, "SH-1"))
+        .await?;
+    assert!(!item!(&env.facts_of(&seen, &HashSet::new()).await?, "SH-1").changed);
+
+    // A commit into the epic's folder, which Loom records as its slicing merge.
+    let text = env.world.read(ADD)?.replace("Add an item", "Put an item");
+    env.world.write(ADD, &text)?;
+    let merge = env.world.push("feat(plan): slice the epic")?;
+    let facts = env.facts().await?;
+    assert!(
+        item!(&facts, "SH-1").changed,
+        "not recorded yet: a change by Jann"
+    );
+    env.stores
+        .verdicts
+        .record_slicing(REPO, 3, &SlicingVerdict::Approved)
+        .await?;
+    env.stores
+        .verdicts
+        .record_slicing_merge(REPO, 3, &merge)
+        .await?;
+    let facts = env.facts().await?;
+    assert!(!item!(&facts, "SH-1").changed, "Loom's own merge");
+    // The stories it brought have not been seen: they are changed.
+    assert!(item!(&facts, "SH-2").changed);
+
+    // Jann's next commit into the folder is a change again.
+    let text = env
+        .world
+        .read(EPIC)?
+        .replace("A shopper adds items", "A shopper puts items");
+    env.world.write(EPIC, &text)?;
+    env.world.push("docs: reword the epic")?;
+    assert!(item!(&env.facts().await?, "SH-1").changed);
+    env.finish().await
+}
+
+#[tokio::test]
+async fn the_intake_verdict_counts_for_the_content_it_judged() -> TestResult {
+    let env = Env::new().await?;
+    let poll = env.poller.poll().await?;
+    let accepted = IntakeVerdict::AcceptedWithNotes { notes: "n".into() };
+    env.stores
+        .verdicts
+        .record_intake(
+            "shop",
+            ItemKind::Story,
+            "SH-5",
+            &hash_of(&poll, "SH-5"),
+            &accepted,
+        )
+        .await?;
+    env.stores
+        .verdicts
+        .record_intake(
+            "shop",
+            ItemKind::Story,
+            "SH-2",
+            &hash_of(&poll, "SH-2"),
+            &accepted,
+        )
+        .await?;
+    env.stores
+        .verdicts
+        .record_intake(
+            "shop",
+            ItemKind::Epic,
+            "SH-1",
+            &hash_of(&poll, "SH-1"),
+            &IntakeVerdict::Accepted,
+        )
+        .await?;
+    // Never seen before: only the backlog story and the epic have a state to ask about.
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    let facts = env.facts_of(&poll, &HashSet::new()).await?;
+    assert_eq!(item!(&facts, "SH-5").intake, Some(accepted.clone()));
+    // The epic's verdict is older than its move to intake: it does not count.
+    assert_eq!(item!(&facts, "SH-1").intake, None);
+    env.stores
+        .verdicts
+        .record_intake(
+            "shop",
+            ItemKind::Epic,
+            "SH-1",
+            &hash_of(&poll, "SH-1"),
+            &IntakeVerdict::Accepted,
+        )
+        .await?;
+    let facts = env.facts_of(&poll, &HashSet::new()).await?;
+    assert_eq!(item!(&facts, "SH-1").intake, Some(IntakeVerdict::Accepted));
+    // A story in the loop has no intake to ask about.
+    env.go(&epic(), Target::Epic(EpicState::Active), "e2")
+        .await?;
+    env.walk(&story("SH-2"), &[StoryState::Queued]).await?;
+    let facts = env.facts_of(&poll, &HashSet::new()).await?;
+    assert_eq!(item!(&facts, "SH-2").intake, None);
+
+    // Other content, no verdict.
+    let text = env
+        .world
+        .read(WISHLIST)?
+        .replace("Keep a wishlist", "Keep wishlists");
+    env.world.write(WISHLIST, &text)?;
+    env.world.push("docs: reword")?;
+    let facts = env.facts().await?;
+    assert_eq!(item!(&facts, "SH-5").intake, None);
+    env.finish().await
+}
+
+#[tokio::test]
+async fn an_item_gone_from_the_planning_repo_is_dropped() -> TestResult {
+    let env = Env::new().await?;
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    env.go(&epic(), Target::Epic(EpicState::Active), "e2")
+        .await?;
+    env.walk(&story("SH-5"), &[StoryState::Queued]).await?;
+    env.walk(&story("SH-2"), &[StoryState::Queued]).await?;
+    env.world.remove(WISHLIST)?;
+    env.world.push("docs: remove the wishlist story")?;
+    let facts = env.facts().await?;
+    let gone = item!(&facts, "SH-5");
+    assert_eq!(gone.mark, Mark::Dropped);
+    assert!(!gone.changed);
+    assert_eq!(gone.item.epic, None);
+    assert_eq!(gone.status.map(ItemStatus::name), Some("queued"));
+    assert_eq!(item!(&facts, "SH-2").mark, Mark::Ready);
+    env.finish().await
+}
+
+#[tokio::test]
+async fn a_left_out_item_is_not_a_fact_and_nothing_is_called_gone_while_a_file_is_unread()
+-> TestResult {
+    let env = Env::new().await?;
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    env.go(&epic(), Target::Epic(EpicState::Active), "e2")
+        .await?;
+    for key in ["SH-2", "SH-3", "SH-5"] {
+        env.walk(&story(key), &[StoryState::Queued]).await?;
+    }
+    // SH-3's file no longer parses, so no item is made of it; SH-5's file is gone.
+    env.world.remove(WISHLIST)?;
+    let text = env
+        .world
+        .read(REMOVE)?
+        .replace("type: story", "type: [story");
+    env.world.write(REMOVE, &text)?;
+    // SH-4 has an error `loom plan check` reports: it is left out under its key.
+    let text = env
+        .world
+        .read(CLEAR)?
+        .replace("covers: [\"R1\"]", "covers: [\"R9\"]");
+    env.world.write(CLEAR, &text)?;
+    env.world.push("docs: remove and break")?;
+    let poll = env.poller.poll().await?;
+    assert!(
+        poll.skipped.iter().any(|s| s.key.is_none()),
+        "{:#?}",
+        poll.skipped
+    );
+    let facts = env.facts_of(&poll, &HashSet::new()).await?;
+    let keys: Vec<&str> = facts.items.iter().map(|i| i.item.key.as_str()).collect();
+    // The epic and SH-2 stay; SH-3 and SH-5 are not called gone because a file is unread.
+    assert!(keys.contains(&"SH-1") && keys.contains(&"SH-2"), "{keys:?}");
+    assert!(
+        !keys.contains(&"SH-3") && !keys.contains(&"SH-5"),
+        "{keys:?}"
+    );
+    assert_eq!(item!(&facts, "SH-2").mark, Mark::Ready);
+    env.finish().await
+}
