@@ -269,6 +269,16 @@ fn refiner_fails_a_design_without_the_decisions_heading() -> TestResult {
 
 // AC: TU-05.3
 #[test]
+fn refiner_reports_both_findings_for_a_design_without_either_section() -> TestResult {
+    assert_eq!(
+        design_failures("# Design\n", Some(0))?,
+        [DECISIONS_FAIL, WHAT_FAIL]
+    );
+    Ok(())
+}
+
+// AC: TU-05.3
+#[test]
 fn refiner_fails_a_section_with_fewer_entries_than_answered() -> TestResult {
     let design = "# D\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\n- one\n  - nested\n- two\n\n## Next\n- x\n- y\n- z\n";
     assert_eq!(
