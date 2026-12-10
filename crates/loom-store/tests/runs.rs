@@ -467,3 +467,114 @@ async fn a_failing_database_is_a_database_error_for_runs_and_seen_items() {
     }
     db.drop_db().await.unwrap();
 }
+
+fn epic_run(key: &str) -> NewRun {
+    let mut run = new_run(key);
+    run.item.kind = ItemKind::Epic;
+    run.role = Role::Slicer;
+    run
+}
+
+#[tokio::test]
+async fn epic_runs_of_returns_only_runs_since_the_last_move_to_intake() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let state = StateStore::new(db.pool().clone());
+    let before = epic_run("EP-1");
+    store.start(&before).await.unwrap();
+    // A story with the same key text is another item.
+    store.start(&new_run("EP-1")).await.unwrap();
+    assert_eq!(store.epic_runs_of(PROJECT, "EP-1").await.unwrap().len(), 1);
+    state
+        .apply(&MoveRequest {
+            item: ItemRef {
+                kind: ItemKind::Epic,
+                ..story("EP-1")
+            },
+            to: Target::Epic(loom_core::state::EpicState::Intake),
+            actor: Actor::Loom,
+            cause: Cause::Scripted { note: "t".into() },
+            idempotency_key: "i1".into(),
+        })
+        .await
+        .unwrap();
+    let after = epic_run("EP-1");
+    store.start(&after).await.unwrap();
+    let runs = store.epic_runs_of(PROJECT, "EP-1").await.unwrap();
+    assert_eq!(
+        runs.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![after.id]
+    );
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn prs_of_lists_an_items_pull_requests_by_kind_oldest_run_first() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let first = epic_run("EP-1");
+    let second = epic_run("EP-1");
+    let story_run = new_run("EP-1");
+    for run in [&first, &second, &story_run] {
+        store.start(run).await.unwrap();
+    }
+    let epic = ItemRef {
+        kind: ItemKind::Epic,
+        ..story("EP-1")
+    };
+    store.pr("o/plan", 9, &epic, second.id).await.unwrap();
+    store.pr("o/plan", 4, &epic, first.id).await.unwrap();
+    store
+        .pr("o/code", 2, &story("EP-1"), story_run.id)
+        .await
+        .unwrap();
+    store.pr_state("o/plan", 4, PrState::Closed).await.unwrap();
+    let prs = store.prs_of(PROJECT, ItemKind::Epic, "EP-1").await.unwrap();
+    assert_eq!(
+        prs.iter().map(|p| (p.number, p.state)).collect::<Vec<_>>(),
+        vec![(4, PrState::Closed), (9, PrState::Open)]
+    );
+    let prs = store
+        .prs_of(PROJECT, ItemKind::Story, "EP-1")
+        .await
+        .unwrap();
+    assert_eq!(prs.iter().map(|p| p.number).collect::<Vec<_>>(), vec![2]);
+    let none = store
+        .prs_of(PROJECT, ItemKind::Story, "nope")
+        .await
+        .unwrap();
+    assert_eq!(none.len(), 0);
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    let end = |seconds, stop_cause| RunEnd {
+        ended_at: at(seconds),
+        stop_cause,
+        verdict: None,
+        cli_version: None,
+        image_id: None,
+        head_commit: None,
+    };
+    assert!(!store.auth_failed_since(at(0)).await.unwrap());
+    store
+        .end(
+            run.id,
+            &end(100, StopCause::RateLimited { resets_at: None }),
+        )
+        .await
+        .unwrap();
+    assert!(!store.auth_failed_since(at(0)).await.unwrap());
+    store
+        .end(run.id, &end(100, StopCause::AuthFailed))
+        .await
+        .unwrap();
+    assert!(store.auth_failed_since(at(50)).await.unwrap());
+    assert!(!store.auth_failed_since(at(101)).await.unwrap());
+    db.drop_db().await.unwrap();
+}

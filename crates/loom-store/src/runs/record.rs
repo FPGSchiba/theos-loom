@@ -171,7 +171,8 @@ impl RunStore {
         let (started_at,): (OffsetDateTime,) = sqlx::query_as(
             "insert into runs (id, project, component, kind, key, role, attempt, started_at, \
              kit_ref, kit_version, branch, base_commit, inputs) \
-             values ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9, $10, $11, $12) \n             returning started_at",
+             values ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9, $10, $11, $12) \n \
+             returning started_at",
         )
         .bind(run.id.0)
         .bind(&run.item.project)
@@ -230,19 +231,55 @@ impl RunStore {
     /// # Errors
     /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
     pub async fn runs_of(&self, project: &str, key: &str) -> Result<Vec<RunRow>, StoreError> {
+        self.runs_since(project, "story", key, "queued").await
+    }
+
+    /// The runs of an epic since its last move to `intake` (its slicers), oldest first. An epic
+    /// that never moved to `intake` has all its runs.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
+    pub async fn epic_runs_of(&self, project: &str, key: &str) -> Result<Vec<RunRow>, StoreError> {
+        self.runs_since(project, "epic", key, "intake").await
+    }
+
+    async fn runs_since(
+        &self,
+        project: &str,
+        kind: &str,
+        key: &str,
+        state: &str,
+    ) -> Result<Vec<RunRow>, StoreError> {
         let rows: Vec<RawRun> = sqlx::query_as(&format!(
             "select {COLUMNS} from runs \
-             where project = $1 and kind = 'story' and key = $2 \
+             where project = $1 and kind = $2 and key = $3 \
              and started_at >= coalesce((select max(at) from state_events \
-                 where project = $1 and kind = 'story' and key = $2 and to_state = 'queued'), \
-                 '-infinity'::timestamptz) \
+             where project = $1 and kind = $2 and key = $3 and to_state = $4), \
+             '-infinity'::timestamptz) \
              order by started_at, id"
         ))
         .bind(project)
+        .bind(kind)
         .bind(key)
+        .bind(state)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(RawRun::into_row).collect()
+    }
+
+    /// Whether a run ended `AuthFailed` at or after `since`.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn auth_failed_since(&self, since: OffsetDateTime) -> Result<bool, StoreError> {
+        let (found,): (bool,) = sqlx::query_as(
+            "select exists (select 1 from runs where ended_at >= $1 \
+             and stop_cause = '\"AuthFailed\"'::jsonb)",
+        )
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(found)
     }
 
     /// The runs without an end, oldest first.
