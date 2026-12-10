@@ -220,3 +220,46 @@ async fn the_verdict_client_finds_the_pr_of_the_checked_out_branch() {
     assert_eq!(call["gh_token"], TOKEN);
     assert!(same_dir(call["cwd"].as_str().expect("cwd"), work.path()));
 }
+
+#[tokio::test]
+async fn a_create_without_a_pull_request_number_is_unreadable() {
+    let s = Setup::new().with_env("FAKE_GH_CREATE_NUMBER", "not-a-number");
+    let err =
+        s.gh.create(s.dir.path(), "main", "loom/x", "t", "b")
+            .await
+            .expect_err("no number");
+    assert!(
+        matches!(&err, GithubError::Unreadable { command, .. } if command == "gh pr create"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_view_of_something_that_is_no_pull_request_is_unreadable() {
+    let s = Setup::new();
+    s.state(&json!({"7": {"number": "seven"}}));
+    let err = s.gh.view("o/r", 7).await.expect_err("not a pr");
+    assert!(
+        matches!(&err, GithubError::Unreadable { command, .. } if command == "gh pr view"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_gh_that_cannot_be_started_is_a_spawn_error() {
+    let s = Setup::new();
+    let gh = s.gh.clone().with_program(s.dir.path().join("no-such-gh"));
+    let err = gh.merge_squash("o/r", 1).await.expect_err("no program");
+    assert!(
+        matches!(&err, GithubError::Spawn { command, .. } if command == "gh pr merge"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_verdict_client_reports_a_failing_gh_as_an_error() {
+    let s = Setup::new().with_env("FAKE_GH_FAIL", "1");
+    let work = tempfile::tempdir().expect("work");
+    let err = s.gh.pr(work.path()).await.expect_err("gh fails");
+    assert!(err.to_string().contains("gh pr view"), "{err}");
+}

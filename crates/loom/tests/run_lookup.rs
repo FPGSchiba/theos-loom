@@ -70,3 +70,19 @@ async fn a_pr_maps_to_its_story_and_every_run_of_it() -> Res<()> {
     db.drop_db().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unreachable_store_is_unavailable() -> Res<()> {
+    let db = TestDb::create().await?;
+    let pool = db.pool().clone();
+    let lookup = StoreRunLookup::new(RunStore::new(pool.clone()));
+    pool.close().await;
+    let repo: RepoId = "o/n".parse()?;
+    let err = lookup.run_for_pr(&repo, 5).await.expect_err("closed pool");
+    assert!(
+        matches!(err, loom_gate::ports::PortError::Unavailable(_)),
+        "{err:?}"
+    );
+    db.drop_db().await?;
+    Ok(())
+}
