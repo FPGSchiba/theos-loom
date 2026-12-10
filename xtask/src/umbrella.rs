@@ -363,14 +363,14 @@ mod tests {
         assert_eq!(p04.name, "Workflow kit");
 
         let listed = table_phases()?;
-        assert_eq!(listed.len(), 21);
-        for number in 0..=20 {
+        assert_eq!(listed.len(), 22);
+        for number in 0..=21 {
             let id = phase(&format!("P{number:02}"))?;
             assert!(listed.contains(&id), "{id}");
         }
         assert!(umbrella.all_ids().contains("TU-08.2"));
         // A phase the table does not list has no entry.
-        assert!(umbrella.phase(phase("P21")?).is_none());
+        assert!(umbrella.phase(phase("P22")?).is_none());
         Ok(())
     }
 
