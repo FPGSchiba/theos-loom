@@ -111,21 +111,36 @@ impl ServerHandler for Shim {
     }
 }
 
-/// The clone's `HEAD`, asked of git from the log's directory (inside the clone's git directory);
-/// empty when git cannot say, which an approval check then reads as "no known head".
+/// The clone's `HEAD`, read by the git CLI from the git directory the log lives in
+/// (`<git dir>/loom/ask-decider.jsonl`, [`loom_run::decider_log`]): `--git-dir` names it outright,
+/// so it works in a normal clone and in a linked worktree alike, whatever the shim's own
+/// directory. When it cannot be read the entry keeps an empty head and the reason is logged; the
+/// verdict then reads the approval as one with no usable head.
 fn clone_head(log: &Path) -> String {
-    let Some(dir) = log.parent() else {
-        return String::new();
-    };
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    match read_head(log) {
+        Ok(head) => head,
+        Err(reason) => {
+            tracing::warn!("cannot read the clone's HEAD for the ask-decider log: {reason}");
+            String::new()
+        }
+    }
+}
+
+fn read_head(log: &Path) -> Result<String, String> {
+    let git_dir = log
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| format!("{} is not inside a git directory", log.display()))?;
+    let out = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(git_dir)
         .args(["rev-parse", "HEAD"])
         .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        .unwrap_or_default()
+        .map_err(|e| format!("cannot start git: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// Sends `ask` over the socket at `socket` and reads the reply; every failure is its text.

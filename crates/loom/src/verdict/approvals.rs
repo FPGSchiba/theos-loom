@@ -66,7 +66,7 @@ fn missing(name: &str, path: &str, work: &Path, evidence: &Evidence) -> Option<S
         format!("the {name} {path} changed after its approval: ask the decider for approval again")
     } else {
         format!(
-            "the approval of the {name} {path} names a commit the clone does not have: \
+            "the approval of the {name} {path} records no head commit the clone has: \
              ask the decider for approval again"
         )
     })
