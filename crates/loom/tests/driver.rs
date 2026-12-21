@@ -470,6 +470,9 @@ async fn a_run_whose_clone_cannot_be_made_ends_before_it_is_prepared() -> Res<()
 
     assert!(prepare_error(&error, "before it was prepared"), "{error}");
     assert_eq!(rig.runs.open().await?.len(), 0);
+    // The failed run left no directory of its own.
+    let left = std::fs::read_dir(rig.world.data.join("runs")).map_or(0, Iterator::count);
+    assert_eq!(left, 0);
     rig.finish().await
 }
 

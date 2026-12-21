@@ -71,6 +71,9 @@ pub struct RunPlan {
 }
 
 /// How a run ended.
+///
+/// Its clone stays on disk: the caller pushes from [`RunResult::work`] when the run's work is to be
+/// kept, and in every case hands the result's run to [`Driver::discard`] when it is done with it.
 #[derive(Debug, Clone)]
 pub struct RunResult {
     /// The run.
@@ -115,6 +118,9 @@ pub enum DriverError {
 }
 
 /// Runs worker runs.
+///
+/// [`Driver::run`] must be awaited to its end: a dropped future leaves the run's socket task and
+/// its directory behind (the next start's `Workspace::sweep` removes the directory).
 pub struct Driver<L, S> {
     config: RunConfig,
     launcher: Arc<L>,
@@ -208,12 +214,12 @@ where
         });
         let state = shared.take();
         let finished = self.finish(run, role, &cause, &seen, &state).await;
-        let dir = state.run_dir.clone();
         cleanup(state).await;
-        if finished.is_err()
-            && let Some(dir) = dir
-        {
-            discard_dir(&dir);
+        if finished.is_err() {
+            // By the run's id, not by what the preparation noted: a run that failed before its
+            // launcher was asked (a bad spec, a failed clone) has noted nothing, and the runner
+            // keeps run directories for this driver.
+            discard_dir(&run_dir(&self.config, run));
         }
         finished
     }
@@ -306,8 +312,9 @@ where
         .await
     }
 
-    /// Removes the clone of a run that is done with, unless the configuration keeps run
-    /// directories (`keep_run_dirs`).
+    /// Removes the run directory (the clone) of a [`RunResult`], unless the configuration keeps run
+    /// directories (`keep_run_dirs`). Every result must be passed here once its work is pushed or
+    /// dropped; a run that failed with an error has already been removed.
     pub fn discard(&self, run: RunId) {
         if !self.config.keep_run_dirs {
             discard_dir(&run_dir(&self.config, run));
