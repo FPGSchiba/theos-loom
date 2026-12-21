@@ -9,6 +9,8 @@ pub mod contract_cmd;
 pub mod decider_mcp;
 #[cfg(unix)]
 pub mod decider_socket;
+#[cfg(unix)]
+pub mod driver;
 pub mod facts;
 pub mod gate_config;
 pub mod gate_deps;

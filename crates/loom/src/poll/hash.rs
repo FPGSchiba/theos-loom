@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 ///
 /// # Errors
 /// The first file that cannot be read.
-pub(super) fn content_hash(root: &Path, files: &[String]) -> io::Result<String> {
+pub(crate) fn content_hash(root: &Path, files: &[String]) -> io::Result<String> {
     let mut sorted: Vec<&String> = files.iter().collect();
     sorted.sort();
     sorted.dedup();

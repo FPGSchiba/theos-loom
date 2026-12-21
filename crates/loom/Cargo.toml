@@ -19,6 +19,11 @@ failpoints = ["dep:fail", "fail/failpoints", "loom-store/failpoints"]
 name = "fake_gh"
 path = "tests/support/fake_gh.rs"
 
+# A scripted fake Claude CLI for the driver's tests (`tests/support/fake_claude/`).
+[[example]]
+name = "fake_claude"
+path = "tests/support/fake_claude/main.rs"
+
 [dependencies]
 fail = { workspace = true, optional = true }
 loom-gate = { path = "../loom-gate" }

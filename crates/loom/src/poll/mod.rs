@@ -11,7 +11,7 @@
 //! commits that `loom_store::verdicts` recorded when Loom merged a slicing PR.
 
 mod git;
-mod hash;
+pub(crate) mod hash;
 mod items;
 
 use std::path::{Path, PathBuf};
