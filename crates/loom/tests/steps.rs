@@ -652,8 +652,10 @@ async fn a_refiner_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res
     // where it is and the next pass starts the refiner again.
     assert_eq!(l.state(&l.story()).await?, "refining");
     let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
-    assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Cancelled));
-    assert!(row.verdict.is_none());
+    // Marked, not rewritten: the run's own end and verdict stay.
+    assert!(row.interrupted_at.is_some());
+    assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Completed));
+    assert!(row.verdict.is_some());
     assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
     l.finish().await
 }
@@ -1195,7 +1197,7 @@ async fn with_review_nothing_merges_until_the_remote_shows_janns_merge_and_it_is
 
     assert_eq!(
         l.deps.stores.verdicts.slicing_merges(PLANNING_SLUG).await?,
-        ["jannmerge", "jannhead"]
+        ["jannhead", "jannmerge"]
     );
     let stored = l
         .deps
@@ -1237,7 +1239,7 @@ async fn a_slicing_pull_request_merged_before_any_review_counts_as_approved() ->
         .await?
         .ok_or("no verdict")?;
     assert_eq!(stored.verdict, SlicingVerdict::Approved);
-    assert_eq!(stored.merge_commit.as_deref(), Some("m"));
+    assert_eq!(stored.merge_commit(), Some("m"));
     // A merged pull request with no merge commit is an error, not a record.
     l.gh_pr(
         "42",

@@ -129,6 +129,42 @@ pub async fn run_network_env(
     Ok(trimmed(&raw))
 }
 
+/// Runs `git <args>` in `cwd`, a repository that somebody else controls (a worker's clone), so
+/// that nothing in it can run a program as Loom.
+///
+/// Git's environment is cleared down to `PATH` and `LANG` (no credential, no `GIT_*` variable of
+/// Loom's), the system and global configuration are off, and `-c` overrides, which beat the
+/// repository's own configuration, switch off what the repository could use to run something:
+/// `core.alternateRefsCommand` (run by `upload-pack` for a repository with alternates),
+/// `core.hooksPath` and `protocol.ext.allow`. Unix only (`/dev/null`).
+///
+/// # Errors
+/// [`GitError`], among them [`GitError::TimedOut`] when `limit` passes.
+pub async fn run_isolated(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    limit: Duration,
+) -> Result<String, GitError> {
+    const OVERRIDES: [(&str, &str); 3] = [
+        ("core.alternateRefsCommand", ""),
+        ("core.hooksPath", "/dev/null"),
+        ("protocol.ext.allow", "never"),
+    ];
+    let mut command = command(cwd, args, &OVERRIDES);
+    procgroup::isolate(&mut command);
+    command
+        .env_clear()
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("LANG", "C");
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    let raw = execute(command, &display(args), Some(limit)).await?;
+    Ok(trimmed(&raw))
+}
+
 /// The command [`run_network`] runs.
 fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
     let mut command = command(cwd, args, &NETWORK_CONFIG);
@@ -278,6 +314,27 @@ mod tests {
         .await
         .expect("git config runs");
         assert_eq!((speed.as_str(), time.as_str()), ("1024", "60"));
+    }
+
+    #[tokio::test]
+    async fn an_isolated_call_beats_the_repository_s_configuration_and_drops_the_environment() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let steps: [&[&str]; 2] = [
+            &["init", "-q"],
+            &["config", "core.alternateRefsCommand", "touch pwned"],
+        ];
+        for args in steps {
+            let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            run(Some(tmp.path()), &os).await.expect("git runs");
+        }
+        let seen = run_isolated(
+            Some(tmp.path()),
+            &["config".as_ref(), "core.alternateRefsCommand".as_ref()],
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("git config runs");
+        assert_eq!(seen, "", "the override wins over the repository's value");
     }
 
     #[tokio::test]

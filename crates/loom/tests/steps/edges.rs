@@ -302,7 +302,8 @@ async fn a_slicer_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res<
 
     assert_eq!(l.state(&l.epic()).await?, "slicing");
     let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
-    assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Cancelled));
+    assert!(row.interrupted_at.is_some());
+    assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Completed));
     l.finish().await
 }
 
@@ -580,5 +581,50 @@ async fn a_push_does_not_read_the_clones_hooks_or_url_rewrites() -> Res<()> {
     assert!(has_branch(&component, "story/SH-2"));
     assert!(!has_branch(&decoy, "story/SH-2"), "the push was redirected");
     assert_eq!(l.state(&l.story()).await?, "refined");
+    l.finish().await
+}
+
+// A worker can give its clone alternates and a `core.alternateRefsCommand`, which `upload-pack`
+// would run as Loom when Loom fetches from the clone. Loom refuses such a clone, and the fetch is
+// isolated anyway.
+#[tokio::test]
+async fn a_clone_with_alternates_and_a_command_to_run_is_not_fetched_from() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    let work = l.rig.driver.work_dir(run);
+    let marker = l.rig.world.file("alternate-ran.txt");
+    let elsewhere = l.rig.world.file("elsewhere");
+    fs::create_dir_all(&elsewhere)?;
+    fs::write(
+        work.join(".git/objects/info/alternates"),
+        format!("{}\n", elsewhere.display()),
+    )?;
+    git(
+        &work,
+        &[
+            "config",
+            "core.alternateRefsCommand",
+            &format!("touch '{}'", marker.display()),
+        ],
+    )?;
+
+    let refused = step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(refused, Err(StepError::UntrustedClone { .. })),
+        "{refused:?}"
+    );
+    assert!(!marker.exists(), "the clone's command ran");
+    assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
+    assert_eq!(l.state(&l.story()).await?, "refining");
     l.finish().await
 }
