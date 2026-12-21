@@ -79,14 +79,6 @@ pub enum StepError {
         /// The branch.
         branch: String,
     },
-    /// A worker's clone that Loom will not fetch from.
-    #[error("the clone {work} is not trusted: {reason}")]
-    UntrustedClone {
-        /// The clone.
-        work: String,
-        /// Why not.
-        reason: String,
-    },
     /// A pull request that should be merged has no merge commit.
     #[error("pull request {repo}#{number} has no merge commit")]
     NotMerged {

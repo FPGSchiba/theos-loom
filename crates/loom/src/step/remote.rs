@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
+use loom_run::clone_git;
 use loom_run::git::{self, FETCH_LIMIT, GitError};
 
 use super::StepError;
@@ -127,32 +128,21 @@ impl Remote {
         branch: &str,
     ) -> Result<(), StepError> {
         guard(url)?;
-        // A clone with alternates borrows objects from a place its worker names; `upload-pack`
-        // would then run `core.alternateRefsCommand` from the clone's configuration. Refused.
-        if work.join(".git/objects/info/alternates").exists() {
-            return Err(StepError::UntrustedClone {
-                work: work.display().to_string(),
-                reason: "it borrows objects from another repository (objects/info/alternates)"
-                    .to_owned(),
-            });
-        }
+        // The clone is the worker's: Loom's own isolated git takes the commit from it (no
+        // credential in git's environment, nothing the clone configures runs), and refuses a
+        // clone that cannot be made harmless.
         let scratch =
             tempfile::tempdir().map_err(StepError::io("cannot make a scratch directory"))?;
         let cwd = Some(scratch.path());
         git::run_str(cwd, &["init", "-q"]).await?;
-        let from = work.display().to_string();
-        // Only the objects are taken, with no credential and nothing the clone configures run: the
-        // call is isolated from Loom's environment and its `-c` overrides beat the clone's config.
-        let words = [
-            "fetch",
-            "-q",
-            "--no-tags",
-            "--no-recurse-submodules",
-            &from,
-            sha,
-        ];
-        let fetch: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-        git::run_isolated(cwd, &fetch, FETCH_LIMIT).await?;
+        let (into, from, sha_owned) = (
+            scratch.path().to_path_buf(),
+            work.to_path_buf(),
+            sha.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || clone_git::fetch_from(&into, &from, &sha_owned))
+            .await
+            .map_err(|e| StepError::Plan(e.to_string()))??;
         let spec = format!("{sha}:refs/heads/{branch}");
         self.git(cwd, &["push", "-q", url, &spec]).await.map(drop)
     }

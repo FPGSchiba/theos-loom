@@ -7,7 +7,7 @@ use std::path::Path;
 
 use loom_core::state::ItemRef;
 use loom_plan::Severity;
-use loom_run::git;
+use loom_run::clone_git;
 use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError, block};
@@ -53,7 +53,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
         );
         return refuse(deps, epic, row, &note).await;
     }
-    let head = git::run_str(Some(&work), &["rev-parse", "HEAD"]).await?;
+    let head = clone_git::run_str(&work, None, &["rev-parse", "HEAD"]).await?;
     let url = deps.poller.config().remote.clone();
     deps.planning_remote
         .push(&work, &url, &head, &row.branch)
@@ -95,21 +95,15 @@ async fn keyed_and_clean(work: &Path, folder: &str) -> Result<bool, StepError> {
     .map_err(|e| StepError::Plan(e.to_string()))?
 }
 
-/// `git <args>` in `work`, with Loom's identity when it has one.
+/// `git <args>` in the worker's clone `work`, through [`clone_git`] (nothing of the clone's
+/// configuration runs), with Loom's identity when it has one.
 async fn git_as_loom(deps: &StepDeps, work: &Path, args: &[&str]) -> Result<String, StepError> {
-    // The clone is the worker's: its hooks do not run as Loom.
-    let mut full: Vec<String> = vec!["-c".to_owned(), "core.hooksPath=/dev/null".to_owned()];
-    if let Some(who) = &deps.settings.identity {
-        full.extend([
-            "-c".to_owned(),
-            format!("user.name={}", who.name),
-            "-c".to_owned(),
-            format!("user.email={}", who.email),
-        ]);
-    }
-    full.extend(args.iter().map(|a| (*a).to_owned()));
-    let refs: Vec<&str> = full.iter().map(String::as_str).collect();
-    Ok(git::run_str(Some(work), &refs).await?)
+    let who = deps
+        .settings
+        .identity
+        .as_ref()
+        .map(|who| (who.name.as_str(), who.email.as_str()));
+    Ok(clone_git::run_str(work, who, args).await?)
 }
 
 /// Commits what the epic's `tickets/` folder has uncommitted: a Conventional Commit with the run's
@@ -133,16 +127,22 @@ async fn commit_leftovers(
     }
     let title = format!("feat: slice epic {} into stories", epic.key);
     let trailer = format!("Loom-Run: {}", row.id);
-    git_as_loom(deps, work, &["commit", "-q", "-m", &title, "-m", &trailer]).await?;
+    git_as_loom(
+        deps,
+        work,
+        &["commit", "-q", "--no-verify", "-m", &title, "-m", &trailer],
+    )
+    .await?;
     Ok(())
 }
 
 /// The files the slicing changed against `base`: committed, and any left uncommitted.
 async fn changed(work: &Path, base: &str) -> Result<Vec<String>, StepError> {
     let range = format!("origin/{base}...HEAD");
-    let committed = git::run_str(Some(work), &["diff", "--name-only", &range]).await?;
-    let left = git::run_str(
-        Some(work),
+    let committed = clone_git::run_str(work, None, &["diff", "--name-only", &range]).await?;
+    let left = clone_git::run_str(
+        work,
+        None,
         &["ls-files", "--modified", "--others", "--exclude-standard"],
     )
     .await?;

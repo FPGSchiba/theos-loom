@@ -8,7 +8,6 @@
 //! call after the run was cancelled and a call it can't record each get an error reply, and the
 //! server keeps serving (plan, Review Focus 4).
 
-use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -227,8 +226,7 @@ impl Served {
 
 /// `git rev-parse HEAD` in `work`.
 async fn head_of(work: &Path) -> Result<String, String> {
-    let args = [OsStr::new("rev-parse"), OsStr::new("HEAD")];
-    loom_run::git::run(Some(work), &args)
+    loom_run::clone_git::run_str(work, None, &["rev-parse", "HEAD"])
         .await
         .map_err(|e| format!("cannot read the clone's HEAD: {e}"))
 }

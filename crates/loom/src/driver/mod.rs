@@ -270,7 +270,7 @@ where
         } else {
             (None, None)
         };
-        let head = loom_run::git::run(Some(&work), &["rev-parse".as_ref(), "HEAD".as_ref()])
+        let head = loom_run::clone_git::run_str(&work, None, &["rev-parse", "HEAD"])
             .await
             .ok();
         let verdict = report

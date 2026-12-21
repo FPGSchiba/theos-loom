@@ -620,7 +620,10 @@ async fn a_clone_with_alternates_and_a_command_to_run_is_not_fetched_from() -> R
     .await;
 
     assert!(
-        matches!(refused, Err(StepError::UntrustedClone { .. })),
+        matches!(
+            refused,
+            Err(StepError::Git(loom_run::git::GitError::Untrusted { .. }))
+        ),
         "{refused:?}"
     );
     assert!(!marker.exists(), "the clone's command ran");

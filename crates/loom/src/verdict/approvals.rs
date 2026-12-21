@@ -5,7 +5,6 @@
 //! the clone was at `head`, the commit of the call (T5, the git CLI).
 
 use std::path::Path;
-use std::process::Command;
 
 use loom_core::kit::Brief;
 use loom_run::check::CheckError;
@@ -77,13 +76,18 @@ fn changed_since(work: &Path, head: &str, document: &str) -> Option<bool> {
     if head.is_empty() || head.starts_with('-') {
         return None;
     }
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(work)
-        .args(["log", "--format=%H", &format!("{head}..HEAD"), "--"])
-        .arg(document)
-        .output()
-        .ok()
-        .filter(|out| out.status.success())?;
-    Some(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+    let range = format!("{head}..HEAD");
+    let out = loom_run::clone_git::run(
+        work,
+        &[
+            "log".as_ref(),
+            "--format=%H".as_ref(),
+            range.as_ref(),
+            "--".as_ref(),
+            document.as_ref(),
+        ],
+    )
+    .ok()
+    .filter(|out| out.ok)?;
+    Some(!out.stdout.trim().is_empty())
 }
