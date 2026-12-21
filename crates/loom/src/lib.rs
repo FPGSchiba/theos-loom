@@ -17,6 +17,8 @@ pub mod gate_deps;
 pub mod gate_target;
 pub mod github;
 pub mod poll;
+#[cfg(unix)]
+pub mod reconciler;
 pub mod run_lookup;
 pub mod state_sync;
 #[cfg(unix)]

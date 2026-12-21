@@ -9,6 +9,8 @@
 mod edges;
 #[path = "steps/world.rs"]
 mod loop_world;
+#[path = "steps/reconciler.rs"]
+mod reconciler;
 mod support;
 #[path = "driver/world.rs"]
 mod world;
