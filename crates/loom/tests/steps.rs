@@ -5,6 +5,8 @@
 // Test code throughout.
 #![cfg(test)]
 
+#[path = "steps/edges.rs"]
+mod edges;
 #[path = "steps/world.rs"]
 mod loop_world;
 mod support;
