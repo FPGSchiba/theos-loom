@@ -78,7 +78,7 @@ fn criterion_{n}() {{}}
 }
 
 /// Opens the pull request with `gh pr create` and leaves its facts where the fake `gh` reads them
-/// (`FAKE_GH_STATE`, under its number and `current`); returns its number.
+/// (`FAKE_GH_STATE`, under its number, its branch and `current`); returns its number.
 fn open_pr(work: &Path, base: &str, branch: &str, key: &str, run: &str) -> Result<u64, String> {
     let title = format!("feat: build {key}");
     let body = format!("Builds {key}.\n\nLoom-Story: {key}\nLoom-Run: {run}\n");
@@ -116,6 +116,7 @@ fn open_pr(work: &Path, base: &str, branch: &str, key: &str, run: &str) -> Resul
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_else(|| json!({}));
     state[number.to_string()] = pr.clone();
+    state[branch] = pr.clone();
     state["current"] = pr;
     std::fs::write(&path, state.to_string()).map_err(|e| format!("{path}: {e}"))?;
     Ok(number)

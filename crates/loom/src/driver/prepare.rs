@@ -24,10 +24,10 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::RunPlan;
 use super::events::Recorded;
 use super::plan_copy;
 use super::spec::{Layout, Settings, prompt};
+use super::{RunPlan, StartHook};
 use crate::decider_socket::{RunSocket, serve_run};
 use crate::poll::hash::content_hash;
 
@@ -66,6 +66,8 @@ pub(super) struct Shared {
     /// Tells the event writer whether the run's record exists.
     pub recorded: watch::Sender<Recorded>,
     pub state: Mutex<State>,
+    /// Runs once the run's files are ready, before its record is written.
+    pub started: Mutex<Option<StartHook>>,
 }
 
 impl Shared {
@@ -101,6 +103,16 @@ impl Shared {
             .map_err(at("cannot prepare the kit"))?;
         self.serve(ctx, &layout, &brief)?;
         inputs.brief = brief;
+        let hook = self
+            .started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook(run)
+                .await
+                .map_err(at("the run was not allowed to start"))?;
+        }
         self.runs
             .start(&NewRun {
                 id: run,

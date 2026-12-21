@@ -8,7 +8,8 @@
 //!   excludes the program name; `env_keys` are the sorted names of the variables whose name starts
 //!   with `FAKE_` or is `GH_TOKEN` (never other values); `gh_token` is the `GH_TOKEN` value.
 //! - **PR state**: when `FAKE_GH_STATE` names a file, it holds one JSON object that maps a PR
-//!   number as a string (or `"current"`, the PR of the checked-out branch) to what
+//!   number as a string, a branch name (`pr view story/ED-1`) or `"current"` (the PR of the
+//!   checked-out branch) to what
 //!   `gh pr view --json number,state,title,body,headRefName,headRefOid,baseRefName` prints. The
 //!   `pr view [<number>]` command prints that entry; with no entry it prints
 //!   `no pull requests found for branch` to stderr and exits 1.

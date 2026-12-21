@@ -1,0 +1,1557 @@
+//! The loop's steps (spec §5.3): each step of `loom::step` executed against the driver with the
+//! local launcher, the scripted fake `claude`, local bare remotes, the fake `gh`, a throwaway
+//! PostgreSQL and the test stand-in. Linux, like the driver's socket.
+#![cfg(unix)]
+// Test code throughout.
+#![cfg(test)]
+
+#[path = "steps/world.rs"]
+mod loop_world;
+mod support;
+#[path = "driver/world.rs"]
+mod world;
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use loom::step::{Remote, StepError, execute};
+use loom_core::decider::{
+    BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
+};
+use loom_core::kit::{AskDecider, DecidedBy, DeciderReply, Outcome, Role};
+use loom_core::reconcile::Step;
+use loom_core::run::RunId;
+use loom_core::state::{Cause, EpicState, ItemKind, ItemRef, StoryState, Target};
+use loom_store::runs::PrState;
+use serde_json::json;
+use support::stand_in::{ANSWER, StandIn};
+use world::{EPIC, Res, STORY, failing, git};
+
+use loop_world::{COMPONENT_SLUG, Loop, PLANNING_SLUG, has_branch, tip};
+
+/// The stand-in, with the calls a test wants to decide differently.
+#[derive(Default)]
+struct Custom {
+    inner: StandIn,
+    escalate: bool,
+    slicing: Option<SlicingVerdict>,
+    intake_down: bool,
+}
+
+impl Decider for Custom {
+    fn answer<'a>(
+        &'a self,
+        ask: &'a AskDecider,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        if self.escalate {
+            return Box::pin(async {
+                Ok(DeciderReply {
+                    outcome: Outcome::Escalated,
+                    answer: "A human decides.".into(),
+                    reasons: vec![],
+                    decided_by: DecidedBy::StandIn,
+                })
+            });
+        }
+        self.inner.answer(ask, ctx)
+    }
+
+    fn approve<'a>(
+        &'a self,
+        ask: &'a AskDecider,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        if self.escalate {
+            return self.answer(ask, ctx);
+        }
+        self.inner.approve(ask, ctx)
+    }
+
+    fn review_slicing<'a>(
+        &'a self,
+        pr: &'a SlicingPr,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<SlicingVerdict, DeciderError>> {
+        match &self.slicing {
+            Some(verdict) => {
+                let verdict = verdict.clone();
+                Box::pin(async move { Ok(verdict) })
+            }
+            None => self.inner.review_slicing(pr, ctx),
+        }
+    }
+
+    fn intake_epic<'a>(
+        &'a self,
+        epic: &'a ItemRef,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        if self.intake_down {
+            return Box::pin(async { Err(DeciderError::Unavailable("down".into())) });
+        }
+        self.inner.intake_epic(epic, ctx)
+    }
+
+    fn intake_story<'a>(
+        &'a self,
+        story: &'a ItemRef,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        if self.intake_down {
+            return Box::pin(async { Err(DeciderError::Unavailable("down".into())) });
+        }
+        self.inner.intake_story(story, ctx)
+    }
+}
+
+async fn step(l: &Loop, step: Step) -> Result<(), StepError> {
+    execute(&l.deps, &step).await
+}
+
+fn start(item: ItemRef, role: Role, attempt: u8) -> Step {
+    Step::StartRun {
+        item,
+        role,
+        attempt,
+    }
+}
+
+/// The story queued, its refiner run and finished: the story is `refined` and its branch pushed.
+async fn refined(l: &Loop) -> Res<RunId> {
+    l.queued().await?;
+    step(l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    step(
+        l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+    assert_eq!(l.state(&l.story()).await?, "refined");
+    Ok(run)
+}
+
+/// The implementer's run on a refined story.
+async fn implemented(l: &Loop) -> Res<RunId> {
+    step(l, start(l.story(), Role::Implementer, 1)).await?;
+    l.last_run(&l.story()).await
+}
+
+#[tokio::test]
+async fn a_refiner_run_is_pushed_after_its_verdict_and_the_story_is_refined() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+
+    // The story moved into `refining` for the run, before the run started.
+    assert_eq!(l.state(&l.story()).await?, "refining");
+    let run = l.last_run(&l.story()).await?;
+    assert_eq!(l.cause(&l.story()).await?, Cause::RunStarted { run });
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert_eq!((row.attempt, row.role), (1, Role::Refiner));
+    assert_eq!(l.rig.report()?["env"]["LOOM_ROLE"], "refiner");
+    assert!(row.ended_at.is_some());
+    // Nothing is on the remote until Loom pushes the checked work (R-g).
+    assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    assert_eq!(l.state(&l.story()).await?, "refined");
+    assert_eq!(l.cause(&l.story()).await?, Cause::RunSucceeded { run });
+    let head = row.head_commit.ok_or("no head")?;
+    assert_eq!(tip(&l.rig.world.component, "story/SH-2"), head);
+    assert!(!l.rig.driver.work_dir(run).exists(), "the clone is removed");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn an_escalated_refiner_is_pushed_as_a_checkpoint_and_the_story_blocks() -> Res<()> {
+    let l = Loop::with(Arc::new(Custom {
+        escalate: true,
+        ..Custom::default()
+    }))
+    .await?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    // The checkpoint is on the remote, the story has not moved.
+    assert!(has_branch(&l.rig.world.component, "story/SH-2"));
+    assert_eq!(l.state(&l.story()).await?, "refining");
+    let note = format!("the refiner escalated in run {run}");
+    step(
+        &l,
+        Step::Block {
+            item: l.story(),
+            runs: vec![run],
+            note: note.clone(),
+        },
+    )
+    .await?;
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    assert_eq!(
+        l.cause(&l.story()).await?,
+        Cause::Blocked {
+            run: Some(run),
+            note
+        }
+    );
+    l.finish().await
+}
+
+#[tokio::test]
+async fn an_implementer_run_gets_its_pull_request_completed_and_the_story_goes_in_review() -> Res<()>
+{
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    step(&l, start(l.story(), Role::Implementer, 1)).await?;
+    assert_eq!(l.state(&l.story()).await?, "implementing");
+    let run = l.last_run(&l.story()).await?;
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    assert_eq!(l.state(&l.story()).await?, "in-review");
+    assert_eq!(l.cause(&l.story()).await?, Cause::PrOpened { pr: 42 });
+    // The pull request is recorded for the story, by this run.
+    let pr = l
+        .deps
+        .stores
+        .runs
+        .pr_for(COMPONENT_SLUG, 42)
+        .await?
+        .ok_or("no pull request is recorded")?;
+    assert_eq!(
+        (pr.story.as_str(), pr.run, pr.state),
+        (STORY, run, PrState::Open)
+    );
+    // Its body got the "Loom" section, after what the worker wrote (R-n).
+    let edits = l.gh_calls_of("pr edit")?;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    let body = edits[0].last().ok_or("no body")?;
+    assert!(body.starts_with("Builds SH-2."), "{body}");
+    assert!(body.contains("Loom-Story: SH-2"), "{body}");
+    for part in [
+        "\n## Loom\n",
+        "- Story: `SH-2`",
+        "(refiner, attempt 1)",
+        "(implementer, attempt 1)",
+        "- Kit: `main` (1.0.0)",
+        "task-implementer 1 allowed, 0 denied",
+        "task-reviewer 1 allowed, 0 denied",
+        ANSWER,
+    ] {
+        assert!(body.contains(part), "{part} is not in {body}");
+    }
+    assert!(!l.rig.driver.work_dir(run).exists());
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_refiner_that_fails_once_is_retried_in_a_new_clone_and_passes() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    l.rig.script(&failing())?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let first = l.last_run(&l.story()).await?;
+    // The failed run's clone is not kept: nothing of it is pushed.
+    assert!(!l.rig.driver.work_dir(first).exists());
+    l.rig.script(&json!({}))?;
+
+    step(
+        &l,
+        Step::Retry {
+            item: l.story(),
+            role: Role::Refiner,
+            failed: first,
+        },
+    )
+    .await?;
+
+    let runs = l.runs(&l.story()).await?;
+    assert_eq!(runs.len(), 2);
+    let second = &runs[1];
+    assert_eq!(second.attempt, 2);
+    assert_ne!(second.id, first);
+    assert!(second.verdict.is_some(), "the second run passed its check");
+    assert_eq!(l.state(&l.story()).await?, "refining");
+    l.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_second_failure_blocks_the_story_with_a_cause_naming_both_runs() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    l.rig.script(&failing())?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let first = l.last_run(&l.story()).await?;
+    step(
+        &l,
+        Step::Retry {
+            item: l.story(),
+            role: Role::Refiner,
+            failed: first,
+        },
+    )
+    .await?;
+    let second = l.last_run(&l.story()).await?;
+    assert_ne!(first, second);
+    assert_eq!(l.state(&l.story()).await?, "refining");
+
+    let note = format!("the refiner failed twice; run {first}: failed; run {second}: failed");
+    step(
+        &l,
+        Step::Block {
+            item: l.story(),
+            runs: vec![first, second],
+            note: note.clone(),
+        },
+    )
+    .await?;
+
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let Cause::Blocked { run, note } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    assert_eq!(run, Some(second));
+    assert!(note.contains(&first.to_string()) && note.contains(&second.to_string()));
+    // Blocking again changes nothing, and a run the reconciler left out of the note is added.
+    step(
+        &l,
+        Step::Block {
+            item: l.story(),
+            runs: vec![first, second],
+            note,
+        },
+    )
+    .await?;
+    assert_eq!(
+        l.deps
+            .stores
+            .state
+            .events("shop", ItemKind::Story, STORY)
+            .await?
+            .len(),
+        3
+    );
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_block_adds_the_runs_its_note_leaves_out() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    let run = RunId::new();
+
+    step(
+        &l,
+        Step::Block {
+            item: l.story(),
+            runs: vec![run],
+            note: "nothing named".into(),
+        },
+    )
+    .await?;
+
+    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    assert_eq!(note, format!("nothing named (runs {run})"));
+    l.finish().await
+}
+
+/// A failed implementer run that pushed its branch and opened no pull request, and the pull
+/// request of its attempt as GitHub would show it.
+async fn failed_implementer(l: &Loop) -> Res<(RunId, RunId)> {
+    let refiner = refined(l).await?;
+    l.rig.script(&json!({"skip": ["pr"]}))?;
+    let run = implemented(l).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert!(
+        !row.verdict.is_some_and(|v| v["failures"] == json!([])),
+        "the run did not pass its check: {}",
+        l.rig.stderr(run).await?
+    );
+    l.gh_pr(
+        "story/SH-2",
+        &json!({"number": 7, "state": "OPEN", "title": "t", "body": "b",
+                "headRefName": "story/SH-2", "headRefOid": "x", "baseRefName": "main"}),
+    )?;
+    l.rig.script(&json!({}))?;
+    Ok((refiner, run))
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn an_implementer_retry_closes_the_old_pull_request_and_starts_at_the_refined_commit()
+-> Res<()> {
+    let l = Loop::new().await?;
+    let (refiner, failed) = failed_implementer(&l).await?;
+    let refined_head = l
+        .deps
+        .stores
+        .runs
+        .get(refiner)
+        .await?
+        .and_then(|r| r.head_commit)
+        .ok_or("no refined commit")?;
+    let component = l.rig.world.component.clone();
+    let pushed = tip(&component, "story/SH-2");
+    assert_ne!(pushed, refined_head, "the failed attempt pushed its work");
+
+    step(
+        &l,
+        Step::Retry {
+            item: l.story(),
+            role: Role::Implementer,
+            failed,
+        },
+    )
+    .await?;
+
+    // The old pull request is closed with a comment that names the run.
+    let closes = l.gh_calls_of("pr close")?;
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert_eq!(
+        closes[0][..5],
+        ["pr", "close", "7", "--repo", COMPONENT_SLUG]
+    );
+    assert!(
+        closes[0]
+            .last()
+            .is_some_and(|c| c.contains(&failed.to_string()))
+    );
+    // The new attempt began at the refined commit, in a new run.
+    let runs = l.runs(&l.story()).await?;
+    let second = runs.last().ok_or("no run")?;
+    assert_eq!((second.attempt, second.role), (2, Role::Implementer));
+    assert_ne!(second.id, failed);
+    assert_eq!(second.base_commit, refined_head);
+    assert_eq!(l.state(&l.story()).await?, "implementing");
+    l.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_story_branch_with_a_commit_no_run_made_is_not_overwritten() -> Res<()> {
+    let l = Loop::new().await?;
+    let (_, failed) = failed_implementer(&l).await?;
+    let component = l.rig.world.component.clone();
+    // Somebody else pushes to the story branch.
+    let other = l.rig.world.file("other");
+    git(
+        l.rig.world.tmp.path(),
+        &["clone", "-q", &component.display().to_string(), "other"],
+    )?;
+    git(&other, &["checkout", "-q", "story/SH-2"])?;
+    fs::write(other.join("by-hand.txt"), "mine")?;
+    git(&other, &["add", "."])?;
+    git(&other, &["commit", "-q", "-m", "by hand"])?;
+    git(&other, &["push", "-q", "origin", "story/SH-2"])?;
+    let foreign = tip(&component, "story/SH-2");
+
+    step(
+        &l,
+        Step::Retry {
+            item: l.story(),
+            role: Role::Implementer,
+            failed,
+        },
+    )
+    .await?;
+
+    assert_eq!(tip(&component, "story/SH-2"), foreign, "not overwritten");
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let Cause::Blocked { run, note } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    assert_eq!(run, Some(failed));
+    assert!(note.contains("no run of Loom made"), "{note}");
+    assert_eq!(l.runs(&l.story()).await?.len(), 2, "no new run started");
+    l.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_lease_that_fails_blocks_the_story_and_overwrites_nothing() -> Res<()> {
+    let mut l = Loop::new().await?;
+    let (_, failed) = failed_implementer(&l).await?;
+    let component = l.rig.world.component.clone();
+    // A commit on top of the branch, made now and pushed while Loom resets the branch: after it
+    // read the branch's tip and before it pushes (the fifth git call of the retry).
+    let other = l.rig.world.file("racer");
+    git(
+        l.rig.world.tmp.path(),
+        &["clone", "-q", &component.display().to_string(), "racer"],
+    )?;
+    git(&other, &["checkout", "-q", "story/SH-2"])?;
+    fs::write(other.join("race.txt"), "moved_tip")?;
+    git(&other, &["add", "."])?;
+    git(&other, &["commit", "-q", "-m", "race"])?;
+    let moved_tip = git(&other, &["rev-parse", "HEAD"])?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let armed = Arc::new(AtomicBool::new(false));
+    let (count, flag, racer) = (Arc::clone(&calls), Arc::clone(&armed), other.clone());
+    l.deps.component_remote = Remote::with_token_var("T").with_env_source(move |_| {
+        if flag.load(Ordering::SeqCst) && count.fetch_add(1, Ordering::SeqCst) == 4 {
+            let _ = git(&racer, &["push", "-q", "origin", "story/SH-2"]);
+        }
+        Some("token".into())
+    });
+    armed.store(true, Ordering::SeqCst);
+
+    step(
+        &l,
+        Step::Retry {
+            item: l.story(),
+            role: Role::Implementer,
+            failed,
+        },
+    )
+    .await?;
+
+    assert_eq!(tip(&component, "story/SH-2"), moved_tip, "not overwritten");
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    assert!(note.contains("moved while Loom reset it"), "{note}");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_lease_refuses_a_branch_that_moved_and_a_missing_token_is_an_error() -> Res<()> {
+    let l = Loop::new().await?;
+    let component = l.rig.world.component.clone();
+    let url = component.display().to_string();
+    let remote = Remote::ambient();
+    let old = tip(&component, "main");
+    let scratch = l.rig.world.file("scratch");
+    fs::create_dir_all(&scratch)?;
+    remote.fetch_into(&scratch, &url, "main", &old).await?;
+    // The branch moves on after the scratch repository saw it.
+    let other = l.rig.world.file("mover");
+    git(l.rig.world.tmp.path(), &["clone", "-q", &url, "mover"])?;
+    fs::write(other.join("n.txt"), "n")?;
+    git(&other, &["add", "."])?;
+    git(&other, &["commit", "-q", "-m", "n"])?;
+    git(&other, &["push", "-q", "origin", "main"])?;
+
+    let refused = remote
+        .force_branch(&scratch, &url, "main", Some(&old), &old)
+        .await;
+
+    assert!(
+        matches!(&refused, Err(StepError::StaleBranch { branch, .. }) if branch == "main"),
+        "{refused:?}"
+    );
+    assert_eq!(remote.tip(&url, "nope").await?, None);
+    let unset = Remote::with_token_var("LOOM_TEST_UNSET").with_env_source(|_| None);
+    assert!(matches!(
+        unset.tip(&url, "main").await,
+        Err(StepError::MissingToken { .. })
+    ));
+    assert!(remote.tip("--evil", "main").await.is_err());
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_start_leaves_no_run_and_no_directory() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    let to = [
+        Target::Story(StoryState::Refining),
+        Target::Story(StoryState::Refined),
+        Target::Story(StoryState::Implementing),
+        Target::Story(StoryState::InReview),
+    ];
+    l.seed(&l.story(), &to).await?;
+
+    // A story in review cannot go back to `refining`: the move refuses and the run never starts.
+    let refused = step(&l, start(l.story(), Role::Refiner, 1)).await;
+
+    assert!(matches!(refused, Err(StepError::Driver(_))), "{refused:?}");
+    assert_eq!(l.state(&l.story()).await?, "in-review");
+    assert_eq!(l.runs(&l.story()).await?.len(), 0);
+    assert_eq!(l.deps.stores.runs.open().await?.len(), 0);
+    let runs_dir = l.rig.world.data.join("runs");
+    let left = fs::read_dir(&runs_dir).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "no run directory is left");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_finish_of_a_run_that_neither_passed_nor_escalated_is_refused() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    l.rig.script(&failing())?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    let finish = |run| Step::Finish {
+        item: l.story(),
+        run,
+    };
+
+    let failed = step(&l, finish(run)).await;
+    let unknown = step(&l, finish(RunId::new())).await;
+
+    assert!(matches!(failed, Err(StepError::Run { .. })), "{failed:?}");
+    assert!(matches!(unknown, Err(StepError::Run { .. })), "{unknown:?}");
+    assert_eq!(l.state(&l.story()).await?, "refining");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_refiner_whose_clone_is_lost_blocks_the_story_instead_of_looping() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    l.rig.driver.discard(run);
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    assert!(note.contains("clone was lost"), "{note}");
+    assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
+    l.finish().await
+}
+
+// A failing push or `gh` leaves the state unmoved and the run uncounted; the next pass retries
+// (plan Review Focus 5).
+#[tokio::test]
+async fn a_failing_push_leaves_the_story_where_it_is_and_the_next_try_pushes() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    let component = l.rig.world.component.clone();
+    let away = l.rig.world.file("component-away.git");
+    fs::rename(&component, &away)?;
+    let finish = Step::Finish {
+        item: l.story(),
+        run,
+    };
+
+    let failed = step(&l, finish.clone()).await;
+
+    assert!(matches!(failed, Err(StepError::Git(_))), "{failed:?}");
+    assert_eq!(l.state(&l.story()).await?, "refining");
+    assert!(
+        l.rig.driver.work_dir(run).exists(),
+        "the clone is kept for the retry"
+    );
+    assert_eq!(
+        l.runs(&l.story()).await?.len(),
+        1,
+        "no run was started or counted"
+    );
+    fs::rename(&away, &component)?;
+    step(&l, finish).await?;
+    assert_eq!(l.state(&l.story()).await?, "refined");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_failing_gh_leaves_the_story_in_implementing_and_the_next_try_completes_it() -> Res<()> {
+    let mut l = Loop::new().await?;
+    refined(&l).await?;
+    let run = implemented(&l).await?;
+    let good = l.deps.gh.clone();
+    l.deps.gh = good.clone().with_env("FAKE_GH_FAIL", "1");
+    let finish = Step::Finish {
+        item: l.story(),
+        run,
+    };
+
+    let failed = step(&l, finish.clone()).await;
+
+    assert!(matches!(failed, Err(StepError::Github(_))), "{failed:?}");
+    assert_eq!(l.state(&l.story()).await?, "implementing");
+    assert_eq!(
+        l.runs(&l.story()).await?.len(),
+        2,
+        "no run was started or counted"
+    );
+    // The token never reaches the error: the fake prints it on stderr, `Gh` scrubs it.
+    assert!(!format!("{failed:?}").contains("token"), "{failed:?}");
+    l.deps.gh = good;
+    step(&l, finish).await?;
+    assert_eq!(l.state(&l.story()).await?, "in-review");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_finished_implementer_without_a_pull_request_is_an_error_that_moves_nothing() -> Res<()> {
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    // The verdict is stored as passed, but GitHub shows no pull request for the branch.
+    let run = implemented(&l).await?;
+    fs::write(l.rig.world.file("gh-state.json"), "{}")?;
+
+    let none = step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(none, Err(StepError::NoPullRequest { .. })),
+        "{none:?}"
+    );
+    assert_eq!(l.state(&l.story()).await?, "implementing");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn polling_a_story_pull_request_records_its_state() -> Res<()> {
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    let run = implemented(&l).await?;
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+    let stored = || async {
+        Ok::<_, Box<dyn std::error::Error>>(
+            l.deps
+                .stores
+                .runs
+                .pr_for(COMPONENT_SLUG, 42)
+                .await?
+                .ok_or("no pull request")?
+                .state,
+        )
+    };
+    let poll = Step::PollPr {
+        story: l.story(),
+        pr: 42,
+    };
+    let pr = |state: &str| {
+        json!({"number": 42, "state": state, "title": "t", "body": "b",
+               "headRefName": "story/SH-2", "headRefOid": "h", "baseRefName": "main"})
+    };
+
+    l.gh_pr("42", &pr("MERGED"))?;
+    step(&l, poll.clone()).await?;
+    assert_eq!(stored().await?, PrState::Merged);
+    l.gh_pr("42", &pr("CLOSED"))?;
+    step(&l, poll.clone()).await?;
+    assert_eq!(stored().await?, PrState::Closed);
+    l.gh_pr("42", &pr("OPEN"))?;
+    step(&l, poll).await?;
+    assert_eq!(stored().await?, PrState::Open);
+
+    // A pull request the story does not have is an error.
+    let other = step(
+        &l,
+        Step::PollPr {
+            story: l.story(),
+            pr: 9,
+        },
+    )
+    .await;
+    assert!(
+        matches!(other, Err(StepError::NoPullRequest { .. })),
+        "{other:?}"
+    );
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_move_step_moves_once_and_a_second_try_is_a_no_op() -> Res<()> {
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    let to = [
+        Target::Story(StoryState::Implementing),
+        Target::Story(StoryState::InReview),
+    ];
+    l.seed(&l.story(), &to).await?;
+    let merged = Step::Move {
+        item: l.story(),
+        to: Target::Story(StoryState::Merged),
+        cause: Cause::PrMerged {
+            pr: 42,
+            commit: None,
+        },
+    };
+
+    step(&l, merged.clone()).await?;
+    step(&l, merged).await?;
+
+    assert_eq!(l.state(&l.story()).await?, "merged");
+    assert_eq!(
+        l.cause(&l.story()).await?,
+        Cause::PrMerged {
+            pr: 42,
+            commit: None
+        }
+    );
+    let moves = l
+        .deps
+        .stores
+        .state
+        .events("shop", ItemKind::Story, STORY)
+        .await?;
+    assert_eq!(moves.len(), 6);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn an_epic_intake_moves_it_to_intake_and_records_the_verdict_on_its_content() -> Res<()> {
+    let l = Loop::new().await?;
+    let epic = l.epic();
+
+    step(&l, Step::IntakeEpic { epic: epic.clone() }).await?;
+
+    assert_eq!(l.state(&epic).await?, "intake");
+    assert!(matches!(
+        l.cause(&epic).await?,
+        Cause::EpicSeen { commit: Some(_) }
+    ));
+    let poll = l.deps.poller.poll().await?;
+    let hash = poll
+        .items
+        .iter()
+        .find(|p| p.item.key == EPIC)
+        .map(|p| p.hash.clone())
+        .ok_or("no epic")?;
+    let stored = l
+        .deps
+        .stores
+        .verdicts
+        .intake("shop", ItemKind::Epic, EPIC, &hash)
+        .await?
+        .ok_or("no verdict")?;
+    assert_eq!(stored.verdict, IntakeVerdict::Accepted);
+    assert_eq!(l.deps.stores.seen.get("shop", EPIC).await?, Some(hash));
+    // An epic that is active and changed goes back to intake, with a cause that says so.
+    l.seed(&epic, &[Target::Epic(EpicState::Active)]).await?;
+    step(&l, Step::IntakeEpic { epic: epic.clone() }).await?;
+    assert_eq!(l.state(&epic).await?, "intake");
+    assert!(matches!(l.cause(&epic).await?, Cause::EpicChanged { .. }));
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_story_intake_records_the_verdict_and_marks_the_content_seen() -> Res<()> {
+    let l = Loop::new().await?;
+    let wish = ItemRef {
+        project: "shop".into(),
+        kind: ItemKind::Story,
+        key: "SH-5".into(),
+        component: "web".into(),
+        epic: None,
+    };
+
+    step(
+        &l,
+        Step::IntakeStory {
+            story: wish.clone(),
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        l.state(&wish).await?,
+        "none",
+        "intake does not queue the story"
+    );
+    let hash = l
+        .deps
+        .stores
+        .seen
+        .get("shop", "SH-5")
+        .await?
+        .ok_or("not seen")?;
+    let stored = l
+        .deps
+        .stores
+        .verdicts
+        .intake("shop", ItemKind::Story, "SH-5", &hash)
+        .await?
+        .ok_or("no verdict")?;
+    assert_eq!(stored.verdict, IntakeVerdict::Accepted);
+    // An item that is not in the planning repo cannot be taken in.
+    let gone = ItemRef {
+        key: "SH-99".into(),
+        ..wish
+    };
+    let missing = step(&l, Step::IntakeStory { story: gone }).await;
+    assert!(
+        matches!(missing, Err(StepError::ItemGone { .. })),
+        "{missing:?}"
+    );
+    l.finish().await
+}
+
+#[tokio::test]
+async fn an_unavailable_decider_records_no_verdict_and_marks_nothing_seen() -> Res<()> {
+    let l = Loop::with(Arc::new(Custom {
+        intake_down: true,
+        ..Custom::default()
+    }))
+    .await?;
+    let wish = ItemRef {
+        project: "shop".into(),
+        kind: ItemKind::Story,
+        key: "SH-5".into(),
+        component: "web".into(),
+        epic: None,
+    };
+
+    let down = step(&l, Step::IntakeStory { story: wish }).await;
+    let epic_down = step(&l, Step::IntakeEpic { epic: l.epic() }).await;
+
+    assert!(matches!(down, Err(StepError::Decider(_))), "{down:?}");
+    assert!(
+        matches!(epic_down, Err(StepError::Decider(_))),
+        "{epic_down:?}"
+    );
+    assert_eq!(l.deps.stores.seen.get("shop", "SH-5").await?, None);
+    assert_eq!(l.deps.stores.seen.get("shop", EPIC).await?, None);
+    l.finish().await
+}
+
+/// The slicer run on the epic, to its end; its id and its clone.
+async fn sliced(l: &Loop) -> Res<(RunId, std::path::PathBuf)> {
+    l.slicing().await?;
+    step(l, start(l.epic(), Role::Slicer, 1)).await?;
+    let run = l.last_run(&l.epic()).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert!(
+        row.verdict.is_some_and(|v| v["failures"] == json!([])),
+        "the slicer passed"
+    );
+    Ok((run, l.rig.driver.work_dir(run)))
+}
+
+/// Finishes the slicer run `run`: the slicing pull request is opened.
+async fn finished(l: &Loop, run: RunId) -> Result<(), StepError> {
+    step(
+        l,
+        Step::Finish {
+            item: l.epic(),
+            run,
+        },
+    )
+    .await
+}
+
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicing_is_keyed_checked_committed_pushed_and_opened_as_a_pull_request() -> Res<()> {
+    let l = Loop::new().await?;
+    let (run, work) = sliced(&l).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    let folder = row.inputs.brief.epic.clone().ok_or("no epic")?;
+    // What the stop hook leaves behind: a new story without a key, not committed.
+    fs::write(
+        work.join(&folder).join("tickets/story-third.md"),
+        "---\ntype: story\ntitle: \"the third slice\"\nparent: epic-cart\ncovers: [\"R1\"]\norigin: sliced\n---\n\n\
+         # The third slice\n\n## Requirements\n\n1. **It works**\n   **Given** a cart\n   **When** a third\n   \
+         **Then** the total follows\n",
+    )?;
+    let remote = l.rig.world.planning_remote.clone();
+    assert!(!has_branch(&remote, "loom/slice-SH-1"));
+
+    finished(&l, run).await?;
+
+    // The branch is on the planning remote, with Loom's commit for what was left (R-o).
+    assert!(has_branch(&remote, "loom/slice-SH-1"));
+    let message = git(&remote, &["log", "-1", "--format=%B", "loom/slice-SH-1"])?;
+    assert!(
+        message.starts_with("feat: slice epic SH-1 into stories"),
+        "{message}"
+    );
+    assert!(message.contains(&format!("Loom-Run: {run}")), "{message}");
+    let author = git(
+        &remote,
+        &["log", "-1", "--format=%an <%ae>", "loom/slice-SH-1"],
+    )?;
+    assert_eq!(author, "Loom Test <loom@example.test>");
+    let third = git(
+        &remote,
+        &[
+            "show",
+            &format!("loom/slice-SH-1:{folder}/tickets/story-third.md"),
+        ],
+    )?;
+    assert!(third.contains("key: SH-"), "{third}");
+    // Only the epic's `tickets/` folder differs from the planning repo's branch.
+    let changed = git(&remote, &["diff", "--name-only", "main", "loom/slice-SH-1"])?;
+    assert!(
+        changed
+            .lines()
+            .all(|f| f.starts_with(&format!("{folder}/tickets/"))),
+        "{changed}"
+    );
+    // The pull request is open and recorded under the epic, by the slicer's run.
+    let creates = l.gh_calls_of("pr create")?;
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    let call = &creates[0];
+    for pair in [["--base", "main"], ["--head", "loom/slice-SH-1"]] {
+        assert!(call.windows(2).any(|w| w == pair), "{pair:?} in {call:?}");
+    }
+    let prs = l
+        .deps
+        .stores
+        .runs
+        .prs_of("shop", ItemKind::Epic, EPIC)
+        .await?;
+    assert_eq!(prs.len(), 1);
+    assert_eq!(
+        (prs[0].repo.as_str(), prs[0].number, prs[0].run),
+        (PLANNING_SLUG, 42, run)
+    );
+    assert!(!work.exists(), "the clone is removed");
+    l.finish().await
+}
+
+// AC: TU-05.6
+#[tokio::test]
+async fn an_approved_slicing_is_merged_by_loom_and_its_commits_are_loom_s_own() -> Res<()> {
+    let l = Loop::new().await?;
+    let (run, _) = sliced(&l).await?;
+    finished(&l, run).await?;
+    let review = Step::ReviewSlicing {
+        epic: l.epic(),
+        pr: 42,
+    };
+
+    step(&l, review).await?;
+
+    let verdicts = &l.deps.stores.verdicts;
+    let stored = verdicts
+        .slicing(PLANNING_SLUG, 42)
+        .await?
+        .ok_or("no verdict")?;
+    assert_eq!(stored.verdict, SlicingVerdict::Approved);
+    assert_eq!(l.gh_calls_of("pr close")?.len(), 0);
+    l.gh_pr(
+        "42",
+        &json!({"number": 42, "state": "OPEN", "title": "t", "body": "b",
+                "headRefName": "loom/slice-SH-1", "headRefOid": "headsha",
+                "baseRefName": "main", "mergeCommit": {"oid": "mergesha"}}),
+    )?;
+
+    step(
+        &l,
+        Step::MergeSlicing {
+            epic: l.epic(),
+            pr: 42,
+        },
+    )
+    .await?;
+
+    let merges = l.gh_calls_of("pr merge")?;
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(
+        merges[0],
+        ["pr", "merge", "42", "--repo", PLANNING_SLUG, "--squash"]
+    );
+    assert_eq!(
+        verdicts.slicing_merges(PLANNING_SLUG).await?,
+        ["mergesha", "headsha"]
+    );
+    let state = l
+        .deps
+        .stores
+        .runs
+        .pr_for(PLANNING_SLUG, 42)
+        .await?
+        .ok_or("no pr")?
+        .state;
+    assert_eq!(state, PrState::Merged);
+    // Merged already: a second try records again and does not merge again.
+    l.gh_pr(
+        "42",
+        &json!({"number": 42, "state": "MERGED", "title": "t", "body": "b",
+                "headRefName": "loom/slice-SH-1", "headRefOid": "headsha",
+                "baseRefName": "main", "mergeCommit": {"oid": "mergesha"}}),
+    )?;
+    step(
+        &l,
+        Step::MergeSlicing {
+            epic: l.epic(),
+            pr: 42,
+        },
+    )
+    .await?;
+    assert_eq!(l.gh_calls_of("pr merge")?.len(), 1);
+    // The reconciler then moves the epic to `active`, once.
+    let active = Step::Move {
+        item: l.epic(),
+        to: Target::Epic(EpicState::Active),
+        cause: Cause::SlicingMerged { pr: 42 },
+    };
+    step(&l, active.clone()).await?;
+    step(&l, active).await?;
+    assert_eq!(l.state(&l.epic()).await?, "active");
+    l.finish().await
+}
+
+// AC: TU-05.6
+#[tokio::test]
+async fn with_review_nothing_merges_until_the_remote_shows_janns_merge_and_it_is_recorded()
+-> Res<()> {
+    let l = Loop::new().await?;
+    let (run, _) = sliced(&l).await?;
+    finished(&l, run).await?;
+    step(
+        &l,
+        Step::ReviewSlicing {
+            epic: l.epic(),
+            pr: 42,
+        },
+    )
+    .await?;
+    // Loom does not merge: no `merge` call was made and no merge is recorded.
+    assert_eq!(l.gh_calls_of("pr merge")?.len(), 0);
+    assert_eq!(
+        l.deps
+            .stores
+            .verdicts
+            .slicing_merges(PLANNING_SLUG)
+            .await?
+            .len(),
+        0
+    );
+    assert_eq!(l.state(&l.epic()).await?, "slicing");
+    let pr = |state: &str| {
+        json!({"number": 42, "state": state, "title": "t", "body": "b",
+               "headRefName": "loom/slice-SH-1", "headRefOid": "jannhead",
+               "baseRefName": "main", "mergeCommit": {"oid": "jannmerge"}})
+    };
+    let poll = Step::PollPr {
+        story: l.epic(),
+        pr: 42,
+    };
+
+    l.gh_pr("42", &pr("OPEN"))?;
+    step(&l, poll.clone()).await?;
+    assert_eq!(
+        l.deps
+            .stores
+            .verdicts
+            .slicing_merges(PLANNING_SLUG)
+            .await?
+            .len(),
+        0
+    );
+
+    // Jann merges: the merge commit and the head are both Loom's own slicing merges (Ruling 11),
+    // so neither brings the epic back to intake.
+    l.gh_pr("42", &pr("MERGED"))?;
+    step(&l, poll).await?;
+
+    assert_eq!(
+        l.deps.stores.verdicts.slicing_merges(PLANNING_SLUG).await?,
+        ["jannmerge", "jannhead"]
+    );
+    let stored = l
+        .deps
+        .stores
+        .runs
+        .pr_for(PLANNING_SLUG, 42)
+        .await?
+        .ok_or("no pr")?;
+    assert_eq!(stored.state, PrState::Merged);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_slicing_pull_request_merged_before_any_review_counts_as_approved() -> Res<()> {
+    let l = Loop::new().await?;
+    let (run, _) = sliced(&l).await?;
+    finished(&l, run).await?;
+    l.gh_pr(
+        "42",
+        &json!({"number": 42, "state": "MERGED", "title": "t", "body": "b",
+                "headRefName": "loom/slice-SH-1", "headRefOid": "h",
+                "baseRefName": "main", "mergeCommit": {"oid": "m"}}),
+    )?;
+
+    step(
+        &l,
+        Step::PollPr {
+            story: l.epic(),
+            pr: 42,
+        },
+    )
+    .await?;
+
+    let stored = l
+        .deps
+        .stores
+        .verdicts
+        .slicing(PLANNING_SLUG, 42)
+        .await?
+        .ok_or("no verdict")?;
+    assert_eq!(stored.verdict, SlicingVerdict::Approved);
+    assert_eq!(stored.merge_commit.as_deref(), Some("m"));
+    // A merged pull request with no merge commit is an error, not a record.
+    l.gh_pr(
+        "42",
+        &json!({"number": 42, "state": "MERGED", "title": "t", "body": "b",
+                "headRefName": "loom/slice-SH-1", "headRefOid": "h", "baseRefName": "main"}),
+    )?;
+    let none = step(
+        &l,
+        Step::MergeSlicing {
+            epic: l.epic(),
+            pr: 42,
+        },
+    )
+    .await;
+    assert!(matches!(none, Err(StepError::NotMerged { .. })), "{none:?}");
+    l.finish().await
+}
+
+// AC: TU-05.6
+#[tokio::test]
+async fn a_returned_slicing_is_closed_with_the_reasons_and_sliced_again_from_a_clean_branch()
+-> Res<()> {
+    let l = Loop::with(Arc::new(Custom {
+        slicing: Some(SlicingVerdict::Returned {
+            reasons: vec!["too coarse".into(), "no tests".into()],
+        }),
+        ..Custom::default()
+    }))
+    .await?;
+    let (first, _) = sliced(&l).await?;
+    finished(&l, first).await?;
+    let remote = l.rig.world.planning_remote.clone();
+    assert!(has_branch(&remote, "loom/slice-SH-1"));
+
+    step(
+        &l,
+        Step::ReviewSlicing {
+            epic: l.epic(),
+            pr: 42,
+        },
+    )
+    .await?;
+
+    let closes = l.gh_calls_of("pr close")?;
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    let comment = closes[0].last().ok_or("no comment")?;
+    assert!(comment.contains("too coarse; no tests"), "{comment}");
+    let state = l
+        .deps
+        .stores
+        .runs
+        .pr_for(PLANNING_SLUG, 42)
+        .await?
+        .ok_or("no pr")?
+        .state;
+    assert_eq!(state, PrState::Closed);
+    let stored = l
+        .deps
+        .stores
+        .verdicts
+        .slicing(PLANNING_SLUG, 42)
+        .await?
+        .ok_or("none")?;
+    assert!(matches!(stored.verdict, SlicingVerdict::Returned { .. }));
+
+    // The retry removes the branch, so the second slicer starts from the planning repo's branch.
+    step(
+        &l,
+        Step::Retry {
+            item: l.epic(),
+            role: Role::Slicer,
+            failed: first,
+        },
+    )
+    .await?;
+
+    assert!(!has_branch(&remote, "loom/slice-SH-1"));
+    let runs = l.runs(&l.epic()).await?;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1].attempt, 2);
+    assert_eq!(runs[1].base_commit, tip(&remote, "main"));
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_slicing_that_changed_files_outside_the_epic_s_tickets_blocks_the_epic() -> Res<()> {
+    let l = Loop::new().await?;
+    let (run, work) = sliced(&l).await?;
+    fs::write(work.join("README.md"), "changed by the slicer\n")?;
+
+    finished(&l, run).await?;
+
+    assert_eq!(l.state(&l.epic()).await?, "blocked");
+    let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {
+        return Err("not a block".into());
+    };
+    assert!(
+        note.contains("outside") && note.contains("README.md"),
+        "{note}"
+    );
+    assert!(!has_branch(&l.rig.world.planning_remote, "loom/slice-SH-1"));
+    assert!(!work.exists(), "the clone is removed");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_slicing_whose_plan_check_fails_blocks_the_epic() -> Res<()> {
+    let l = Loop::new().await?;
+    let (run, work) = sliced(&l).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    let folder = row.inputs.brief.epic.clone().ok_or("no epic")?;
+    // A story whose front matter is broken makes `loom plan check` fail.
+    fs::write(
+        work.join(&folder).join("tickets/story-broken.md"),
+        "---\ntype: [\n---\n",
+    )?;
+
+    finished(&l, run).await?;
+
+    assert_eq!(l.state(&l.epic()).await?, "blocked");
+    let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {
+        return Err("not a block".into());
+    };
+    assert!(note.contains("plan check"), "{note}");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_slicing_pull_request_that_is_already_open_is_reused_after_a_crash() -> Res<()> {
+    let l = Loop::new().await?;
+    let (run, _) = sliced(&l).await?;
+    // The pull request was opened by an earlier try that died before recording it.
+    l.gh_pr(
+        "loom/slice-SH-1",
+        &json!({"number": 77, "state": "OPEN", "title": "t", "body": "b",
+                "headRefName": "loom/slice-SH-1", "headRefOid": "h", "baseRefName": "main"}),
+    )?;
+
+    finished(&l, run).await?;
+
+    assert_eq!(l.gh_calls_of("pr create")?.len(), 0);
+    let prs = l
+        .deps
+        .stores
+        .runs
+        .prs_of("shop", ItemKind::Epic, EPIC)
+        .await?;
+    assert_eq!(prs.iter().map(|p| p.number).collect::<Vec<_>>(), [77]);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_failing_gh_leaves_a_pushed_slicing_without_a_recorded_pull_request() -> Res<()> {
+    let mut l = Loop::new().await?;
+    let (run, _) = sliced(&l).await?;
+    let good = l.deps.gh.clone();
+    l.deps.gh = good.clone().with_env("FAKE_GH_FAIL", "1");
+
+    let failed = finished(&l, run).await;
+
+    assert!(matches!(failed, Err(StepError::Github(_))), "{failed:?}");
+    assert_eq!(l.state(&l.epic()).await?, "slicing");
+    assert_eq!(
+        l.deps
+            .stores
+            .runs
+            .prs_of("shop", ItemKind::Epic, EPIC)
+            .await?
+            .len(),
+        0
+    );
+    // The next try opens the pull request.
+    l.deps.gh = good;
+    finished(&l, run).await?;
+    assert_eq!(
+        l.deps
+            .stores
+            .runs
+            .prs_of("shop", ItemKind::Epic, EPIC)
+            .await?
+            .len(),
+        1
+    );
+    // And a failing `gh` stops a merge before anything is recorded.
+    l.deps.gh = l.deps.gh.clone().with_env("FAKE_GH_FAIL", "1");
+    let merge = step(
+        &l,
+        Step::MergeSlicing {
+            epic: l.epic(),
+            pr: 42,
+        },
+    )
+    .await;
+    assert!(matches!(merge, Err(StepError::Github(_))), "{merge:?}");
+    assert_eq!(
+        l.deps
+            .stores
+            .verdicts
+            .slicing_merges(PLANNING_SLUG)
+            .await?
+            .len(),
+        0
+    );
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_slicing_run_that_failed_is_retried_without_closing_or_deleting_anything() -> Res<()> {
+    let l = Loop::new().await?;
+    l.slicing().await?;
+    l.rig.script(&failing())?;
+    step(&l, start(l.epic(), Role::Slicer, 1)).await?;
+    let first = l.last_run(&l.epic()).await?;
+    l.rig.script(&json!({}))?;
+
+    step(
+        &l,
+        Step::Retry {
+            item: l.epic(),
+            role: Role::Slicer,
+            failed: first,
+        },
+    )
+    .await?;
+
+    assert_eq!(l.runs(&l.epic()).await?.len(), 2);
+    assert_eq!(l.gh_calls_of("pr close")?.len(), 0);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_review_of_a_pull_request_loom_did_not_open_is_an_error() -> Res<()> {
+    let l = Loop::new().await?;
+    l.slicing().await?;
+
+    let none = step(
+        &l,
+        Step::ReviewSlicing {
+            epic: l.epic(),
+            pr: 5,
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(none, Err(StepError::NoPullRequest { .. })),
+        "{none:?}"
+    );
+    l.finish().await
+}
+
+#[tokio::test]
+async fn the_planning_remote_signs_in_with_a_token_that_never_shows() -> Res<()> {
+    let l = Loop::new().await?;
+    let remote = Remote::with_token_var("T").with_env_source(|_| Some("s3cr3t-token".into()));
+    let url = l.rig.world.planning_remote.display().to_string();
+
+    // A local remote needs no credential; git is given one anyway and ignores it.
+    let tip = remote.tip(&url, "main").await?;
+    let missing = remote.tip("/no/such/remote", "main").await;
+
+    assert!(tip.is_some());
+    let shown = format!("{missing:?}");
+    assert!(
+        missing.is_err() && !shown.contains("s3cr3t-token"),
+        "{shown}"
+    );
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_run_that_ended_before_a_restart_is_finished_like_any_other() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    l.seed(&l.story(), &[Target::Story(StoryState::Refining)])
+        .await?;
+    // The run was made by the driver alone, as one of an earlier Loom process.
+    let result = l
+        .rig
+        .driver
+        .run(l.rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+    assert!(result.passed());
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run: result.run,
+        },
+    )
+    .await?;
+
+    assert_eq!(l.state(&l.story()).await?, "refined");
+    assert_eq!(
+        tip(&l.rig.world.component, "story/SH-2"),
+        result.head.ok_or("no head")?
+    );
+    l.rig.driver.discard(result.run);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_slicing_that_ended_before_a_restart_is_finished_like_any_other() -> Res<()> {
+    let l = Loop::new().await?;
+    l.slicing().await?;
+    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
+    assert!(result.passed());
+
+    finished(&l, result.run).await?;
+
+    let prs = l
+        .deps
+        .stores
+        .runs
+        .prs_of("shop", ItemKind::Epic, EPIC)
+        .await?;
+    assert_eq!(prs.len(), 1);
+    l.finish().await
+}

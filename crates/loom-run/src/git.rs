@@ -112,6 +112,23 @@ pub async fn run_network(
     Ok(trimmed(&raw))
 }
 
+/// Like [`run_network`], with `env` added to git's environment: how a caller hands git a
+/// credential without it being an argument (an argument shows in `ps` and in error messages).
+///
+/// # Errors
+/// As [`run_network`].
+pub async fn run_network_env(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    limit: Duration,
+    env: &[(String, String)],
+) -> Result<String, GitError> {
+    let mut command = network_command(cwd, args);
+    command.envs(env.iter().map(|(k, v)| (k, v)));
+    let raw = execute(command, &display(args), Some(limit)).await?;
+    Ok(trimmed(&raw))
+}
+
 /// The command [`run_network`] runs.
 fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
     let mut command = command(cwd, args, &NETWORK_CONFIG);
@@ -261,6 +278,25 @@ mod tests {
         .await
         .expect("git config runs");
         assert_eq!((speed.as_str(), time.as_str()), ("1024", "60"));
+    }
+
+    #[tokio::test]
+    async fn a_network_call_can_be_given_environment_variables() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let env = [
+            ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
+            ("GIT_CONFIG_KEY_0".to_owned(), "loom.test".to_owned()),
+            ("GIT_CONFIG_VALUE_0".to_owned(), "from-env".to_owned()),
+        ];
+        let value = run_network_env(
+            Some(tmp.path()),
+            &["config".as_ref(), "--get".as_ref(), "loom.test".as_ref()],
+            Duration::from_secs(30),
+            &env,
+        )
+        .await
+        .expect("git config runs");
+        assert_eq!(value, "from-env");
     }
 
     #[tokio::test]

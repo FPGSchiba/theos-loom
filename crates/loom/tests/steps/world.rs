@@ -1,0 +1,260 @@
+//! The world of a step test: the driver's rig (remotes, kit, throwaway PostgreSQL, the fake `claude`
+//! and `gh`, the stand-in decider), a poller on the planning remote and the dependencies of the
+//! steps built over them.
+//!
+//! A binary includes this file with `#[path = "steps/world.rs"] mod loop_world;` after the driver's
+//! `world`; it uses all of it (see `common/mod.rs`).
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use loom::facts::Stores;
+use loom::github::Gh;
+use loom::poll::{PollConfig, Poller};
+use loom::step::{
+    ComponentRepo, ComponentRepos, Identity, Remote, RoleCaps, StepDeps, StepError, StepSettings,
+};
+use loom_core::decider::{BoxFuture, Decider};
+use loom_core::run::RunId;
+use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, StoryState, Target};
+use loom_store::state::MoveRequest;
+use serde_json::{Value, json};
+
+use crate::support::stand_in::StandIn;
+use crate::world::{EPIC, MAIN, Res, Rig, STORY, example, git};
+
+/// The name of the token variable of the fake `gh`.
+const TOKEN_VAR: &str = "LOOM_TEST_GH_TOKEN_B12B";
+
+/// The repository the component's pull requests are in, as `gh` names it.
+pub const COMPONENT_SLUG: &str = "shop/web";
+/// The repository the slicing pull requests are in, as `gh` names it.
+pub const PLANNING_SLUG: &str = "shop/planning";
+
+/// The component's repository as the test's remote.
+struct Fixed(ComponentRepo);
+
+impl ComponentRepos for Fixed {
+    fn find<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<ComponentRepo, StepError>> {
+        let repo = self.0.clone();
+        Box::pin(async move { Ok(repo) })
+    }
+}
+
+/// A rig with the steps' dependencies over it.
+pub struct Loop {
+    pub rig: Rig,
+    pub deps: StepDeps,
+}
+
+impl Loop {
+    /// A loop with the stand-in decider.
+    pub async fn new() -> Res<Self> {
+        Self::over(Rig::new().await?, Arc::new(StandIn::default())).await
+    }
+
+    /// A loop whose decider is `decider`.
+    pub async fn with(decider: Arc<dyn Decider>) -> Res<Self> {
+        let rig = Rig::with(|c| c, |gh| gh, Arc::clone(&decider)).await?;
+        Self::over(rig, decider).await
+    }
+
+    /// The steps' dependencies over `rig`; `decider` is the one the steps ask.
+    async fn over(rig: Rig, decider: Arc<dyn Decider>) -> Res<Self> {
+        let world = &rig.world;
+        let gh = Gh::new(TOKEN_VAR)
+            .with_program(example("fake_gh"))
+            .with_env_source(|name| (name == TOKEN_VAR).then(|| "token".to_owned()))
+            .with_env(
+                "FAKE_GH_STATE",
+                world.file("gh-state.json").display().to_string(),
+            )
+            .with_env(
+                "FAKE_GH_LOG",
+                world.file("gh-calls.jsonl").display().to_string(),
+            );
+        let poller = Arc::new(Poller::new(PollConfig {
+            project: "shop".into(),
+            remote: world.planning_remote.display().to_string(),
+            branch: MAIN.into(),
+            clone: loom::poll::clone_path(&world.data),
+        }));
+        // The loop polls before it runs anything: the planning clone is there.
+        poller.poll().await?;
+        let deps = StepDeps {
+            project: "shop".into(),
+            planning_repo: PLANNING_SLUG.into(),
+            poller,
+            stores: Stores {
+                runs: rig.runs.clone(),
+                ..Stores::new(rig.db.pool())
+            },
+            driver: rig.driver.clone(),
+            gh,
+            decider,
+            repos: Arc::new(Fixed(ComponentRepo {
+                url: world.component.display().to_string(),
+                default_branch: MAIN.into(),
+                slug: COMPONENT_SLUG.into(),
+            })),
+            component_remote: Remote::ambient(),
+            planning_remote: Remote::ambient(),
+            settings: StepSettings {
+                kit: world.kit_ref(),
+                caps: RoleCaps::default(),
+                model: None,
+                identity: Some(Identity {
+                    name: "Loom Test".into(),
+                    email: "loom@example.test".into(),
+                }),
+            },
+        };
+        Ok(Self { rig, deps })
+    }
+
+    /// The story of the fixture.
+    pub fn story(&self) -> ItemRef {
+        item(&self.deps.project, ItemKind::Story, STORY, Some(EPIC))
+    }
+
+    /// The epic of the fixture.
+    pub fn epic(&self) -> ItemRef {
+        item(&self.deps.project, ItemKind::Epic, EPIC, None)
+    }
+
+    /// Puts `item` through `targets`, as a script would.
+    pub async fn seed(&self, item: &ItemRef, targets: &[Target]) -> Res<()> {
+        let (state, project) = (&self.deps.stores.state, &item.project);
+        let done = state.events(project, item.kind, &item.key).await?.len();
+        for (n, to) in targets.iter().enumerate() {
+            self.deps
+                .stores
+                .state
+                .apply(&MoveRequest {
+                    item: item.clone(),
+                    to: *to,
+                    actor: Actor::Loom,
+                    cause: Cause::Scripted {
+                        note: "a test".into(),
+                    },
+                    idempotency_key: format!("seed:{}:{}", item.key, done + n),
+                })
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The epic active and the story queued: where the loop picks the story up.
+    pub async fn queued(&self) -> Res<()> {
+        let active = [
+            Target::Epic(EpicState::Intake),
+            Target::Epic(EpicState::Active),
+        ];
+        self.seed(&self.epic(), &active).await?;
+        self.seed(&self.story(), &[Target::Story(StoryState::Queued)])
+            .await
+    }
+
+    /// The epic in `slicing`.
+    pub async fn slicing(&self) -> Res<()> {
+        let to = [
+            Target::Epic(EpicState::Intake),
+            Target::Epic(EpicState::Slicing),
+        ];
+        self.seed(&self.epic(), &to).await
+    }
+
+    /// The plain state of `item`.
+    pub async fn state(&self, item: &ItemRef) -> Res<String> {
+        let current = self
+            .deps
+            .stores
+            .state
+            .current(&item.project, item.kind, &item.key)
+            .await?;
+        Ok(current.map_or_else(|| "none".to_owned(), |c| c.status.name().to_owned()))
+    }
+
+    /// The cause of the item's latest move.
+    pub async fn cause(&self, item: &ItemRef) -> Res<Cause> {
+        let events = self
+            .deps
+            .stores
+            .state
+            .events(&item.project, item.kind, &item.key)
+            .await?;
+        Ok(events.last().ok_or("the item has no moves")?.cause.clone())
+    }
+
+    /// The runs of `item` (since its last restart), oldest first.
+    pub async fn runs(&self, item: &ItemRef) -> Res<Vec<loom_store::runs::RunRow>> {
+        let runs = &self.deps.stores.runs;
+        Ok(match item.kind {
+            ItemKind::Story => runs.runs_of(&item.project, &item.key).await?,
+            ItemKind::Epic => runs.epic_runs_of(&item.project, &item.key).await?,
+        })
+    }
+
+    /// The latest run of `item`.
+    pub async fn last_run(&self, item: &ItemRef) -> Res<RunId> {
+        Ok(self
+            .runs(item)
+            .await?
+            .last()
+            .ok_or("the item has no run")?
+            .id)
+    }
+
+    /// Leaves the facts of pull request `key` (a number or a branch) for the fake `gh`.
+    pub fn gh_pr(&self, key: &str, pr: &Value) -> Res<()> {
+        let path = self.rig.world.file("gh-state.json");
+        let mut state: Value = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| json!({}));
+        state[key] = pr.clone();
+        fs::write(path, state.to_string())?;
+        Ok(())
+    }
+
+    /// The arguments of the calls the fake `gh` got whose first two words are `command`.
+    pub fn gh_calls_of(&self, command: &str) -> Res<Vec<Vec<String>>> {
+        let words: Vec<&str> = command.split(' ').collect();
+        Ok(self
+            .rig
+            .gh_calls()?
+            .into_iter()
+            .filter(|call| call.iter().zip(&words).filter(|(a, b)| a == *b).count() == words.len())
+            .collect())
+    }
+
+    /// Drops the throwaway database.
+    pub async fn finish(self) -> Res<()> {
+        self.rig.finish().await
+    }
+}
+
+/// The commit the branch `branch` of the bare repository `remote` points at; empty without it.
+pub fn tip(remote: &Path, branch: &str) -> String {
+    git(remote, &["rev-parse", &format!("refs/heads/{branch}")]).unwrap_or_default()
+}
+
+/// Whether the branch exists in the bare repository.
+pub fn has_branch(remote: &Path, branch: &str) -> bool {
+    git(
+        remote,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )
+    .is_ok()
+}
+
+fn item(project: &str, kind: ItemKind, key: &str, epic: Option<&str>) -> ItemRef {
+    ItemRef {
+        project: project.into(),
+        kind,
+        key: key.into(),
+        component: "web".into(),
+        epic: epic.map(str::to_owned),
+    }
+}

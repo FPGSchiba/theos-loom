@@ -162,6 +162,64 @@ impl Gh {
         parse(&args, &out)
     }
 
+    /// The pull request whose head is the branch `head` of `repo`; `None` when it has none. When a
+    /// branch has had several, the one `gh` names for it: the open one, else the latest.
+    ///
+    /// # Errors
+    ///
+    /// [`GithubError`] when `gh` fails (other than that no pull request exists) or its JSON is not
+    /// a pull request.
+    pub async fn find(&self, repo: &str, head: &str) -> Result<Option<PrFacts>, GithubError> {
+        let args = ["pr", "view", head, "--repo", repo, "--json", PR_JSON_FIELDS];
+        match self.run(None, &args).await {
+            Ok(out) => parse(&args, &out).map(Some),
+            Err(GithubError::Failed { stderr, .. })
+                if stderr.contains("no pull requests found") =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The commit a merged pull request `number` of `repo` made on its base branch; `None` while it
+    /// is not merged.
+    ///
+    /// # Errors
+    ///
+    /// [`GithubError`] when `gh` fails or its JSON is not what was asked for.
+    pub async fn merge_commit(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Result<Option<String>, GithubError> {
+        #[derive(serde::Deserialize)]
+        struct Commit {
+            oid: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Merged {
+            #[serde(rename = "mergeCommit")]
+            merge_commit: Option<Commit>,
+        }
+        let number = number.to_string();
+        let args = [
+            "pr",
+            "view",
+            &number,
+            "--repo",
+            repo,
+            "--json",
+            "mergeCommit",
+        ];
+        let out = self.run(None, &args).await?;
+        let merged: Merged = serde_json::from_str(&out).map_err(|e| GithubError::Unreadable {
+            command: command_name(&args),
+            reason: e.to_string(),
+        })?;
+        Ok(merged.merge_commit.map(|c| c.oid))
+    }
+
     /// Replaces the body of pull request `number` of `repo`.
     ///
     /// # Errors

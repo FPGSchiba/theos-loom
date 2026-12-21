@@ -89,6 +89,12 @@ impl Poller {
         }
     }
 
+    /// What this poller was made with.
+    #[must_use]
+    pub fn config(&self) -> &PollConfig {
+        &self.config
+    }
+
     /// Fetches the planning repo, resets the clone to the branch's head and reads it.
     ///
     /// Items that don't parse or that `loom plan check` reports errors on are in

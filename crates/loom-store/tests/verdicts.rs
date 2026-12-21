@@ -139,6 +139,24 @@ async fn a_slicing_verdict_and_its_merge_commit_round_trip() {
 }
 
 #[tokio::test]
+async fn a_merge_can_leave_several_commits_and_the_first_stays_the_merge_commit() {
+    let db = TestDb::create().await.unwrap();
+    let store = VerdictStore::new(db.pool().clone());
+    store
+        .record_slicing(REPO, 9, &SlicingVerdict::Approved)
+        .await
+        .unwrap();
+    store.record_slicing_merge(REPO, 9, "merge").await.unwrap();
+    store.record_slicing_merge(REPO, 9, "head").await.unwrap();
+    // The same commit twice is recorded once.
+    store.record_slicing_merge(REPO, 9, "head").await.unwrap();
+    let stored = store.slicing(REPO, 9).await.unwrap().unwrap();
+    assert_eq!(stored.merge_commit.as_deref(), Some("merge"));
+    assert_eq!(store.slicing_merges(REPO).await.unwrap(), ["merge", "head"]);
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_merge_without_a_verdict_is_refused() {
     let db = TestDb::create().await.unwrap();
     let store = VerdictStore::new(db.pool().clone());

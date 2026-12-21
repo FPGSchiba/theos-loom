@@ -145,8 +145,10 @@ impl VerdictStore {
         }))
     }
 
-    /// Records the commit of Loom's own merge of slicing pull request `number` of `repo`: the
-    /// poller does not take the stories it brings as a change by Jann (R-q).
+    /// Records a commit of the merge of slicing pull request `number` of `repo`: the poller does
+    /// not take the stories it brings as a change by Jann (R-q). A merge can leave more than one
+    /// such commit (its merge commit and its head, Ruling 11): each call adds one, and the first
+    /// stays [`StoredSlicing::merge_commit`].
     ///
     /// # Errors
     /// [`StoreError::Corrupt`] when the pull request has no verdict (Loom merges only after its
@@ -158,7 +160,10 @@ impl VerdictStore {
         commit: &str,
     ) -> Result<(), StoreError> {
         let done = sqlx::query(
-            "update slicing_verdicts set merge_commit = $3 where repo = $1 and number = $2",
+            "update slicing_verdicts set merge_commit = coalesce(merge_commit, $3), \
+             merge_commits = case when $3 = any(merge_commits) then merge_commits \
+             else array_append(merge_commits, $3) end \
+             where repo = $1 and number = $2",
         )
         .bind(repo)
         .bind(to_db(number)?)
@@ -180,8 +185,7 @@ impl VerdictStore {
     /// Database errors.
     pub async fn slicing_merges(&self, repo: &str) -> Result<Vec<String>, StoreError> {
         let rows: Vec<(String,)> = sqlx::query_as(
-            "select merge_commit from slicing_verdicts \
-             where repo = $1 and merge_commit is not null order by number",
+            "select unnest(merge_commits) from slicing_verdicts where repo = $1 order by number",
         )
         .bind(repo)
         .fetch_all(&self.pool)

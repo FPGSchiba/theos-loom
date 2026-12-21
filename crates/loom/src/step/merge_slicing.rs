@@ -1,0 +1,58 @@
+//! `merge_slicing` (R-o): merges the approved slicing pull request (`slicing = auto`) and records
+//! its commits as Loom's own, so the poller does not take the stories it brings as a change by
+//! Jann.
+
+use loom_core::decider::SlicingVerdict;
+use loom_core::state::ItemRef;
+use loom_store::runs::PrState;
+
+use super::{StepDeps, StepError};
+
+/// Squash-merges slicing pull request `number` and records the merge.
+///
+/// # Errors
+/// [`StepError`] when `gh` or a store fails; a merge that did happen but was not recorded is
+/// recorded by the next try, which sees the pull request merged and does not merge again.
+pub(super) async fn run(deps: &StepDeps, _epic: &ItemRef, number: u64) -> Result<(), StepError> {
+    let repo = &deps.planning_repo;
+    let facts = deps.gh.view(repo, number).await?;
+    if facts.state != "MERGED" {
+        deps.gh.merge_squash(repo, number).await?;
+    }
+    record(deps, number).await
+}
+
+/// Records that slicing pull request `number` is merged: its state, and its merge commit and its
+/// head commit as slicing merges (Ruling 11). A pull request nobody reviewed counts as approved by
+/// whoever merged it.
+///
+/// # Errors
+/// [`StepError::NotMerged`] when GitHub names no merge commit; other [`StepError`]s from `gh` and
+/// the stores.
+pub(super) async fn record(deps: &StepDeps, number: u64) -> Result<(), StepError> {
+    let repo = &deps.planning_repo;
+    let facts = deps.gh.view(repo, number).await?;
+    let commit = deps
+        .gh
+        .merge_commit(repo, number)
+        .await?
+        .ok_or_else(|| StepError::NotMerged {
+            repo: repo.clone(),
+            number,
+        })?;
+    let verdicts = &deps.stores.verdicts;
+    if verdicts.slicing(repo, number).await?.is_none() {
+        verdicts
+            .record_slicing(repo, number, &SlicingVerdict::Approved)
+            .await?;
+    }
+    verdicts.record_slicing_merge(repo, number, &commit).await?;
+    verdicts
+        .record_slicing_merge(repo, number, &facts.head)
+        .await?;
+    deps.stores
+        .runs
+        .pr_state(repo, number, PrState::Merged)
+        .await?;
+    Ok(())
+}

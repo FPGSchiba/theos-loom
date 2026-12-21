@@ -19,4 +19,6 @@ pub mod github;
 pub mod poll;
 pub mod run_lookup;
 pub mod state_sync;
+#[cfg(unix)]
+pub mod step;
 pub mod verdict;

@@ -23,7 +23,7 @@ use loom_core::state::ItemRef;
 use loom_run::prices::PriceBook;
 use serde_json::json;
 use support::stand_in::StandIn;
-use world::{BARE_KIT, EPIC, Res, Rig, STORY, failing, git, push_refined};
+use world::{BARE_KIT, EPIC, Res, Rig, STORY, failing, git};
 
 /// The refiner's run, to its end; the rig, the run's result and what the fake `claude` reported.
 async fn refined(rig: &Rig) -> Res<loom::driver::RunResult> {
@@ -568,7 +568,17 @@ async fn a_configuration_that_keeps_run_directories_keeps_them_on_discard() -> R
 impl Rig {
     /// The same rig with a price book, which only has to be accepted.
     fn with_prices(mut self) -> Self {
-        self.driver = self.driver.with_prices(PriceBook::default());
+        let driver = Arc::into_inner(self.driver).expect("the rig is the driver's only owner");
+        self.driver = Arc::new(driver.with_prices(PriceBook::default()));
         self
     }
+}
+
+/// Pushes a finished refiner's clone to the component's remote, as the loop's step does.
+fn push_refined(work: &std::path::Path) -> Res<()> {
+    git(
+        work,
+        &["push", "-q", "origin", &format!("HEAD:story/{STORY}")],
+    )?;
+    Ok(())
 }

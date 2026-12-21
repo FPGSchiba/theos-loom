@@ -220,7 +220,8 @@ impl World {
         }
     }
 
-    fn kit_ref(&self) -> KitRef {
+    /// The pinned kit of the runs.
+    pub fn kit_ref(&self) -> KitRef {
         KitRef {
             repository: self.kit.display().to_string(),
             version: MAIN.into(),
@@ -228,21 +229,12 @@ impl World {
     }
 }
 
-/// Pushes a finished refiner's clone to the component's remote, as the loop's step does.
-pub fn push_refined(work: &Path) -> Res<()> {
-    git(
-        work,
-        &["push", "-q", "origin", &format!("HEAD:story/{STORY}")],
-    )?;
-    Ok(())
-}
-
 /// A driver on a throwaway database, with the files the fakes share.
 pub struct Rig {
     pub world: World,
     pub db: TestDb,
     pub runs: RunStore,
-    pub driver: Driver<LocalLauncher, PgRawStreamStore>,
+    pub driver: Arc<Driver<LocalLauncher, PgRawStreamStore>>,
 }
 
 impl Rig {
@@ -289,18 +281,20 @@ impl Rig {
                 "FAKE_GH_LOG",
                 world.file("gh-calls.jsonl").display().to_string(),
             ));
-        let driver = Driver::new(
-            run_config,
-            launcher,
-            PgRawStreamStore::new(db.pool().clone()),
-            runs.clone(),
-            decider,
-            Arc::new(gh),
-        )
-        .with_settings(Settings {
-            loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
-            placement: Placement::Host,
-        });
+        let driver = Arc::new(
+            Driver::new(
+                run_config,
+                launcher,
+                PgRawStreamStore::new(db.pool().clone()),
+                runs.clone(),
+                decider,
+                Arc::new(gh),
+            )
+            .with_settings(Settings {
+                loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
+                placement: Placement::Host,
+            }),
+        );
         Ok(Self {
             world,
             db,

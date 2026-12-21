@@ -18,7 +18,7 @@ mod spec;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use loom_core::decider::Decider;
+use loom_core::decider::{BoxFuture, Decider};
 use loom_core::kit::{Brief, Role};
 use loom_core::run::{RawStreamStore, RunId, StopCause};
 use loom_core::state::ItemRef;
@@ -40,6 +40,12 @@ use events::Recorded;
 use prepare::{PrepLauncher, Shared, State};
 
 pub use spec::{ENV_LOG, ENV_SOCKET, Placement, Settings};
+
+/// What a caller does at the moment a run has its id and its files and is about to be recorded
+/// and started: the step moves its item into the role's working state with the run's id as the
+/// cause. When it fails the run does not start and [`Driver::run_with`] fails with
+/// [`DriverError::Prepare`].
+pub type StartHook = Box<dyn FnOnce(RunId) -> BoxFuture<'static, Result<(), String>> + Send>;
 
 /// One run to make.
 #[derive(Debug, Clone)]
@@ -183,6 +189,18 @@ where
     /// [`DriverError`] when the run cannot start or be prepared, its record cannot be written, or
     /// the verdict cannot be made (the run's end is stored first).
     pub async fn run(&self, plan: RunPlan) -> Result<RunResult, DriverError> {
+        self.run_with(plan, None).await
+    }
+
+    /// Like [`Driver::run`], with a [`StartHook`] that runs when the run is ready to start.
+    ///
+    /// # Errors
+    /// As [`Driver::run`]; also when the hook fails.
+    pub async fn run_with(
+        &self,
+        plan: RunPlan,
+        started: Option<StartHook>,
+    ) -> Result<RunResult, DriverError> {
         let (recorded, watching) = watch::channel(Recorded::Pending);
         let role = plan.role;
         let spec = spec::run_spec(&plan, &self.settings);
@@ -194,6 +212,7 @@ where
             decider: Arc::clone(&self.decider),
             recorded,
             state: Mutex::new(State::default()),
+            started: Mutex::new(started),
         });
         // The clone must outlive the run: the verdict and the push read it.
         let mut config = self.config.clone();
@@ -310,6 +329,12 @@ where
             self.pr.as_ref(),
         )
         .await
+    }
+
+    /// The clone of `run`: where [`RunResult::work`] points, for a step that runs after a restart.
+    #[must_use]
+    pub fn work_dir(&self, run: RunId) -> PathBuf {
+        run_dir(&self.config, run).join("work")
     }
 
     /// Removes the run directory (the clone) of a [`RunResult`], unless the configuration keeps run
