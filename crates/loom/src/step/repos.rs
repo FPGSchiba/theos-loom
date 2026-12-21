@@ -77,7 +77,7 @@ fn read_component(clone: &std::path::Path, id: &str) -> Result<ComponentRepo, St
 
 /// `owner/name` of a repository URL such as `git@github.com:o/r.git` or
 /// `https://github.com/o/r`; `None` when it has fewer than two path segments.
-fn slug_of(url: &str) -> Option<String> {
+pub(crate) fn slug_of(url: &str) -> Option<String> {
     let path = url.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     let mut parts = path.rsplit(['/', ':']).filter(|p| !p.is_empty());

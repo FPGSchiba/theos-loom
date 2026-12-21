@@ -29,6 +29,17 @@ pub enum Command {
     /// The workflow kit's commands: hooks, end-of-run checks, keys, provisioning, schemas.
     #[command(subcommand)]
     Kit(KitCommand),
+    /// Run the server: the planning poller, the reconciler, the state sync and the audit task.
+    /// Unix only; it refuses to start without a decider (P11) or the GitHub App.
+    Serve(ServeArgs),
+}
+
+/// The arguments of `loom serve`. The secrets are read from the variables the file names.
+#[derive(Debug, Clone, Args)]
+pub struct ServeArgs {
+    /// The configuration file (TOML).
+    #[arg(long)]
+    pub config: PathBuf,
 }
 
 /// The arguments of `loom audit`. The Loom GitHub App comes from `LOOM_GITHUB_APP_ID` and
@@ -171,6 +182,14 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["loom"])?.command.is_none());
         assert!(Cli::try_parse_from(["loom", "plan", "check"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_serve_with_its_config() -> TestResult {
+        let cli = Cli::try_parse_from(["loom", "serve", "--config", "loom.toml"])?;
+        assert!(matches!(cli.command, Some(Command::Serve(_))));
+        assert!(Cli::try_parse_from(["loom", "serve"]).is_err());
         Ok(())
     }
 

@@ -7,6 +7,7 @@ use loom_core::decider::Decider;
 use loom_core::kit::Role;
 use loom_run::caps::Caps;
 use loom_run::config::KitRef;
+use serde::Deserialize;
 
 use super::driver_port::RunDriver;
 use super::remote::Remote;
@@ -16,7 +17,8 @@ use crate::github::Gh;
 use crate::poll::Poller;
 
 /// The caps of each role's runs (R-r).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RoleCaps {
     /// The refiner's.
     pub refiner: Caps,
@@ -39,7 +41,8 @@ impl RoleCaps {
 }
 
 /// The name and address Loom's own commits are made under (it works under Jann's identity).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Identity {
     /// The author and committer name.
     pub name: String,

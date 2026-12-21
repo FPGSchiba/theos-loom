@@ -4,6 +4,8 @@
 pub mod audit_cmd;
 pub mod audit_task;
 pub mod cli;
+#[cfg(unix)]
+pub mod config;
 pub mod contract_cmd;
 #[cfg(unix)]
 pub mod decider_mcp;
@@ -20,6 +22,8 @@ pub mod poll;
 #[cfg(unix)]
 pub mod reconciler;
 pub mod run_lookup;
+#[cfg(unix)]
+pub mod serve;
 pub mod state_sync;
 #[cfg(unix)]
 pub mod step;
