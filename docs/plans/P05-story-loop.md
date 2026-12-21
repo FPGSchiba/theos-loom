@@ -210,7 +210,7 @@ Names every task uses. Exact field lists beyond these are the builder's (spec §
 - `loom_core::reconcile`: `Facts`, `ItemFacts`, `RunFact { id, role, attempt: u8, outcome: RunOutcome }`,
   `enum RunOutcome { Running, Passed, Failed { note: String }, Escalated, NotCounted { why: NotCounted } }`,
   `enum NotCounted { RateLimited { resets_at }, AuthFailed, Interrupted }`,
-  `enum Step { IntakeEpic { epic }, IntakeStory { story }, StartRun { item, role, attempt }, Finish { item, run }, Retry { item, role, failed: RunId }, Block { item, runs: Vec<RunId>, note }, ReviewSlicing { epic, pr: u64 }, MergeSlicing { epic, pr: u64 }, PollPr { story, pr: u64 }, Move { item, to: Target, cause: Cause } }`,
+  `enum Step { IntakeEpic { epic }, IntakeStory { story }, StartRun { item, role, attempt }, Finish { item, run }, Retry { item, role, failed: RunId }, Block { item, runs: Vec<RunId>, note }, ReviewSlicing { epic, pr: u64 }, MergeSlicing { epic, pr: u64 }, PollPr { item, pr: u64 }, Move { item, to: Target, cause: Cause } }`,
   `fn next_steps(facts: &Facts) -> Vec<Step>`,
   `fn outcome(cause: &StopCause, verdict_passed: bool, escalated: bool) -> RunOutcome`.
 - `loom_store::runs::RunStore` (`new(pool)`): `start(&NewRun)`, `event(run, seq, &RunEvent)`,
