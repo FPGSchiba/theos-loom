@@ -188,28 +188,29 @@ pub async fn execute(
     let decider = decider_of(&config)?;
     let gate = gate_config(&config, lookup)?;
     let cancel = CancellationToken::new();
-    tokio::spawn(cancel_on_signal(cancel.clone()));
+    cancel_on_signals(cancel.clone())?;
     Box::pin(production(&config, &gate, decider, lookup, cancel)).await?;
     Ok(0)
 }
 
-/// Waits for Ctrl-C or SIGTERM and cancels `cancel`.
-async fn cancel_on_signal(cancel: CancellationToken) {
+/// Cancels `cancel` when the process gets SIGINT (Ctrl-C) or SIGTERM. Both handlers are installed
+/// when this returns, so a signal sent right after it is not lost.
+///
+/// # Errors
+/// [`ServeError::Io`] when a handler can't be installed.
+pub fn cancel_on_signals(cancel: CancellationToken) -> Result<(), ServeError> {
     use tokio::signal::unix::{SignalKind, signal};
-    match signal(SignalKind::terminate()) {
-        Ok(mut term) => {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
         }
-        Err(error) => {
-            tracing::warn!(%error, "SIGTERM cannot be handled; only Ctrl-C stops the server");
-            let _ = tokio::signal::ctrl_c().await;
-        }
-    }
-    tracing::info!("shutting down");
-    cancel.cancel();
+        tracing::info!("shutting down");
+        cancel.cancel();
+    });
+    Ok(())
 }
 
 /// Reads the variable `name` through `lookup`, or says which one is missing.
@@ -219,9 +220,14 @@ fn secret(lookup: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<String,
         .ok_or_else(|| ServeError::MissingEnv(name.to_owned()))
 }
 
-/// Builds the production parts and runs the server on them.
+/// Builds the production parts (the database from the variable the file names, Podman, the price
+/// list, the App's gate dependencies) and runs the server on them until `cancel`.
+///
+/// # Errors
+/// [`ServeError`] when a variable is missing, the database can't be reached or migrated, the
+/// gate's dependencies can't be built, or the server fails.
 #[cfg(target_os = "linux")]
-async fn production(
+pub async fn production(
     config: &Config,
     gate: &GateConfig,
     decider: Arc<dyn Decider>,
@@ -275,8 +281,11 @@ async fn production(
 }
 
 /// Without Podman the server cannot run workers.
+///
+/// # Errors
+/// [`ServeError::Unsupported`], always.
 #[cfg(not(target_os = "linux"))]
-async fn production(
+pub async fn production(
     _config: &Config,
     _gate: &GateConfig,
     _decider: Arc<dyn Decider>,

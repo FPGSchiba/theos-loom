@@ -21,7 +21,11 @@ use loom::gate_deps::Deps;
 use loom::github::Gh;
 use loom::poll::clone_path;
 use loom::reconciler::no_sweep;
-use loom::serve::{NO_DECIDER, Ports, ServeError, assemble, decider_of, gate_config};
+#[cfg(target_os = "linux")]
+use loom::serve::production;
+use loom::serve::{
+    NO_DECIDER, Ports, ServeError, assemble, cancel_on_signals, decider_of, gate_config,
+};
 use loom_run::launcher::LocalLauncher;
 use loom_store::state::StateStore;
 use loom_store::testing::TestDb;
@@ -441,6 +445,127 @@ async fn a_planning_url_without_owner_and_repo_is_refused_at_assembly() -> Res<(
         .err()
         .ok_or("it assembled")?;
     assert!(matches!(error, ServeError::PlanningUrl), "{error}");
+    db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-05.1
+#[tokio::test]
+async fn sigterm_and_sigint_cancel_the_server() -> Res<()> {
+    for signal in ["-TERM", "-INT"] {
+        let cancel = CancellationToken::new();
+        cancel_on_signals(cancel.clone())?;
+        let status = Command::new("kill")
+            .args([signal, &std::process::id().to_string()])
+            .status()?;
+        assert!(status.success());
+        tokio::time::timeout(Duration::from_secs(10), cancel.cancelled()).await?;
+    }
+    Ok(())
+}
+
+/// The production path on a throwaway database, a planning remote on disk, and a `podman` that
+/// does nothing: it migrates, builds the gate and the launcher, sweeps, runs and stops on cancel.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn production_builds_its_parts_from_the_named_variables_and_runs() -> Res<()> {
+    let tmp = tempfile::tempdir()?;
+    let remote = planning_remote(tmp.path())?;
+    let data = tmp.path().join("data");
+    let text = fixture("full.toml", &data, &posix(&remote))?
+        .replace("branch = \"trunk\"", "branch = \"main\"")
+        .replace("shutdown_grace_secs = 45", "shutdown_grace_secs = 2")
+        .replace("/usr/bin/podman", "/usr/bin/true")
+        // A price list that cannot be fetched: the server goes on without one.
+        .replace(
+            "[run]",
+            "[run]
+prices = { url = \"http://127.0.0.1:1/prices.json\" }",
+        );
+    let config = Config::from_toml(&text)?;
+    let db = TestDb::create().await?;
+    let base = std::env::var("LOOM_TEST_DATABASE_URL")?;
+    let url = format!(
+        "{}/{}",
+        base.rsplit_once('/').ok_or("no database")?.0,
+        db.name()
+    );
+    let (_key_dir, key) = key_file()?;
+    let key = key.to_string_lossy().into_owned();
+    let lookup = move |name: &str| match name {
+        "SHOP_DATABASE_URL" => Some(url.clone()),
+        "SHOP_CLAUDE_TOKEN" => Some("claude-token".to_owned()),
+        "SHOP_WORKER_GITHUB_TOKEN" => Some("worker-token".to_owned()),
+        "LOOM_GITHUB_APP_ID" => Some(APP_ID.to_owned()),
+        "LOOM_GITHUB_APP_KEY_FILE" => Some(key.clone()),
+        _ => None,
+    };
+    // A missing variable is named, and only its name.
+    let gate = gate_config(&config, &lookup)?;
+    let without_token = |name: &str| {
+        (name != "SHOP_CLAUDE_TOKEN")
+            .then(|| lookup(name))
+            .flatten()
+    };
+    let error = production(
+        &config,
+        &gate,
+        Arc::new(StandIn::default()),
+        &without_token,
+        CancellationToken::new(),
+    )
+    .await
+    .err()
+    .ok_or("it ran")?;
+    assert_eq!(
+        error.to_string(),
+        "the environment variable SHOP_CLAUDE_TOKEN is not set"
+    );
+    // An unreachable database is named by its variable, not its URL.
+    let nowhere = |name: &str| match name {
+        "SHOP_DATABASE_URL" => Some("postgres://loom:hunter2@127.0.0.1:1/none".to_owned()),
+        other => lookup(other),
+    };
+    let error = production(
+        &config,
+        &gate,
+        Arc::new(StandIn::default()),
+        &nowhere,
+        CancellationToken::new(),
+    )
+    .await
+    .err()
+    .ok_or("it ran")?;
+    assert_eq!(
+        error.to_string(),
+        "cannot connect to the database of SHOP_DATABASE_URL"
+    );
+
+    let cancel = CancellationToken::new();
+    let states = StateStore::new(db.pool().clone());
+    let stopper = async {
+        let taken = until("the production server to take items in", async || {
+            states
+                .snapshot("shop")
+                .await
+                .is_ok_and(|items| !items.is_empty())
+        })
+        .await;
+        cancel.cancel();
+        taken
+    };
+    let (ran, taken) = tokio::join!(
+        production(
+            &config,
+            &gate,
+            Arc::new(StandIn::default()),
+            &lookup,
+            cancel.clone()
+        ),
+        stopper
+    );
+    ran?;
+    taken?;
     db.drop_db().await?;
     Ok(())
 }
