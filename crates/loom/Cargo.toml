@@ -19,10 +19,11 @@ failpoints = ["dep:fail", "fail/failpoints", "loom-store/failpoints"]
 name = "fake_gh"
 path = "tests/support/fake_gh.rs"
 
-# A scripted fake Claude CLI for the driver's tests (`tests/support/fake_claude/`).
+# A scripted fake Claude CLI for the driver's tests (`tests/support/fake_worker/`). Not `fake_claude`:
+# that is P03's example in `loom-run`, and a workspace build would give both the same binary.
 [[example]]
-name = "fake_claude"
-path = "tests/support/fake_claude/main.rs"
+name = "fake_worker"
+path = "tests/support/fake_worker/main.rs"
 
 [dependencies]
 fail = { workspace = true, optional = true }

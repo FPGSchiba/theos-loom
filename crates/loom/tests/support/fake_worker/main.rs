@@ -1,5 +1,5 @@
 //! A scripted fake Claude Code CLI for `loom`'s driver and step tests (spec §5.5). Test tooling,
-//! not shipped code. Cargo builds it as the example `fake_claude` (see `crates/loom/Cargo.toml`),
+//! not shipped code. Cargo builds it as the example `fake_worker` (see `crates/loom/Cargo.toml`),
 //! next to `fake_gh`; the local launcher runs it as `claude`.
 //!
 //! - `update` exits 0; `--version` prints `9.9.9 (Fake)`, as P03's fake CLI does.

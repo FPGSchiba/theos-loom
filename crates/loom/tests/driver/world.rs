@@ -57,7 +57,7 @@ pub fn git(cwd: &Path, args: &[&str]) -> Res<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// A built example of this package (`fake_claude`, `fake_gh`).
+/// A built example of this package (`fake_worker`, `fake_gh`).
 pub fn example(name: &str) -> PathBuf {
     let exe = std::env::current_exe().expect("the test binary's path");
     let profile = exe
@@ -266,7 +266,7 @@ impl Rig {
         fs::write(world.file("script.json"), "{}")?;
         let fake_gh = example("fake_gh");
         let state = world.file("gh-state.json");
-        let launcher = LocalLauncher::new(example("fake_claude"))
+        let launcher = LocalLauncher::new(example("fake_worker"))
             .with_env(
                 "FAKE_CLAUDE_SCRIPT",
                 world.file("script.json").display().to_string(),
