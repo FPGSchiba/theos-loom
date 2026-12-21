@@ -3,6 +3,7 @@
 pub mod caps;
 pub mod check;
 pub mod chunks;
+pub mod clone_git;
 pub mod clone_hooks;
 pub mod config;
 mod deadline;

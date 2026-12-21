@@ -1,9 +1,11 @@
-//! `git -C <dir> ...`, synchronously (T5), for the checks.
+//! `git -C <dir> ...`, synchronously (T5), for the checks. The directory is a worker's clone, so
+//! every call goes through [`crate::clone_git`]: nothing of the clone's configuration runs.
 
+use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Command;
 
 use super::CheckError;
+use crate::git::GitError;
 
 /// What a git command printed and whether it succeeded.
 pub(super) struct Out {
@@ -13,35 +15,29 @@ pub(super) struct Out {
     pub stdout: String,
 }
 
-/// Runs `git -C dir args`; an `Err` only when git cannot be started.
+fn os<'a>(args: &'a [&'a str]) -> Vec<&'a OsStr> {
+    args.iter().map(OsStr::new).collect()
+}
+
+fn failed(args: &[&str], error: &GitError) -> CheckError {
+    match error {
+        GitError::Failed { stderr, .. } => {
+            CheckError::Git(format!("git {}: {stderr}", args.join(" ")))
+        }
+        other => CheckError::Git(other.to_string()),
+    }
+}
+
+/// Runs `git -C dir args`; an `Err` only when git cannot be started or the clone is refused.
 pub(super) fn run(dir: &Path, args: &[&str]) -> Result<Out, CheckError> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| CheckError::Git(format!("cannot start git: {e}")))?;
+    let out = crate::clone_git::run(dir, &os(args)).map_err(|e| failed(args, &e))?;
     Ok(Out {
-        ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        ok: out.ok,
+        stdout: out.stdout,
     })
 }
 
 /// Like [`run`], but a non-zero exit is an error too.
 pub(super) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, CheckError> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| CheckError::Git(format!("cannot start git: {e}")))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(CheckError::Git(format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )))
-    }
+    crate::clone_git::run_ok(dir, None, &os(args)).map_err(|e| failed(args, &e))
 }

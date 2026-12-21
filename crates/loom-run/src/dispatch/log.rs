@@ -3,7 +3,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use loom_core::kit::Role;
 use serde::{Deserialize, Serialize};
@@ -11,6 +10,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::Template;
+use crate::clone_git;
 
 /// One subagent start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,20 +52,9 @@ impl Entry {
 ///
 /// When git does not run or `work` is not in a git work tree.
 pub(crate) fn git_dir(work: &Path) -> io::Result<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(work)
-        .args(["rev-parse", "--git-dir"])
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git rev-parse --git-dir in {}: {}",
-            work.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    Ok(work.join(dir))
+    let out = clone_git::run_ok(work, None, &["rev-parse".as_ref(), "--git-dir".as_ref()])
+        .map_err(io::Error::other)?;
+    Ok(work.join(out.trim()))
 }
 
 /// The top level of the work tree that holds `dir` (`git rev-parse --show-toplevel`).
@@ -74,19 +63,13 @@ pub(crate) fn git_dir(work: &Path) -> io::Result<PathBuf> {
 ///
 /// When git does not run or `dir` is not in a git work tree.
 pub(crate) fn top_level(dir: &Path) -> io::Result<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git rev-parse --show-toplevel in {}: {}",
-            dir.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+    let out = clone_git::run_ok(
+        dir,
+        None,
+        &["rev-parse".as_ref(), "--show-toplevel".as_ref()],
+    )
+    .map_err(io::Error::other)?;
+    Ok(PathBuf::from(out.trim()))
 }
 
 /// `<git dir>/loom/dispatches.jsonl` of the work tree `work`.
