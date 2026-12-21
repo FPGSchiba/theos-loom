@@ -16,11 +16,9 @@ use super::{StepDeps, StepError, block};
 pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result<(), StepError> {
     let work = deps.driver.work_dir(row.id);
     if !work.is_dir() {
-        let note = format!(
-            "the slicing (run {}) was not pushed before its clone was lost; slice again",
-            row.id
-        );
-        return block::block(deps, epic, Some(row.id), &note).await;
+        // The clone went with a restart: Loom's own interruption, not a failure (R-e).
+        tracing::warn!(run = %row.id, "the slicer's clone is gone; the run is interrupted");
+        return Ok(deps.stores.runs.interrupt(row.id).await?);
     }
     let folder = row
         .inputs
@@ -55,8 +53,10 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
         );
         return refuse(deps, epic, row, &note).await;
     }
+    let head = git::run_str(Some(&work), &["rev-parse", "HEAD"]).await?;
+    let url = deps.poller.config().remote.clone();
     deps.planning_remote
-        .push(&work, &format!("HEAD:refs/heads/{}", row.branch))
+        .push(&work, &url, &head, &row.branch)
         .await?;
     let number = open_pr(deps, &work, epic, row, &files, &base).await?;
     let runs = &deps.stores.runs;
@@ -97,7 +97,8 @@ async fn keyed_and_clean(work: &Path, folder: &str) -> Result<bool, StepError> {
 
 /// `git <args>` in `work`, with Loom's identity when it has one.
 async fn git_as_loom(deps: &StepDeps, work: &Path, args: &[&str]) -> Result<String, StepError> {
-    let mut full: Vec<String> = Vec::new();
+    // The clone is the worker's: its hooks do not run as Loom.
+    let mut full: Vec<String> = vec!["-c".to_owned(), "core.hooksPath=/dev/null".to_owned()];
     if let Some(who) = &deps.settings.identity {
         full.extend([
             "-c".to_owned(),

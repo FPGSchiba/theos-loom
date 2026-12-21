@@ -763,3 +763,47 @@ async fn a_left_out_item_is_not_a_fact_and_nothing_is_called_gone_while_a_file_i
     assert_eq!(item!(&facts, "SH-2").mark, Mark::Ready);
     env.finish().await
 }
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_interrupted_after_it_passed_is_uncounted_and_starts_again_with_its_attempt()
+-> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-2");
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    env.go(&epic(), Target::Epic(EpicState::Active), "e2")
+        .await?;
+    env.walk(&target, &[StoryState::Queued, StoryState::Refining])
+        .await?;
+    let run = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&run).await?;
+    env.stores
+        .runs
+        .end(run.id, &end(StopCause::Completed, Some(&passing())))
+        .await?;
+    let facts = env.facts().await?;
+    assert_eq!(item!(&facts, "SH-2").runs[0].outcome, RunOutcome::Passed);
+
+    // Its work was lost with its clone in a restart.
+    env.stores.runs.interrupt(run.id).await?;
+
+    let facts = env.facts().await?;
+    let runs = &item!(&facts, "SH-2").runs;
+    assert_eq!(
+        runs[0].outcome,
+        RunOutcome::NotCounted {
+            why: NotCounted::Interrupted
+        }
+    );
+    let steps = next_steps(&facts);
+    assert!(
+        steps.iter().any(|s| matches!(
+            s,
+            Step::StartRun { item, role: Role::Refiner, attempt: 1 }
+                if item.key == "SH-2"
+        )),
+        "{steps:?}"
+    );
+    env.finish().await
+}

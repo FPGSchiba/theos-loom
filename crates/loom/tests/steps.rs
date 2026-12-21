@@ -632,7 +632,7 @@ async fn a_finish_of_a_run_that_neither_passed_nor_escalated_is_refused() -> Res
 }
 
 #[tokio::test]
-async fn a_refiner_whose_clone_is_lost_blocks_the_story_instead_of_looping() -> Res<()> {
+async fn a_refiner_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res<()> {
     let l = Loop::new().await?;
     l.queued().await?;
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
@@ -648,11 +648,12 @@ async fn a_refiner_whose_clone_is_lost_blocks_the_story_instead_of_looping() -> 
     )
     .await?;
 
-    assert_eq!(l.state(&l.story()).await?, "blocked");
-    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
-        return Err("not a block".into());
-    };
-    assert!(note.contains("clone was lost"), "{note}");
+    // Loom's own restart is not the story's failure (R-e): the run is uncounted, the story stays
+    // where it is and the next pass starts the refiner again.
+    assert_eq!(l.state(&l.story()).await?, "refining");
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Cancelled));
+    assert!(row.verdict.is_none());
     assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
     l.finish().await
 }
@@ -771,7 +772,7 @@ async fn polling_a_story_pull_request_records_its_state() -> Res<()> {
         )
     };
     let poll = Step::PollPr {
-        story: l.story(),
+        item: l.story(),
         pr: 42,
     };
     let pr = |state: &str| {
@@ -793,7 +794,7 @@ async fn polling_a_story_pull_request_records_its_state() -> Res<()> {
     let other = step(
         &l,
         Step::PollPr {
-            story: l.story(),
+            item: l.story(),
             pr: 9,
         },
     )
@@ -1099,7 +1100,7 @@ async fn an_approved_slicing_is_merged_by_loom_and_its_commits_are_loom_s_own() 
     );
     assert_eq!(
         verdicts.slicing_merges(PLANNING_SLUG).await?,
-        ["mergesha", "headsha"]
+        ["headsha", "mergesha"]
     );
     let state = l
         .deps
@@ -1171,7 +1172,7 @@ async fn with_review_nothing_merges_until_the_remote_shows_janns_merge_and_it_is
                "baseRefName": "main", "mergeCommit": {"oid": "jannmerge"}})
     };
     let poll = Step::PollPr {
-        story: l.epic(),
+        item: l.epic(),
         pr: 42,
     };
 
@@ -1222,7 +1223,7 @@ async fn a_slicing_pull_request_merged_before_any_review_counts_as_approved() ->
     step(
         &l,
         Step::PollPr {
-            story: l.epic(),
+            item: l.epic(),
             pr: 42,
         },
     )

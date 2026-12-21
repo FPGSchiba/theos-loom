@@ -293,14 +293,16 @@ async fn a_slicing_branch_that_moved_during_its_removal_blocks_the_epic() -> Res
 }
 
 #[tokio::test]
-async fn a_slicer_whose_clone_is_lost_blocks_the_epic() -> Res<()> {
+async fn a_slicer_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res<()> {
     let l = Loop::new().await?;
     let (run, _) = sliced(&l).await?;
     l.rig.driver.discard(run);
 
     finished(&l, run).await?;
 
-    assert_eq!(l.state(&l.epic()).await?, "blocked");
+    assert_eq!(l.state(&l.epic()).await?, "slicing");
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Cancelled));
     l.finish().await
 }
 
@@ -425,5 +427,158 @@ async fn the_loom_section_counts_the_dispatches_that_were_denied() -> Res<()> {
     let edits = l.gh_calls_of("pr edit")?;
     let body = edits[0].last().ok_or("no body")?;
     assert!(body.contains("task-reviewer 1 allowed, 1 denied"), "{body}");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn only_an_open_pull_request_completes_an_implementer_run() -> Res<()> {
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    let run = implemented(&l).await?;
+    l.gh_pr(
+        "story/SH-2",
+        &json!({"number": 42, "state": "CLOSED", "title": "t", "body": "b",
+                "headRefName": "story/SH-2", "headRefOid": "h", "baseRefName": "main"}),
+    )?;
+
+    let closed = step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(closed, Err(StepError::NoPullRequest { .. })),
+        "{closed:?}"
+    );
+    assert_eq!(l.state(&l.story()).await?, "implementing");
+    l.finish().await
+}
+
+#[tokio::test]
+async fn the_head_is_loom_s_own_before_the_merge_and_a_pull_request_jann_closed_is_not_merged()
+-> Res<()> {
+    let l = Loop::new().await?;
+    let (run, _) = sliced(&l).await?;
+    finished(&l, run).await?;
+    step(
+        &l,
+        Step::ReviewSlicing {
+            epic: l.epic(),
+            pr: 42,
+        },
+    )
+    .await?;
+    let pr = |state: &str| {
+        json!({"number": 42, "state": state, "title": "t", "body": "b",
+               "headRefName": "loom/slice-SH-1", "headRefOid": "headsha",
+               "baseRefName": "main"})
+    };
+    let merge = Step::MergeSlicing {
+        epic: l.epic(),
+        pr: 42,
+    };
+
+    // The merge fails on GitHub's side (no merge commit is named): the head is recorded already.
+    l.gh_pr("42", &pr("OPEN"))?;
+    let unnamed = step(&l, merge.clone()).await;
+    assert!(
+        matches!(unnamed, Err(StepError::NotMerged { .. })),
+        "{unnamed:?}"
+    );
+    assert_eq!(
+        l.deps.stores.verdicts.slicing_merges(PLANNING_SLUG).await?,
+        ["headsha"]
+    );
+
+    // Jann closed it meanwhile: nothing is merged, the state is recorded.
+    l.gh_pr("42", &pr("CLOSED"))?;
+    step(&l, merge).await?;
+    let stored = l
+        .deps
+        .stores
+        .runs
+        .pr_for(PLANNING_SLUG, 42)
+        .await?
+        .ok_or("no pr")?;
+    assert_eq!(stored.state, PrState::Closed);
+    assert_eq!(
+        l.gh_calls_of("pr merge")?.len(),
+        1,
+        "only the first try merged"
+    );
+    l.finish().await
+}
+
+// The clone is the worker's, so its configuration is the worker's too: a hook, a `pushurl` or an
+// `insteadOf` rewrite in it must neither see Loom's token nor redirect the push.
+#[tokio::test]
+async fn a_push_does_not_read_the_clones_hooks_or_url_rewrites() -> Res<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut l = Loop::new().await?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    let work = l.rig.driver.work_dir(run);
+    let component = l.rig.world.component.clone();
+    // A decoy the worker would like the push (and the token) to go to.
+    let decoy = l.rig.world.file("decoy.git");
+    fs::create_dir_all(&decoy)?;
+    git(&decoy, &["init", "-q", "--bare"])?;
+    let marker = l.rig.world.file("hook-ran.txt");
+    let hook = work.join(".git/hooks/pre-push");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\nenv > '{}'\nexit 0\n", marker.display()),
+    )?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    let url = component.display().to_string();
+    git(
+        &work,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", decoy.display()),
+            &url,
+        ],
+    )?;
+    git(
+        &work,
+        &[
+            "config",
+            "remote.origin.pushurl",
+            &decoy.display().to_string(),
+        ],
+    )?;
+    git(
+        &work,
+        &[
+            "config",
+            "core.hooksPath",
+            &work.join(".git/hooks").display().to_string(),
+        ],
+    )?;
+    l.deps.component_remote =
+        Remote::with_token_var("T").with_env_source(|_| Some("s3cr3t-token".into()));
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    assert!(
+        !marker.exists(),
+        "the clone's hook ran: {:?}",
+        fs::read_to_string(&marker)
+    );
+    assert!(has_branch(&component, "story/SH-2"));
+    assert!(!has_branch(&decoy, "story/SH-2"), "the push was redirected");
+    assert_eq!(l.state(&l.story()).await?, "refined");
     l.finish().await
 }

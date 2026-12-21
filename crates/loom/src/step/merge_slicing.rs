@@ -8,7 +8,8 @@ use loom_store::runs::PrState;
 
 use super::{StepDeps, StepError};
 
-/// Squash-merges slicing pull request `number` and records the merge.
+/// Squash-merges slicing pull request `number` and records the merge. The head commit is recorded
+/// before the merge, the merge commit after it.
 ///
 /// # Errors
 /// [`StepError`] when `gh` or a store fails; a merge that did happen but was not recorded is
@@ -16,8 +17,25 @@ use super::{StepDeps, StepError};
 pub(super) async fn run(deps: &StepDeps, _epic: &ItemRef, number: u64) -> Result<(), StepError> {
     let repo = &deps.planning_repo;
     let facts = deps.gh.view(repo, number).await?;
-    if facts.state != "MERGED" {
-        deps.gh.merge_squash(repo, number).await?;
+    match facts.state.as_str() {
+        "MERGED" => {}
+        // Jann closed it: nothing to merge; the reconciler slices again.
+        "CLOSED" => {
+            return Ok(deps
+                .stores
+                .runs
+                .pr_state(repo, number, PrState::Closed)
+                .await?);
+        }
+        _ => {
+            // The head is Loom's own before the merge lands, so that the poller never sees the new
+            // stories as a change by Jann; the merge commit follows once GitHub names it.
+            let verdicts = &deps.stores.verdicts;
+            verdicts
+                .record_slicing_merge(repo, number, &facts.head)
+                .await?;
+            deps.gh.merge_squash(repo, number).await?;
+        }
     }
     record(deps, number).await
 }

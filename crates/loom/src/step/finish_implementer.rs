@@ -14,6 +14,7 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result
         .gh
         .find(&repo.slug, &row.branch)
         .await?
+        .filter(|pr| pr.state == "OPEN")
         .ok_or_else(|| StepError::NoPullRequest {
             key: item.key.clone(),
             branch: row.branch.clone(),

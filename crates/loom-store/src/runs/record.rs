@@ -212,6 +212,22 @@ impl RunStore {
         Ok(())
     }
 
+    /// Marks an ended run as interrupted: its stop cause becomes `Cancelled` and its verdict is
+    /// dropped. Loom calls it for a run whose work was lost with its clone in a restart (R-e): the
+    /// facts then read the run as `NotCounted::Interrupted`, no retry is used and the step starts
+    /// again with the same attempt.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn interrupt(&self, run: RunId) -> Result<(), StoreError> {
+        sqlx::query("update runs set stop_cause = $2, verdict = null where id = $1")
+            .bind(run.0)
+            .bind(Json(&StopCause::Cancelled))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// One run; `None` when unknown.
     ///
     /// # Errors

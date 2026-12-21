@@ -109,14 +109,46 @@ impl Remote {
             .map_err(|e| stale_or(scrub(e, token.as_deref()), args))
     }
 
-    /// Pushes `refspec` to `origin` of the clone `work`.
+    /// Pushes the commit `sha` of the clone `work` to the branch `branch` of the repository at
+    /// `url`, which is Loom's own configuration, never the clone's.
+    ///
+    /// The clone belongs to the worker: its hooks, `pushurl`, `insteadOf` rewrites and the rest of
+    /// its configuration are the worker's to set. So the push does not run in it. The commit is
+    /// fetched from the clone into a scratch repository of Loom's, with no credential in
+    /// git's environment, and pushed from there to `url` with the credential.
     ///
     /// # Errors
     /// [`StepError`] when git fails.
-    pub async fn push(&self, work: &Path, refspec: &str) -> Result<(), StepError> {
-        self.git(Some(work), &["push", "-q", "origin", refspec])
-            .await
-            .map(drop)
+    pub async fn push(
+        &self,
+        work: &Path,
+        url: &str,
+        sha: &str,
+        branch: &str,
+    ) -> Result<(), StepError> {
+        guard(url)?;
+        let scratch =
+            tempfile::tempdir().map_err(StepError::io("cannot make a scratch directory"))?;
+        let cwd = Some(scratch.path());
+        git::run_str(cwd, &["init", "-q"]).await?;
+        let from = work.display().to_string();
+        // No credential, and no helper program of the clone's: only the objects are taken.
+        git::run_str(
+            cwd,
+            &[
+                "-c",
+                "protocol.ext.allow=never",
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--no-recurse-submodules",
+                &from,
+                sha,
+            ],
+        )
+        .await?;
+        let spec = format!("{sha}:refs/heads/{branch}");
+        self.git(cwd, &["push", "-q", url, &spec]).await.map(drop)
     }
 
     /// The commit the branch `branch` of the repository at `url` points at; `None` when it has no

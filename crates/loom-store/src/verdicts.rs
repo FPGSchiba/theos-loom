@@ -23,7 +23,8 @@ pub struct StoredIntake {
 pub struct StoredSlicing {
     /// The verdict.
     pub verdict: SlicingVerdict,
-    /// The commit of Loom's own merge of the pull request, once it merged it.
+    /// The first commit recorded for the pull request's merge, once there is one (see
+    /// [`VerdictStore::record_slicing_merge`]).
     pub merge_commit: Option<String>,
     /// When the verdict was recorded.
     pub at: OffsetDateTime,

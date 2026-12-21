@@ -54,7 +54,7 @@ pub async fn execute(deps: &StepDeps, step: &Step) -> Result<(), StepError> {
         Step::Block { item, runs, note } => block::run(deps, item, runs, note).await,
         Step::ReviewSlicing { epic, pr } => review_slicing::run(deps, epic, *pr).await,
         Step::MergeSlicing { epic, pr } => merge_slicing::run(deps, epic, *pr).await,
-        Step::PollPr { story, pr } => pr_state::run(deps, story, *pr).await,
+        Step::PollPr { item, pr } => pr_state::run(deps, item, *pr).await,
         Step::Move { item, to, cause } => moves::run(deps, item, *to, cause).await,
     }
 }
