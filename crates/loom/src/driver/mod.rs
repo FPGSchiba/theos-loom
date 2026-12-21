@@ -2,8 +2,8 @@
 //!
 //! [`Driver::run`] starts the run through P03's runner. The run's files (planning copy, brief,
 //! socket, `commit-msg` hook) are made right after the runner made the run's id and clone, by the
-//! launcher wrapper in [`prepare`]; the run's record is written there too. Events go into
-//! `run_events` while the run goes on ([`events`]). When it ends the driver stores its end and
+//! launcher wrapper in `prepare`; the run's record is written there too. Events go into
+//! `run_events` while the run goes on (`events`). When it ends the driver stores its end and
 //! stop cause, computes the verdict from the run's clone and its decider calls and stores it, and
 //! removes the socket and the planning copy. The clone stays, for the step that pushes from it;
 //! [`Driver::discard`] removes it.
