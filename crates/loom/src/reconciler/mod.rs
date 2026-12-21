@@ -141,6 +141,9 @@ impl Reconciler {
     /// Runs the loop until `cancel`: recovery, then a pass on every poll tick and every wake.
     /// On cancel no step is started; steps in progress get `shutdown_grace` to end.
     ///
+    /// Do not call it again in the same process after a shutdown that timed out: the steps it
+    /// left would still be running, and its recovery would close their run records as interrupted.
+    ///
     /// # Errors
     /// [`ReconcilerError`] when the recovery fails. A failing pass is logged and tried again on
     /// the next tick.

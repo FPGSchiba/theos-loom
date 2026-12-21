@@ -472,3 +472,23 @@ async fn a_step_that_fails_is_logged_and_leaves_its_item_free_for_the_next_pass(
     assert_eq!(first, second);
     l.finish().await
 }
+
+#[tokio::test]
+async fn a_record_marked_but_not_ended_by_a_crash_is_finished_and_restarts_the_same_attempt()
+-> Res<()> {
+    let l = Loop::new().await?;
+    let crashed = crashed_refiner(&l).await?;
+    // The crash came between marking the record and ending it.
+    l.deps.stores.runs.interrupt(crashed).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+
+    rec.recover().await?;
+
+    let row = l.deps.stores.runs.get(crashed).await?.ok_or("no run")?;
+    assert!(row.ended_at.is_some() && row.interrupted_at.is_some());
+    let steps = rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+    assert!(starts(&steps, Role::Refiner, 1), "{steps:?}");
+    assert!(!steps.iter().any(|s| matches!(s, Step::Retry { .. })));
+    l.finish().await
+}

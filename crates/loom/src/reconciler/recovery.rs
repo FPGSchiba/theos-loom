@@ -41,6 +41,9 @@ pub(super) async fn recover(sweep: &Sweep, runs: &RunStore) -> Result<(), Reconc
     sweep().await.map_err(ReconcilerError::Sweep)?;
     for run in runs.open().await? {
         tracing::warn!(run = %run.id.0, item = %run.key, "closing a run a restart left open as interrupted");
+        // Marked first: a crash between the two leaves the record open and marked, which the next
+        // recovery finishes; the other order would leave it ended and counted as a failure.
+        runs.interrupt(run.id).await?;
         runs.end(
             run.id,
             &RunEnd {
@@ -53,7 +56,6 @@ pub(super) async fn recover(sweep: &Sweep, runs: &RunStore) -> Result<(), Reconc
             },
         )
         .await?;
-        runs.interrupt(run.id).await?;
     }
     Ok(())
 }
