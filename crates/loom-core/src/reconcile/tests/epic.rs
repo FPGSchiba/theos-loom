@@ -211,8 +211,15 @@ fn an_approved_slicing_pr_merges_with_auto_and_waits_with_review() {
             pr: 5
         }]
     );
-    let review = e.with(|i| i.slicing = SlicingMode::Review);
-    assert_eq!(steps(vec![review]), vec![]);
+    // With `review` Loom waits for Jann: it only polls the PR to see his merge or his closing.
+    let review = e.clone().with(|i| i.slicing = SlicingMode::Review);
+    assert_eq!(
+        steps(vec![review]),
+        vec![Step::PollPr {
+            item: e.item.clone(),
+            pr: 5
+        }]
+    );
 }
 
 // AC: TU-05.6
@@ -377,4 +384,20 @@ fn an_active_epic_whose_stories_all_merged_is_done() {
         "{got:?}"
     );
     assert_eq!(steps(vec![e]), vec![]);
+}
+
+// AC: TU-05.6
+#[test]
+fn with_review_a_slicing_pr_jann_closed_is_sliced_again_and_one_not_yet_reviewed_is_reviewed() {
+    let review = |e: crate::reconcile::ItemFacts| e.with(|i| i.slicing = SlicingMode::Review);
+    let closed = review(sliced().pr(5, 1, PrState::Closed, Some(SlicingVerdict::Approved)));
+    assert!(matches!(
+        steps(vec![closed]).as_slice(),
+        [Step::Retry { .. }]
+    ));
+    let fresh = review(sliced().pr(5, 1, PrState::Open, None));
+    assert!(matches!(
+        steps(vec![fresh]).as_slice(),
+        [Step::ReviewSlicing { .. }]
+    ));
 }

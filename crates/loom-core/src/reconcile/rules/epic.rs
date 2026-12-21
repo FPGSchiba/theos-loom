@@ -124,12 +124,18 @@ fn slicing_pr(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
             pr: pr.number,
         }),
         (PrState::Open, Some(SlicingVerdict::Approved)) => {
-            if e.slicing == SlicingMode::Auto {
-                pass.push(Step::MergeSlicing {
+            // With `review` Jann merges (or closes) it: poll GitHub to see which.
+            pass.push(if e.slicing == SlicingMode::Auto {
+                Step::MergeSlicing {
                     epic: e.item.clone(),
                     pr: pr.number,
-                });
-            }
+                }
+            } else {
+                Step::PollPr {
+                    item: e.item.clone(),
+                    pr: pr.number,
+                }
+            });
         }
         (PrState::Open, Some(SlicingVerdict::Escalated { reason })) => pass.push(Step::Block {
             item: e.item.clone(),

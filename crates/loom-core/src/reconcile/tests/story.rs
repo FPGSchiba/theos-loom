@@ -350,7 +350,7 @@ fn a_story_in_review_polls_its_pr() {
     assert_eq!(
         steps(vec![s.clone()]),
         vec![Step::PollPr {
-            story: s.item,
+            item: s.item,
             pr: 7
         }]
     );

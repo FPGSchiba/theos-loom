@@ -68,10 +68,11 @@ pub enum Step {
         /// The PR.
         pr: u64,
     },
-    /// Read the story's PR state from GitHub and record it (R-p).
+    /// Read the PR's state from GitHub and record it: a story's PR (R-p), or an epic's slicing PR
+    /// that waits for Jann (`slicing = review`).
     PollPr {
-        /// The story.
-        story: ItemRef,
+        /// The story, or the epic for its slicing PR.
+        item: ItemRef,
         /// The PR.
         pr: u64,
     },

@@ -92,7 +92,7 @@ fn in_review(pass: &mut Pass<'_>, s: &ItemFacts) {
     };
     pass.push(match &pr.state {
         PrState::Open => Step::PollPr {
-            story: s.item.clone(),
+            item: s.item.clone(),
             pr: pr.number,
         },
         PrState::Merged { commit } => Step::Move {
