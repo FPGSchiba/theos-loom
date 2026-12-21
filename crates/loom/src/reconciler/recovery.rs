@@ -14,7 +14,8 @@ use time::OffsetDateTime;
 use super::ReconcilerError;
 
 /// What the server sweeps before its first pass: containers, networks and the data directory's
-/// leftovers. Built by the server from what it has (see [`workspace_sweep`], [`podman_sweep`]).
+/// leftovers. The server builds it from what it has: [`workspace_sweep`], and on Linux, run first,
+/// `PodmanLauncher::sweep`, so that no container still holds a run's files when they are removed.
 pub type Sweep = Box<dyn Fn() -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 /// A sweep that does nothing, for a server (or a test) with nothing to sweep.
@@ -28,20 +29,6 @@ pub fn workspace_sweep(config: RunConfig) -> Sweep {
     Box::new(move || {
         let config = Arc::clone(&config);
         Box::pin(async move { Workspace::sweep(&config).await.map_err(|e| e.to_string()) })
-    })
-}
-
-/// Sweeps the containers and networks first (`PodmanLauncher::sweep`), then the data directory,
-/// so that no container still holds a run's files when they are removed.
-#[cfg(target_os = "linux")]
-pub fn podman_sweep(launcher: Arc<loom_run::launcher::PodmanLauncher>, config: RunConfig) -> Sweep {
-    let config = Arc::new(config);
-    Box::new(move || {
-        let (launcher, config) = (Arc::clone(&launcher), Arc::clone(&config));
-        Box::pin(async move {
-            launcher.sweep().await.map_err(|e| e.to_string())?;
-            Workspace::sweep(&config).await.map_err(|e| e.to_string())
-        })
     })
 }
 

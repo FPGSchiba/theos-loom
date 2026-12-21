@@ -4,7 +4,7 @@
 //! A pass runs on the poll timer (it polls the planning repo first) and whenever a step ends (it
 //! reuses the last poll). Steps run in tasks of their own, so a step that starts a run does not
 //! hold the pass; when a step ends it wakes the loop. An item with a step in progress gets no
-//! second one ([`flight`]). Before its first pass the loop recovers from a restart ([`recovery`]).
+//! second one (`flight`). Before its first pass the loop recovers from a restart (`recovery`).
 //!
 //! Unix only, like the steps and the driver it runs.
 
@@ -30,8 +30,6 @@ use crate::poll::{Poll, PollError};
 use crate::step::{StepDeps, execute};
 use flight::Flights;
 
-#[cfg(target_os = "linux")]
-pub use recovery::podman_sweep;
 pub use recovery::{Sweep, no_sweep, workspace_sweep};
 
 /// What the loop is configured with.
@@ -264,4 +262,77 @@ fn item_of(step: &Step) -> &ItemRef {
 /// Whether the step goes on to open a run record.
 fn starts_run(step: &Step) -> bool {
     matches!(step, Step::StartRun { .. } | Step::Retry { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use loom_core::kit::Role;
+    use loom_core::run::RunId;
+    use loom_core::state::{Cause, ItemKind, StoryState, Target};
+
+    use super::*;
+
+    fn item(key: &str) -> ItemRef {
+        ItemRef {
+            project: "p".into(),
+            kind: ItemKind::Story,
+            key: key.into(),
+            component: "c".into(),
+            epic: None,
+        }
+    }
+
+    #[test]
+    fn every_step_names_its_item_and_only_run_steps_start_runs() {
+        let steps = [
+            Step::IntakeEpic { epic: item("a") },
+            Step::IntakeStory { story: item("a") },
+            Step::StartRun {
+                item: item("a"),
+                role: Role::Refiner,
+                attempt: 1,
+            },
+            Step::Finish {
+                item: item("a"),
+                run: RunId::new(),
+            },
+            Step::Retry {
+                item: item("a"),
+                role: Role::Refiner,
+                failed: RunId::new(),
+            },
+            Step::Block {
+                item: item("a"),
+                runs: Vec::new(),
+                note: String::new(),
+            },
+            Step::ReviewSlicing {
+                epic: item("a"),
+                pr: 1,
+            },
+            Step::MergeSlicing {
+                epic: item("a"),
+                pr: 1,
+            },
+            Step::PollPr {
+                item: item("a"),
+                pr: 1,
+            },
+            Step::Move {
+                item: item("a"),
+                to: Target::Story(StoryState::Queued),
+                cause: Cause::Scripted { note: "t".into() },
+            },
+        ];
+        for step in &steps {
+            assert_eq!(item_of(step).key, "a", "{step:?}");
+        }
+        let starting: Vec<bool> = steps.iter().map(starts_run).collect();
+        assert_eq!(
+            starting,
+            [
+                false, false, true, false, true, false, false, false, false, false
+            ]
+        );
+    }
 }

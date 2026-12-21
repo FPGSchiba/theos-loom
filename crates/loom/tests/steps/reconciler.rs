@@ -28,6 +28,7 @@ use time::OffsetDateTime;
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+use crate::Custom;
 use crate::loop_world::Loop;
 use crate::world::{Res, STORY};
 
@@ -401,5 +402,73 @@ async fn a_shutdown_gives_a_step_in_progress_its_grace_and_returns() -> Res<()> 
     assert!(ended.is_ok(), "{ended:?}");
     gate.release.add_permits(1);
     rec.idle().await;
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_trigger_wakes_the_loop_for_a_pass_on_the_last_poll() -> Res<()> {
+    let l = Loop::new().await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn({
+        let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
+        async move { rec.run(cancel).await }
+    });
+    // The first pass found nothing to do for the story: it has no state yet.
+    rec.idle().await;
+    assert_eq!(l.runs(&l.story()).await?.len(), 0);
+
+    // The story is queued behind the loop's back, and a trigger is all the loop gets.
+    l.queued().await?;
+    rec.trigger();
+
+    eventually("the refiner to start", || async {
+        Ok(!l.runs(&l.story()).await?.is_empty())
+    })
+    .await?;
+    cancel.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(120), task).await??;
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(format!("{rec:?}").contains("Reconciler"));
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_pass_that_cannot_poll_fails_and_starts_nothing() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    fs::remove_dir_all(&l.rig.world.planning_remote)?;
+
+    let failed = rec.pass(PollSource::Fresh).await;
+
+    assert!(
+        matches!(failed, Err(ReconcilerError::Poll(_))),
+        "{failed:?}"
+    );
+    assert_eq!(l.runs(&l.story()).await?.len(), 0);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_step_that_fails_is_logged_and_leaves_its_item_free_for_the_next_pass() -> Res<()> {
+    let l = Loop::with(Arc::new(Custom {
+        intake_down: true,
+        ..Custom::default()
+    }))
+    .await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+
+    let first = rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+
+    // The decider is down: the intake step failed and moved nothing, so the next pass asks again.
+    assert!(
+        first.iter().any(|s| matches!(s, Step::IntakeStory { .. })),
+        "{first:?}"
+    );
+    let second = rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+    assert_eq!(first, second);
     l.finish().await
 }
