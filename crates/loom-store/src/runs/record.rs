@@ -92,6 +92,8 @@ pub struct RunRow {
     pub head_commit: Option<String>,
     /// What the run was given.
     pub inputs: RunInputs,
+    /// When Loom found its work lost in a restart (see [`RunStore::interrupt`]).
+    pub interrupted_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -115,11 +117,12 @@ struct RawRun {
     base_commit: String,
     head_commit: Option<String>,
     inputs: Json<RunInputs>,
+    interrupted_at: Option<OffsetDateTime>,
 }
 
 const COLUMNS: &str = "id, project, component, kind, key, role, attempt, started_at, ended_at, \
     stop_cause, verdict, kit_ref, kit_version, cli_version, image_id, branch, base_commit, \
-    head_commit, inputs";
+    head_commit, inputs, interrupted_at";
 
 impl RawRun {
     fn into_row(self) -> Result<RunRow, StoreError> {
@@ -157,6 +160,7 @@ impl RawRun {
             base_commit: self.base_commit,
             head_commit: self.head_commit,
             inputs: self.inputs.0,
+            interrupted_at: self.interrupted_at,
         })
     }
 }
@@ -212,19 +216,20 @@ impl RunStore {
         Ok(())
     }
 
-    /// Marks an ended run as interrupted: its stop cause becomes `Cancelled` and its verdict is
-    /// dropped. Loom calls it for a run whose work was lost with its clone in a restart (R-e): the
-    /// facts then read the run as `NotCounted::Interrupted`, no retry is used and the step starts
+    /// Marks an ended run as interrupted: its work was lost with its clone in a restart (R-e).
+    /// Only `interrupted_at` is set; the run's stop cause and verdict stay what they were. The
+    /// facts read the run as `NotCounted::Interrupted`, so no retry is used and the step starts
     /// again with the same attempt.
     ///
     /// # Errors
     /// Database errors.
     pub async fn interrupt(&self, run: RunId) -> Result<(), StoreError> {
-        sqlx::query("update runs set stop_cause = $2, verdict = null where id = $1")
-            .bind(run.0)
-            .bind(Json(&StopCause::Cancelled))
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "update runs set interrupted_at = coalesce(interrupted_at, now()) where id = $1",
+        )
+        .bind(run.0)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

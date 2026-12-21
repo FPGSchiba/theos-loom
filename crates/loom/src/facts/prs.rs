@@ -26,7 +26,9 @@ pub(super) async fn of(cx: &Cx<'_>, item: &ItemRef) -> Result<Option<PrFact>, Fa
         StoredState::Open => PrState::Open,
         StoredState::Closed => PrState::Closed,
         StoredState::Merged => PrState::Merged {
-            commit: slicing.as_ref().and_then(|s| s.merge_commit.clone()),
+            commit: slicing
+                .as_ref()
+                .and_then(|s| s.merge_commit().map(str::to_owned)),
         },
     };
     Ok(Some(PrFact {

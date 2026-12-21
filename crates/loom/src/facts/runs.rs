@@ -43,6 +43,12 @@ pub(super) async fn of(cx: &Cx<'_>, item: &ItemRef) -> Result<Vec<RunFact>, Fact
 /// How a stored run ended. A record without an end that does not run in this server was left by
 /// a restart: it is `Interrupted` and uses no retry.
 async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError> {
+    // Work lost in a restart: interrupted whatever the run's own end was; its record stays.
+    if row.interrupted_at.is_some() {
+        return Ok(RunOutcome::NotCounted {
+            why: NotCounted::Interrupted,
+        });
+    }
     if row.ended_at.is_none() {
         return Ok(if cx.input.running_here.contains(&row.id) {
             RunOutcome::Running

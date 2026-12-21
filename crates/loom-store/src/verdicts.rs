@@ -23,11 +23,21 @@ pub struct StoredIntake {
 pub struct StoredSlicing {
     /// The verdict.
     pub verdict: SlicingVerdict,
-    /// The first commit recorded for the pull request's merge, once there is one (see
+    /// The commits recorded for the pull request's merge, in the order they were recorded: Loom
+    /// records the head first and the merge commit after (see
     /// [`VerdictStore::record_slicing_merge`]).
-    pub merge_commit: Option<String>,
+    pub commits: Vec<String>,
     /// When the verdict was recorded.
     pub at: OffsetDateTime,
+}
+
+impl StoredSlicing {
+    /// The commit the merge made: the last one recorded. Only meaningful once the pull request is
+    /// merged, when the merge commit has been recorded after the head.
+    #[must_use]
+    pub fn merge_commit(&self) -> Option<&str> {
+        self.commits.last().map(String::as_str)
+    }
 }
 
 /// The decider's verdicts on PostgreSQL.
@@ -131,25 +141,24 @@ impl VerdictStore {
         repo: &str,
         number: u64,
     ) -> Result<Option<StoredSlicing>, StoreError> {
-        let row: Option<(Json<SlicingVerdict>, Option<String>, OffsetDateTime)> = sqlx::query_as(
-            "select verdict, merge_commit, at from slicing_verdicts \
+        let row: Option<(Json<SlicingVerdict>, Vec<String>, OffsetDateTime)> = sqlx::query_as(
+            "select verdict, merge_commits, at from slicing_verdicts \
              where repo = $1 and number = $2",
         )
         .bind(repo)
         .bind(to_db(number)?)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(verdict, merge_commit, at)| StoredSlicing {
+        Ok(row.map(|(verdict, commits, at)| StoredSlicing {
             verdict: verdict.0,
-            merge_commit,
+            commits,
             at,
         }))
     }
 
     /// Records a commit of the merge of slicing pull request `number` of `repo`: the poller does
     /// not take the stories it brings as a change by Jann (R-q). A merge can leave more than one
-    /// such commit (its merge commit and its head, Ruling 11): each call adds one, and the first
-    /// stays [`StoredSlicing::merge_commit`].
+    /// such commit (its merge commit and its head, Ruling 11): each call adds one, in order.
     ///
     /// # Errors
     /// [`StoreError::Corrupt`] when the pull request has no verdict (Loom merges only after its
@@ -161,7 +170,7 @@ impl VerdictStore {
         commit: &str,
     ) -> Result<(), StoreError> {
         let done = sqlx::query(
-            "update slicing_verdicts set merge_commit = coalesce(merge_commit, $3), \
+            "update slicing_verdicts set \
              merge_commits = case when $3 = any(merge_commits) then merge_commits \
              else array_append(merge_commits, $3) end \
              where repo = $1 and number = $2",

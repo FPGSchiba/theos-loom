@@ -64,10 +64,11 @@ pub(super) async fn record(deps: &StepDeps, number: u64) -> Result<(), StepError
             .record_slicing(repo, number, &SlicingVerdict::Approved)
             .await?;
     }
-    verdicts.record_slicing_merge(repo, number, &commit).await?;
+    // The head first and the merge commit after, as `StoredSlicing::merge_commit` reads them.
     verdicts
         .record_slicing_merge(repo, number, &facts.head)
         .await?;
+    verdicts.record_slicing_merge(repo, number, &commit).await?;
     deps.stores
         .runs
         .pr_state(repo, number, PrState::Merged)

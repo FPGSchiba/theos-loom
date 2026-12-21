@@ -108,7 +108,7 @@ async fn a_slicing_verdict_and_its_merge_commit_round_trip() {
         .unwrap();
     let stored = store.slicing(REPO, 7).await.unwrap().unwrap();
     assert_eq!(stored.verdict, SlicingVerdict::Approved);
-    assert_eq!(stored.merge_commit, None);
+    assert_eq!(stored.merge_commit(), None);
     assert_eq!(store.slicing_merges(REPO).await.unwrap().len(), 0);
 
     store.record_slicing_merge(REPO, 7, "abc123").await.unwrap();
@@ -124,7 +124,7 @@ async fn a_slicing_verdict_and_its_merge_commit_round_trip() {
         .await
         .unwrap();
     let stored = store.slicing(REPO, 7).await.unwrap().unwrap();
-    assert_eq!(stored.merge_commit.as_deref(), Some("abc123"));
+    assert_eq!(stored.merge_commit(), Some("abc123"));
     store
         .record_slicing(REPO, 8, &SlicingVerdict::Approved)
         .await
@@ -139,7 +139,7 @@ async fn a_slicing_verdict_and_its_merge_commit_round_trip() {
 }
 
 #[tokio::test]
-async fn a_merge_can_leave_several_commits_and_the_first_stays_the_merge_commit() {
+async fn a_merge_can_leave_several_commits_in_the_order_they_were_recorded() {
     let db = TestDb::create().await.unwrap();
     let store = VerdictStore::new(db.pool().clone());
     store
@@ -151,7 +151,8 @@ async fn a_merge_can_leave_several_commits_and_the_first_stays_the_merge_commit(
     // The same commit twice is recorded once.
     store.record_slicing_merge(REPO, 9, "head").await.unwrap();
     let stored = store.slicing(REPO, 9).await.unwrap().unwrap();
-    assert_eq!(stored.merge_commit.as_deref(), Some("merge"));
+    assert_eq!(stored.commits, ["merge", "head"]);
+    assert_eq!(stored.merge_commit(), Some("head"));
     assert_eq!(store.slicing_merges(REPO).await.unwrap(), ["merge", "head"]);
     db.drop_db().await.unwrap();
 }
