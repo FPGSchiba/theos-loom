@@ -465,7 +465,8 @@ async fn the_implementer_holds_nothing_of_the_refiners_messages() -> Res<()> {
         implementer.inputs.brief.story_runs,
         [refiner.id, implementer.id]
     );
-    // Its planning copy is its own, not the refiner's.
+    // `inputs.mounts` holds (path, hash) pairs, not files: the hash only shows the two runs'
+    // planning copies differ. The proof of "story and directives only" is `plan_files` below.
     let plan_hash = |run: &RunRow| {
         run.inputs
             .mounts
@@ -556,6 +557,16 @@ async fn stories_of(sb: &Sandbox, epic: &str) -> Res<Vec<ItemRef>> {
         .collect())
 }
 
+/// The stored verdict on the slicing pull request: the stand-in's, recorded before any merge.
+async fn slicing_verdict(sb: &Sandbox, number: u64) -> Res<loom_store::verdicts::StoredSlicing> {
+    sb.l.deps
+        .stores
+        .verdicts
+        .slicing(crate::sandbox::PLANNING_SLUG, number)
+        .await?
+        .ok_or_else(|| "the slicing PR has no recorded verdict".into())
+}
+
 /// The slicing branch of an epic, in the planning remote.
 fn has_slicing_branch(sb: &Sandbox, epic: &str) -> bool {
     crate::loop_world::has_branch(
@@ -587,6 +598,14 @@ async fn an_auto_epic_is_sliced_and_merged_by_loom_and_becomes_active() -> Res<(
     let merges = sb.l.gh_calls_of("pr merge")?;
     assert_eq!(merges.len(), 1, "{merges:?}");
     assert!(merges[0].contains(&"--squash".to_owned()));
+    // The decider approved it first: a merge is only recorded on a verdict, and Loom's merge
+    // commit is recorded after it.
+    let verdict = slicing_verdict(&sb, prs[0].number).await?;
+    assert_eq!(
+        verdict.verdict,
+        loom_core::decider::SlicingVerdict::Approved
+    );
+    assert_ne!(verdict.commits.len(), 0, "Loom's merge was recorded");
     // Keys are assigned and `loom plan check` is clean on what the merge made of `main`.
     plan_check_of(&sb, "planning-main")?;
     // The stories reached `queued` and went on; the epic was taken in once: no new intake.
@@ -625,6 +644,13 @@ async fn a_review_epic_waits_for_jann_and_becomes_active_after_his_merge() -> Re
         "Loom does not merge a review epic's PR"
     );
     assert!(has_slicing_branch(&sb, REVIEW_EPIC));
+    // The decider approved the PR; still nothing merged, nobody merges but Jann.
+    let verdict = slicing_verdict(&sb, number).await?;
+    assert_eq!(
+        verdict.verdict,
+        loom_core::decider::SlicingVerdict::Approved
+    );
+    assert_eq!(verdict.commits.len(), 0, "no merge before Jann's");
     assert_eq!(stories_of(&sb, REVIEW_EPIC).await?.len(), 0);
 
     // Jann merges it; the fake remote shows it, and the loop sees it.
