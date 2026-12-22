@@ -106,6 +106,12 @@ subagent; put them in subagent briefs.
   trailers. Until P00 writes `CONTRIBUTING.md`, branches are `spec/PNN-<slug>`,
   `phase/PNN-<slug>`, `docs/<slug>` and `fix/<slug>`.
 
+## When work stops for the day
+
+Before closing, ask Jann to run `/cost` and paste it, and record that process's numbers in the
+phase's trial record (`loom-phase`, "Recording usage"). `/cost` only covers the current process, so
+usage that isn't recorded before a session ends is lost.
+
 ## When to stop and ask Jann
 
 Only for: an irreversible or destructive action; a security-sensitive action; a protected-path
