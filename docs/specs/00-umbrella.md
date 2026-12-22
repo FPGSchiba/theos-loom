@@ -1,6 +1,6 @@
 # theos-loom — umbrella spec
 
-Status: approved by Jann · version 12 · 27 Nov 2026 (version 1, the same day: first draft;
+Status: approved by Jann · version 13 · 27 Nov 2026 (version 1, the same day: first draft;
 version 2 adds epic slicing and the two-phase story run: refinement, then a fresh implementation;
 version 3 adds the board, story and epic pages, and short summaries: §7 item 0, P20;
 version 4 adds a manual trial and a two-stage build; version 5 removes the review brake again
@@ -18,7 +18,10 @@ phases, with Loom building the rest of itself before the editor joins: TU-05, §
 decision 0043; version 12, 9 Dec 2026, adds P21: the decider coordinates workers and keeps the
 architecture spine under nine quality points, and every worker uses what exists: §1.1, §3.2, §4,
 §5.1, §5.3, T11, §9, decisions 0047 and 0048; and a red PR gets a fix run, failures shared with
-main are fixed once: TU-07.6, decision 0049)
+main are fixed once: TU-07.6, decision 0049; version 13, 22 Dec 2026, adds one integration crate per
+service and an event bus (T1, decision 0050), main-fix stories (§2.1, §3.2, decision 0051), and
+two phases: P22, checks inside the worker, in stage 1, and P23, faster checks, in stage 2 (§9,
+decisions 0056 and 0057))
 Repo: `FPGSchiba/theos-loom`. A loom weaves many threads in parallel into one fabric.
 Owner of architecture: Jann · Built by: Claude Code with superpowers
 
@@ -141,7 +144,8 @@ adds a few front-matter keys of its own, which those tools ignore:
 - `needs`: prerequisites in other components, by key. The PO's `after` keeps the prerequisites
   inside the initiative; Loom's dependencies are both together (decision 0024).
 - `origin: sliced` on stories Loom sliced, `origin: compliance` on compliance stories Loom
-  pushed (§3.2, §6.3).
+  pushed (§3.2, §6.3), `origin: main-fix` on bug stories Loom pushed to fix the default branch
+  (§3.2, TU-07.6, decision 0051).
 
 Where the epic's parts of §2 live: its **goal** is the Description and Outcome, its **scope** and
 **out of scope** are the Boundaries, and its **epic-level ACs** are the numbered requirement
@@ -212,7 +216,8 @@ lines (`R<n>`). A story's **ACs** are its numbered criteria. Priority is the bui
   straight to `main` only in those two: `_state/` mirrors, and new decision records (append-only,
   never edited); and one exception: a **compliance story** (§6.3) is pushed as a new file into the
   component's `backlog/`, never over an existing file. Like a sliced story it stays Loom's until
-  Jann edits it (decision 0035). The second exception: a change to an initiative's architecture
+  Jann edits it (decision 0035). A **main-fix story** (TU-07.6, R11) is pushed the same way (decision
+  0051). The second exception: a change to an initiative's architecture
   spine that passes P21's rules (nine quality points, fresh reviewers, never-cross lines) is a PR
   that Loom merges, and lands in Jann's review queue (decision 0047). Everything else Loom wants in the planning repo (follow-up story drafts, a
   proposed directive or check text) goes as a **PR that Jann merges**. So T11 holds: Loom never
@@ -478,7 +483,8 @@ component. The default is a self-hosted ntfy topic (my call).
   builds `--locked`. Crates: `loom-core` (domain, state machines), `loom-plan` (planning repo
   reader and validation), `loom-store` (PostgreSQL through `sqlx`, migrations with `sqlx migrate`), `loom-run` (containers,
   worktrees, Claude Code runs), `loom-gate` (contract checks and audit), `loom-context`
-  (index, briefings, MCP tools), `loom-api` (Axum) as libraries; `loom` (server and CLI) and
+  (index, briefings, MCP tools), `loom-api` (Axum), and one integration crate per external service
+  (`loom-github`, `loom-notify`; decision 0050) as libraries; `loom` (server and CLI) and
   `xtask` as binaries. The UI lives in `web/` (React, TypeScript, pnpm).
 - **T2** One user, one subscription. Loom is Jann's personal tool and is never offered to
   others with his Claude login.
@@ -558,18 +564,20 @@ Slices say what Jann can do once their phases are merged.
 | P19 | Deployment on the home server | S6 | P05 |
 | P20 | Board, story and epic pages | S5 | P13, P14 |
 | P21 | Coordination and spine upkeep | S4 | P07, P11, P12, P15 |
+| P22 | Checks inside the worker | S2 | P03, P05, P06, P07 |
+| P23 | Faster checks | S3 | P22 |
 
 **Build order.** Loom is built in stages. Each starts only if the one before earns it
 (decision 0043).
 
-1. **Stage 1, the trial: Loom builds itself by hand.** P00–P08 and P10–P12 are built with the same
+1. **Stage 1, the trial: Loom builds itself by hand.** P00–P08, P10–P12 and P22 are built with the same
    two-phase loop Loom will later run on its own, but driven by hand in Claude Code (O0). This
    both builds Loom and is the test of whether the loop's output is good enough. Loom has no
    stand-in decider in production: its server starts no worker until P11 has merged.
 2. **Stage 2: Loom builds the rest of itself.** With a real decider, budgets and a safe merge, Loom
-   becomes its own first component and builds P09 and P13–P21 through its own loop. Its runs are
+   becomes its own first component and builds P09, P13–P21 and P23 through its own loop. Its runs are
    the trial's numbers from here on.
-3. **Loom v1.0.0, then the editor.** Loom is v1.0.0 when all 21 phases have merged. Only then is
+3. **Loom v1.0.0, then the editor.** Loom is v1.0.0 when all 23 phases have merged. Only then is
    the editor onboarded (O1–O6, O9): full functionality first, no shortcuts to onboard it sooner.
 4. **The engine and Tower of Theos** (O7, O8), once the editor runs well.
 
@@ -579,7 +587,8 @@ Slices: **S1** one story runs unattended from a planning repo to a PR · **S2** 
 · **S3** many stories, many projects, inside the budget · **S4** it decides or asks well ·
 **S5** Jann sees, navigates and steers everything · **S6** a new project goes from nothing to running.
 
-P00, P03, P04 and P06 can run in parallel. The UI phases start after P13.
+P00, P03, P04 and P06 can run in parallel. The UI phases start after P13. P08 and P22 run in
+parallel after P07 (decision 0056).
 
 ---
 
@@ -887,6 +896,59 @@ so a story can pass refinement without input.
   (kind `ruling`) holding the points, the verdicts and the sources. It enters the review queue
   ranked by risk, and *flag* and *revert* work on it.
 
+### P22 · Checks inside the worker
+
+**Goal: fast checks.** A worker runs every check its repo declares inside its own container while
+it works, so it never pushes just to see whether something passes. GitHub's CI runs last and only
+confirms; it is never the loop a worker waits on (decision 0056).
+
+**TU-22 Local checks**
+- TU-22.1 Every check in `.loom/checks.toml` states what its command needs (`needs`), or is marked
+  CI-only. An unknown need is an error that names the check.
+- TU-22.2 A worker run provides each need of its repo's checks inside its container: rootless
+  Podman nested in the run, and through it a throwaway PostgreSQL. The run still has no route to
+  the database VM, the home LAN or any other private address (tested with a blocked request).
+- TU-22.3 The audit runs every check that isn't CI-only in the component's worker image, and fails
+  R2 for a check that can't run there, with the reason.
+- TU-22.4 An implementer's or fixer's verdict runs the repo's local checks, and fails when one
+  fails, before it opens a PR or pushes a fix.
+- TU-22.5 Every run records the time spent waiting on CI. The activity log and the trial record
+  show it per story.
+- TU-22.6 A check gives the same verdict in the worker as in CI (R2's same command). When CI fails a
+  check that passed locally, Loom records the mismatch with both logs, and the audit reports it as
+  an R2 finding for that check.
+- TU-22.7 Each check's duration is recorded per run and compared with its `budget` in
+  `.loom/checks.toml`; one over its budget is flagged in the activity log and in the audit.
+- TU-22.8 Over a scripted set of stories (and, measured in stage 2, Loom's own), at least 90 % of
+  story PRs pass CI on their first push.
+- TU-22.9 Each run starts from a warm build state for its repo's toolchain and lockfile, refreshed
+  after each merge to the default branch. No run writes to another run's state, and the state holds
+  no secrets.
+- TU-22.10 The contract defines two tiers. **Fast** tests run on every check run. **Slow** tests
+  are marked by a `slow_` name segment and run only when a change can affect them: the crate, its
+  dependencies, or included files, by the same rule locally and in CI. A worker runs the fast tier
+  always and the affected slow tests before it pushes.
+- TU-22.11 A fast test that runs longer than its limit (`.loom/checks.toml`, default 60 s) fails,
+  with the message "mark it `slow_` or split it".
+- TU-22.12 A test that passes only on a retry fails, and so does a test that leaves processes
+  behind.
+- TU-22.13 R6 treats as weakening, needing Jann's approval: a test without any assertion, a change
+  to an existing golden or snapshot file, and a deleted proptest regression file.
+
+### P23 · Faster checks
+
+**Goal:** every check as fast as it can be without changing its verdict (decision 0057).
+
+**TU-23 Speed**
+- TU-23.1 Loom's own full local gate runs in at most 5 min in a warm worker, and CI's confirmation
+  in at most 4 min (median of 20 recorded runs).
+- TU-23.2 Every speed-up keeps the verdict. A set of passing and failing fixture commits gets the
+  same verdict before and after, and no threshold is lowered and no check skipped.
+- TU-23.3 While working, a worker may run only the tests its change affects. The run before a push
+  is always the full gate.
+- TU-23.4 Check durations are tracked per merge. A check whose median grows past its budget is
+  flagged, with the merge that slowed it.
+
 ---
 
 ## 10. Onboarding Theos (work outside the build)
@@ -967,7 +1029,7 @@ Decided by Claude, not by Jann. Each can be overruled with a one-line change.
 - **Jann answers the refiner's questions himself during the trial**, in the decider's place, so
   his answers seed the first decision records and directives (O0).
 - **Staged build.** Loom builds itself first, by hand and then through its own loop, and is v1.0.0
-  only with all its phases (21 since decision 0047); then the editor joins (decision 0043). The engine and Tower of
+  only with all its phases (23 since decisions 0056 and 0057); then the editor joins (decision 0043). The engine and Tower of
   Theos come only in stage 3: the engine's GPU code is the hardest to check automatically, and
   Tower of Theos' game logic waits on designs that mostly don't exist yet (§9).
 - **Approval of protected changes** happens in the cockpit, and the App posts `loom-approval`.

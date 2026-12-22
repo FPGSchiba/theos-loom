@@ -64,3 +64,11 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-09 | The decider coordinates workers and keeps the spine under nine ordered quality points; new phase P21: [0047](0047-coordination-and-spine-upkeep.md). |
 | 2026-12-09 | Every worker uses what exists before building anything: [0048](0048-use-what-exists-in-every-worker.md). |
 | 2026-12-09 | No pull request is shot and forgotten: TU-07.6, and `pr-watch` for the hand-run sessions: [0049](0049-no-pr-is-shot-and-forgotten.md). |
+| 2026-12-22 | One integration crate per service (`loom-github`, `loom-notify`) and an event bus in PostgreSQL: [0050](0050-integration-layers-and-an-event-bus.md). |
+| 2026-12-22 | A fix for the default branch is a bug story Loom pushes (`origin: main-fix`): [0051](0051-main-fix-stories.md). |
+| 2026-12-22 | The review queue's risk score is computed from data (`sensitive_paths`): [0052](0052-risk-score-from-data.md). |
+| 2026-12-22 | theos-loom switches to `loom-approval` in stage 2: [0053](0053-theos-loom-switches-to-loom-approval-in-stage-2.md). |
+| 2026-12-22 | PRs without a story get the review loop too, findings listed, no fixes: [0054](0054-prs-without-a-story-are-reviewed-too.md). |
+| 2026-12-22 | An exact revert may remove the tests its commit added (R6): [0055](0055-an-exact-revert-may-remove-its-tests.md). |
+| 2026-12-22 | Checks run inside the worker; new stage-1 phase P22: [0056](0056-checks-inside-the-worker.md). |
+| 2026-12-22 | Faster checks; new stage-2 phase P23: [0057](0057-faster-checks-in-stage-2.md). |

@@ -23,8 +23,8 @@ umbrella.
 - Every piece of work is a phase of the umbrella, run with `loom-phase`. It has three steps, each
   in its **own session**: refine, implement, review. A session never does two of them.
 - Stage 1 (umbrella §9) is the only work for now. Its order: P00 → P01 → P02 and P03 → P04 → P06
-  → P05 → P07 → P08 → P10 → P11 → P12. Loom builds P09 and P13–P21 itself in stage 2 (decisions
-  0043, 0047).
+  → P05 → P07 → P08 and P22 (in parallel) → P10 → P11 → P12. Loom builds P09, P13–P21 and P23
+  itself in stage 2 (decisions 0043, 0047, 0056, 0057).
 - Never work on `main`. Never push to `main`. Every phase runs in its own git worktree from its
   first step on (`.worktrees/<branch>` if the session has no native worktree tool).
 - **One writer per worktree.** Every agent that writes files gets its own worktree. Subagents may
