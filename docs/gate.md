@@ -247,7 +247,8 @@ Crate-level READMEs and rustdoc are not protected; they are reviewed in the phas
 - Claude enables auto-merge on its PRs that do not touch protected paths; the PR merges when all
   checks pass.
 - The checks `loom-review`, `loom-contract` and `loom-approval` of umbrella R3, posted by the
-  Loom GitHub App, come with P07; until then `approval` is the check for protected paths.
+  Loom GitHub App, are built in P07 and required on this repo once Loom's server runs it, in stage 2
+  (decision 0053); until then `approval` is the check for protected paths.
 - The ruleset is `gate/ruleset-main.json` and the repository settings are
   `gate/repo-settings.toml`. `cargo xtask github check` compares the live repository with them;
   `cargo xtask github apply` makes the repository like them, and is only run after Jann has said
