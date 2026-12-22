@@ -171,6 +171,8 @@ On a warm cache a code pull request's `gate`, `test` and `coverage` each finish 
 of the run's start; `pr` and `approval` within 20 seconds; the required jobs of a docs-only pull
 request within 1 minute. Pull requests restore caches but never save them; only `main` saves.
 The budgets are measured on a phase's PR and recorded in its trial record.
+The jobs' time limits leave room for a cold build: `test` and `coverage` stop after 20 minutes,
+the other jobs after 10.
 
 ## 2. Lints (`gate/lints.toml`, mirrored into `Cargo.toml`)
 
