@@ -1,7 +1,7 @@
 # loom
 
 Loom's binary for the server and CLI, and a library (`loom::state_sync`, `loom::audit_task`).
-The binary has the `plan`, `kit`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
+The binary has the `serve`, `plan`, `kit`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
 
 ## Library: `state_sync`
 
@@ -52,6 +52,36 @@ and 5 minutes.
   audit clears the drift cause and closes the open stories `passed`, for the state sync to drop;
   a `files` story with a run under way (a state other than `queued`) is left (R-p). Auditing a head
   again changes nothing.
+
+## `loom serve --config <file>` (P05)
+
+The server: the planning poller, the reconciler, the state sync and the audit task, all under one
+cancellation token (`serve.rs`); when one ends, all end. The start is ordered so that nothing is
+touched before the server can work: the configuration is read, a decider is required, the GitHub
+App is checked, and only then the database, the network and the containers are reached. Unix only.
+
+- **The config** (`config.rs`, one TOML file, unknown keys are errors): `project`, `data_dir`,
+  `[planning]` (`url`, `branch`), `poll_interval`, `shutdown_grace`, `state_sync_interval`,
+  `max_runs`, `[kit]`, `model`, `[identity]`, the caps per role, P03's `[run]`, `[audit]`,
+  `[decider]` and `[env]`. `[env]` holds the **names** of the variables with the secrets (database
+  URL, Claude token, GitHub token, planning token); a value in a name's place is an error and is
+  never echoed. Secrets are read once at start (rotation needs a restart).
+- **The decider seam** (`loom_core::decider`): every question and approval goes through the
+  `Decider` trait. P05 ships no production decider, so `serve` refuses to start without one; P11
+  brings the first. The test stand-in (`tests/support/stand_in.rs`) is for tests only (decision 0043).
+- **The loop**: `poll` gathers the facts (planning repo, PostgreSQL, GitHub), `reconciler` calls
+  `loom_core::reconcile::next_steps`, and `step/` runs each step in its own module (intake, review
+  and merge of the slicing PR, start, finish of slicer, refiner and implementer, PR state, block).
+  `driver/` runs one worker: it prepares the clone and the planning copy, starts the run, records
+  its events and discards the run directory on any error. A restart marks open runs interrupted
+  (recorded, not counted against the item).
+- **The decider's socket** (`decider_socket.rs`, `decider_mcp.rs`): each run has a socket; the
+  `loom` binary in the worker image is the MCP shim that forwards `ask_decider` calls to it.
+  Every call is logged and stored.
+- **The planning token** reaches git through `git_auth.rs`, never through a URL or an agent's
+  environment.
+- **Tests**: the loop end to end with a fake Claude CLI (`tests/steps/loop_fake.rs`), the steps,
+  the driver, `serve` and the socket (Linux), and the live loop below.
 
 ## Tests
 

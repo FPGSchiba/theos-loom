@@ -156,6 +156,22 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
   with no `:` or `,` in it; `container` is an absolute path without `..`, `:`, `,` or `\`. The
   local launcher ignores them.
 
+## What P05 added
+
+- `clone_git`: the one way Loom runs git in a worker's clone (`in_clone`, `run`, `run_ok`,
+  `fetch_from`). The clone is untrusted, so its config is blanked and only an allow-list is read;
+  includes and alternates are refused. Every check and step that touches a clone uses it.
+- `decider_log`: the run's log of decider calls (`append`, `read`, `answered`), which the refiner's
+  check reads to count answered questions. `clone_hooks` writes the `commit-msg` hook that adds the `Loom-Story` and `Loom-Run` trailers.
+- Checks: the refiner's check also needs a `Decisions during refinement` section that matches the
+  decider's answers and a `What exists` section (decision 0048) (`check/refiner/`); `check::gh` and
+  `check::git` take the pull-request and clone views the loop needs.
+- Hooks: `post_tool_use` records the dispatch of the Agent tool; the dispatch log and `answers`
+  (`latest_builder_check`) carry the builder check the stand-in answers from. The test stand-in
+  decider itself is in `crates/loom/tests/support/stand_in.rs` (tests only; production has none
+  until P11).
+- The kit pin: `tests/fixtures/kit.toml` pins `kit-v1.2.0` of the fork.
+
 ## Configuration
 
 `RunConfig`, from TOML (unknown keys are an error):

@@ -12,6 +12,14 @@ It stores:
 - component pauses: an append-only event log (`component_events`) and the current status
   (`component_state`), and the compliance stories Loom recorded (`compliance_stories`), from
   `0003_component.sql`.
+- run records (P05, `runs`): `RunStore` stores a run's inputs (prompt, brief, mount hashes), its
+  events, its end with the verdict and stop cause, the decider calls of the run and the pull
+  requests it opened (`prs`). Runs are facts (T6): an interrupted run is marked with
+  `interrupted_at`, its cause and verdict are never overwritten. From `0004_runs.sql` and
+  `0007_run_interrupted.sql`;
+- decider verdicts (`verdicts`, `0005`, `0006`): `VerdictStore` keeps the intake and slicing-review
+  verdicts and the merge commits of Loom's own slicing PRs, which the reconciler reads;
+- `SeenStore`: the content hash of each item the poller has seen (`seen`).
 
 It implements the storage traits of `loom_core::run`: `PgRawStreamStore` (`RawStreamStore`) and
 `PgPriceListStore` (`PriceListStore`). `loom-run` uses them only through those traits, and has
@@ -60,7 +68,7 @@ R-o), `open_stories`, `to_push`, `mark_pushed`, `close` (`Passed`, `Final`, `Dro
 ## Migrations
 
 They live in `migrations/`, are applied by `loom_store::migrate`, and are never edited after they
-merged. A phase adds the next file (`0001_run_runtime.sql`, `0002_state.sql`, `0003_component.sql`).
+merged. A phase adds the next file (`0001_run_runtime.sql`, `0002_state.sql`, `0003_component.sql`, then P05's `0004` to `0007`).
 
 ## Tests
 
