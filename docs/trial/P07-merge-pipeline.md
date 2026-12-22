@@ -1,14 +1,14 @@
 # Trial record: P07 · Merge pipeline and review check
 
-Started: 21 Dec 2026 · Finished: <date, time>
+Started: 21 Dec 2026 · Finished: <date, time> (refinement done 22 Dec 2026; spec PR #49 waits for Jann)
 
 ## Step 1: Refine
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | |
+| Tokens (in / out) | From `/cost`: Opus 5.5 326 in + 30.2M cache read + 613.6k cache write / 134.6k out; Haiku 5.5 454.6k in / 53.7k out (15 web searches). Includes the subagents: the architecture review, the builder check, two research runs (fast checks, Theos Rust practices) |
+| Cost (API-equivalent) | $13.00 (Opus $12.77, Haiku $0.22) |
+| Wall time | 1 h 29 min 25 s wall over 21–22 Dec 2026, including Jann's answers, the exchange with P05's sessions and the spec PR's CI fix (API 24 min 38 s) |
 | Builder-check questions | 8 · 2 went to Jann (non-story PRs, exact revert); the rest settled as rulings R-w, R-x, R-y, R-z, R-aa; push CI on the default branch was already required by the contract's R2 |
 
 Questions to the decider (Jann):
