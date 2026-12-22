@@ -221,7 +221,10 @@ threshold, adds a lint exception without a reason, or edits a protected path wit
 **Check (contract):** with the rules of the base (§1.3): for each enabled ast-grep rule, count its
 matches over the changed paths it selects (its `language`, `files` and `ignores`), at the merge base
 and at the head, as a total over those paths. A `no-more` rule fails when the head's total is
-higher. A `no-fewer` rule fails when it is lower and the PR has no approval. For each threshold,
+higher. A `no-fewer` rule fails when it is lower and the PR has no approval, unless the PR is an
+**exact revert**: its change (`git diff <merge base>..<head>`) is byte-equal to the inverse of one
+commit `C` reachable from the base (`git diff C..C^`), where `C` is named by the PR's `This reverts
+commit <sha>` line; such a PR may take back the tests `C` added (decision 0055). For each threshold,
 the value at the pointer moved the `weaker` way, or the pointer resolved at the merge base and
 doesn't at the head. A protected path changed without approval fails R6 as well, with R5's reason.
 
@@ -233,7 +236,8 @@ number.
 **Fails when:**
 1. (contract) a `no-more` rule matches more often at the head (the rule, its message and the added
    matches are named);
-2. (contract) a `no-fewer` rule matches less often at the head and there is no approval;
+2. (contract) a `no-fewer` rule matches less often at the head, there is no approval, and the PR
+   is not an exact revert;
 3. (contract) a threshold moved the weaker way, or its pointer no longer resolves;
 4. (contract) a protected path changed without approval;
 5. (audit) a weakening file doesn't parse, lacks `loom-ratchet`, or names an unsupported language;
