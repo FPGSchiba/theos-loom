@@ -47,8 +47,8 @@ const DATABASE_URL: &str = "postgres://postgres@localhost:5432/loom_test";
 /// rounded up to 5 minutes and at least 10; `settings` has not run yet and takes `gate`'s value.
 const TIMEOUT_MINUTES: [(&str, &str, i64); 7] = [
     ("ci.yml", "gate", 10),
-    ("ci.yml", "test", 10),
-    ("ci.yml", "coverage", 15),
+    ("ci.yml", "test", 20),
+    ("ci.yml", "coverage", 20),
     ("ci.yml", "ui", 10),
     ("pr.yml", "pr", 10),
     ("approval.yml", "approval", 10),
