@@ -36,13 +36,13 @@ without a scope, it merged on 4 Dec 2026, and #44 merged after it.
 
 | | |
 |---|---|
-| Tokens (in / out) | |
-| Cost (API-equivalent) | |
-| Wall time | 4 Dec 2026 afternoon (stopped by the weekly usage limit during B8), 9 Dec 2026 evening; paused at Jann's request with B8 in progress |
-| Plan gaps raised | none so far; rulings 1–9 in the SDD ledger (task order, Linux tests via CI, scope names, B12 split, decider context gets the brief, no-database run lookup errors) |
+| Tokens (in / out) | n/a: the session can't read its own usage; Jann reads /cost |
+| Cost (API-equivalent) | n/a: the session can't read its own usage; Jann reads /cost |
+| Wall time | 4 Dec, 9–10 Dec, 21–22 Dec 2026 (paused twice at Jann's request, once by the weekly usage limit) |
+| Plan gaps raised | the order of B2 and B7 (B2's stand-in needs B7's `latest_builder_check`, Ruling 1); B12 was too large for one task and was split into B12a and B12b (Ruling 3); decision 0048 was folded in during implementation (tasks A2 and B7b added); the CI time limit of the `test` job (gate PR #48). Rulings 1–14 are in the SDD ledger and the PR |
 | Plan changes allowed | Decision 0048 (What exists), folded in by the refinement session on 9 Dec 2026. Implementation question: kit 1.1.0 was already merged and tagged, so which version carries 0048's text? Jann: 1.2.0 (9 Dec 2026). |
 
-Fork PR (kit 1.1.0): https://github.com/FPGSchiba/bmad-method/pull/2, merged by Jann 4 Dec 2026; tag `kit-v1.1.0`.
+Fork PRs: #2 (kit 1.1.0), #3 (kit 1.2.0), both merged by Jann; gate PR #48 merged by Jann. The tests pin `kit-v1.2.0`.
 
 ## Step 3: Review
 
