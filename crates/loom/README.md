@@ -61,6 +61,60 @@ the result is compared with a run without a kill. It takes about 80 to 110 secon
 other tests that need PostgreSQL it uses `LOOM_TEST_DATABASE_URL`
 (see [`loom-store`](../loom-store/README.md)).
 
+## The worker image
+
+`images/worker/Containerfile` (spec P05 R-t) is what every run starts in: Debian trixie slim (the
+digest of P03's test image), a user whose uid is the build argument `UID`, `git`, `gh` (Debian's
+package), `curl`, `uv`, `rustup` without a toolchain (a repository's `rust-toolchain.toml`
+installs its own through the proxy), the Claude CLI by its native installer (always the latest
+release, T14; P03 records the version of every run) and `loom`, copied from the build context.
+No Podman, no Node. Build it on Linux from a folder that holds the `loom` binary of the same build
+(it must run on Debian, so build `loom` on Linux):
+
+```sh
+cargo build -p loom
+ctx=$(mktemp -d) && cp target/debug/loom "$ctx/loom"
+podman build --build-arg UID=$(id -u) -f images/worker/Containerfile -t localhost/loom-worker "$ctx"
+```
+
+`tests/worker_image.rs` builds it that way and asks every tool for `--version` (Linux with Podman,
+so on CI; the build needs the network for the installers).
+
+## The live loop test
+
+`tests/loop_live.rs` runs the story loop on GitHub (spec P05 R-u, decision 0044). It is ignored:
+it needs a Claude login, Podman, the network and the sandbox repos, and it spends usage. Run it by
+hand on Linux:
+
+```sh
+cargo nextest run -p loom --run-ignored only loop_live
+```
+
+The sandbox repos are private: `FPGSchiba/loom-sandbox-planning`
+(<https://github.com/FPGSchiba/loom-sandbox-planning>, the fixtures in
+`tests/fixtures/sandbox/planning/`) and `FPGSchiba/loom-sandbox-component`
+(<https://github.com/FPGSchiba/loom-sandbox-component>, the fixtures in
+`tests/fixtures/sandbox/component/`; the component `sandbox-review` shares it). The planning
+fixture names the component repo by `@REMOTES@/sandbox/component.git`; the test and the first
+commit resolve it to the GitHub URL.
+
+Variables it needs (names only; the values are never in a file or an argument):
+
+- `LOOM_CLAUDE_TOKEN`: the Claude sign-in token (`claude setup-token`), handed to the workers as
+  `CLAUDE_CODE_OAUTH_TOKEN`.
+- `LOOM_WORKER_GITHUB_TOKEN`: a GitHub token that can push, open and close pull requests in both
+  sandbox repos; the workers get it as `GH_TOKEN`, and the test uses it for `gh` and git.
+- `LOOM_PLANNING_TOKEN`: a GitHub token that can push to and clone the planning sandbox repo.
+- `LOOM_TEST_DATABASE_URL`: a PostgreSQL server for the throwaway database (`cargo xtask db up`
+  prints it).
+
+What it does: it closes leftover pull requests, deletes leftover `story/*` and `loom/slice-*`
+branches and restores both repos to the fixtures with a new commit on `main` (never a force push);
+builds the worker image; runs the server's reconciler in this process with the test stand-in as the
+decider and the pinned kit, one run at a time, until the story `SB-2` has its pull request and the
+`auto` epic `SB-3` is `active`; then asserts TU-05.1, 05.2, 05.3 and 05.6 on GitHub. The reconciler
+may also start the other ready items of the fixture while it waits (each run spends usage).
+
 ## `loom plan check <path>`
 
 Reads the planning repo at `<path>` and checks it. The report goes to stdout, plain text: errors,
