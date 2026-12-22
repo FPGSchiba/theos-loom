@@ -6,9 +6,9 @@ use std::path::Path;
 use crate::{Ctx, git, stream};
 
 /// A story file as the slicer writes it: no key yet, `origin: sliced`.
-fn story(title: &str) -> String {
+fn story(title: &str, parent: &str) -> String {
     format!(
-        "---\ntype: story\ntitle: \"{title}\"\nparent: epic-cart\ncovers: [\"R1\"]\norigin: sliced\n---\n\n\
+        "---\ntype: story\ntitle: \"{title}\"\nparent: {parent}\ncovers: [\"R1\"]\norigin: sliced\n---\n\n\
          # {title}\n\n## Requirements\n\n1. **It works**\n   **Given** a cart\n   **When** {title}\n   \
          **Then** the total follows\n"
     )
@@ -24,6 +24,11 @@ pub fn run(ctx: &mut Ctx) -> Result<(), String> {
     let epic = ctx.brief.epic.clone().ok_or("the brief has no epic")?;
     let out = Path::new(&out);
     // The brief's `epic` is the epic's folder; its stories go into the `tickets` folder in it.
+    let parent = Path::new(&epic)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the epic's folder has no name")?
+        .to_owned();
     let folder = Path::new(&epic).join("tickets");
     let folder_text = folder.to_string_lossy().replace('\\', "/");
     if ctx.script.does("stories") {
@@ -32,7 +37,7 @@ pub fn run(ctx: &mut Ctx) -> Result<(), String> {
             ("story-first.md", "the first slice"),
             ("story-second.md", "the second slice"),
         ] {
-            std::fs::write(out.join(&folder).join(file), story(title))
+            std::fs::write(out.join(&folder).join(file), story(title, &parent))
                 .map_err(|e| e.to_string())?;
         }
         loom_plan::keys::assign(out, Some(&epic)).map_err(|e| e.to_string())?;

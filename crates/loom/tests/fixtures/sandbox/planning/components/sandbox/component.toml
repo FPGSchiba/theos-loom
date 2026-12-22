@@ -1,0 +1,9 @@
+format = 1
+
+[component]
+id = "sandbox"
+name = "Sandbox"
+repo = "@REMOTES@/sandbox/component.git"
+default_branch = "main"
+kit_version = "kit-v1.0.0"
+slicing = "auto"

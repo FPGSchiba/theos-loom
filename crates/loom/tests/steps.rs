@@ -7,10 +7,14 @@
 
 #[path = "steps/edges.rs"]
 mod edges;
+#[path = "steps/loop_fake.rs"]
+mod loop_fake;
 #[path = "steps/world.rs"]
 mod loop_world;
 #[path = "steps/reconciler.rs"]
 mod reconciler;
+#[path = "steps/sandbox.rs"]
+mod sandbox;
 mod support;
 #[path = "driver/world.rs"]
 mod world;

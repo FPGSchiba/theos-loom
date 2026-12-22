@@ -16,11 +16,17 @@
 //! - `pr create` prints `https://github.com/o/r/pull/<n>` with `n` = `FAKE_GH_CREATE_NUMBER`
 //!   (default 42), as `gh` does.
 //! - Every other command (`pr edit`, `pr close`, `pr merge`, ...) exits 0 silently.
+//! - **Remote mode**: when the file `<FAKE_GH_STATE>.remote` exists, pull requests are real:
+//!   `pr create`, `pr merge --squash`, `pr close` and `pr edit` change the state file and a local
+//!   bare remote (see `fake_gh_remote.rs`).
 //! - `FAKE_GH_FAIL=1` makes every command exit 1 after printing `fake gh failure` and the value of
 //!   `GH_TOKEN` to stderr (to prove the caller scrubs it).
 
 use std::io::Write;
 use std::process::ExitCode;
+
+#[path = "fake_gh_remote.rs"]
+mod remote;
 
 use serde_json::{Value, json};
 
@@ -30,6 +36,13 @@ fn main() -> ExitCode {
     if std::env::var("FAKE_GH_FAIL").is_ok_and(|v| v == "1") {
         let token = std::env::var("GH_TOKEN").unwrap_or_default();
         return fail(&format!("fake gh failure {token}"));
+    }
+    if let Some(done) = remote::handle(&args) {
+        return match done {
+            Ok(Some(printed)) => out(&printed),
+            Ok(None) => ExitCode::SUCCESS,
+            Err(message) => remote::failed(&message),
+        };
     }
     match (
         args.first().map(String::as_str),

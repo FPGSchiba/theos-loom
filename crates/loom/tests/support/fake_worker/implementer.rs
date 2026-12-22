@@ -106,15 +106,26 @@ fn open_pr(work: &Path, base: &str, branch: &str, key: &str, run: &str) -> Resul
     let Ok(path) = std::env::var("FAKE_GH_STATE") else {
         return Ok(number);
     };
-    let pr = json!({
-        "number": number, "state": "OPEN", "title": title, "body": body,
-        "headRefName": branch, "headRefOid": git::run(work, &["rev-parse", "HEAD"])?,
-        "baseRefName": base,
-    });
     let mut state: Value = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_else(|| json!({}));
+    // What the fake `gh` already knows of the pull request (its remote, in remote mode) stays.
+    let mut pr = state[number.to_string()].clone();
+    if !pr.is_object() {
+        pr = json!({});
+    }
+    for (name, value) in [
+        ("number", json!(number)),
+        ("state", json!("OPEN")),
+        ("title", json!(title)),
+        ("body", json!(body)),
+        ("headRefName", json!(branch)),
+        ("headRefOid", json!(git::run(work, &["rev-parse", "HEAD"])?)),
+        ("baseRefName", json!(base)),
+    ] {
+        pr[name] = value;
+    }
     state[number.to_string()] = pr.clone();
     state[branch] = pr.clone();
     state["current"] = pr;

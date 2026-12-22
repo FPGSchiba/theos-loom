@@ -82,14 +82,14 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
     let text = std::fs::read_to_string(&brief_path).map_err(|e| format!("{brief_path}: {e}"))?;
     let brief = Brief::parse(&text).map_err(|e| format!("{brief_path}: {e}"))?;
     let script = Script::load()?;
-    stream::init()?;
+    stream::init(&brief.run_id.to_string())?;
     let mut ctx = Ctx {
         report: Report::new(role, &args, &stdin, &brief),
         brief,
         script,
         args,
     };
-    if ctx.script.fail {
+    if ctx.script.fail || ctx.script.fails_first(&role.to_string())? {
         ctx.report.write()?;
         stream::say("failing, as scripted")?;
         stream::result(true)?;
