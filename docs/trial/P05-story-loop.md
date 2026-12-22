@@ -36,8 +36,8 @@ without a scope, it merged on 4 Dec 2026, and #44 merged after it.
 
 | | |
 |---|---|
-| Tokens (in / out) | n/a: the session can't read its own usage; Jann reads /cost |
-| Cost (API-equivalent) | n/a: the session can't read its own usage; Jann reads /cost |
+| Tokens (in / out) | Partial: `/cost` of the session's last process only (22 Dec, 2 h 59 min wall): Opus 5.5 264 in / 55.5k out (58.7M cache read, 605.9k cache write); Sonnet 5.5 610 in / 226.3k out (47.6M cache read, 1.1M cache write); Haiku 5.5 232.3k in / 25.6k out. The earlier parts (4, 9, 10, 21 Dec) ran in processes whose usage wasn't read: n/a |
+| Cost (API-equivalent) | Partial: $27.58 for the last process (Opus $17.69, Sonnet $9.84, Haiku $0.05); earlier parts n/a (not read before those processes ended) |
 | Wall time | 4 Dec, 9–10 Dec, 21–22 Dec 2026 (paused twice at Jann's request, once by the weekly usage limit) |
 | Plan gaps raised | the order of B2 and B7 (B2's stand-in needs B7's `latest_builder_check`, Ruling 1); B12 was too large for one task and was split into B12a and B12b (Ruling 3); decision 0048 was folded in during implementation (tasks A2 and B7b added); the CI time limit of the `test` job (gate PR #48). Rulings 1–14 are in the SDD ledger and the PR |
 | Plan changes allowed | Decision 0048 (What exists), folded in by the refinement session on 9 Dec 2026. Implementation question: kit 1.1.0 was already merged and tagged, so which version carries 0048's text? Jann: 1.2.0 (9 Dec 2026). |
