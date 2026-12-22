@@ -11,7 +11,7 @@ mod worker_image;
 use std::process::Command;
 
 /// The tools of R-t, each asked for its version.
-const TOOLS: [&str; 7] = ["git", "gh", "curl", "uv", "rustup", "claude", "loom"];
+const TOOLS: [&str; 8] = ["git", "gh", "curl", "cc", "uv", "rustup", "claude", "loom"];
 
 #[test]
 fn the_worker_image_builds_and_every_tool_answers_version() {

@@ -175,6 +175,14 @@ async fn clone(var: &str, slug: &str, branch: &str, to: &Path) -> Res<()> {
     Ok(())
 }
 
+/// The files of the planning fixture that the live test pauses (`loom: ready` becomes
+/// `loom: paused`), so that it runs only what it asserts: the backlog story and the review epic.
+/// Only the restored tree changes; the fixture the fake-loop tests use stays as it is.
+const PAUSED: [&str; 2] = [
+    "components/sandbox/backlog/story-shout.md",
+    "components/sandbox-review/initiative-review/tickets/epic-welcome/epic-welcome.md",
+];
+
 /// Copies `from` to `to`, resolving the fixtures' `@REMOTES@` repository addresses to the
 /// component sandbox repo (the component `sandbox-review` shares it, ruling 14).
 fn copy_tree(from: &Path, to: &Path) -> Res<()> {
@@ -251,6 +259,14 @@ async fn restore(var: &str, slug: &str, fixture: &str, tmp: &Path) -> Res<()> {
         &manifest_dir().join("tests/fixtures/sandbox").join(fixture),
         &dir,
     )?;
+    if fixture == "planning" {
+        for file in PAUSED {
+            let path = dir.join(file);
+            let text = fs::read_to_string(&path)?;
+            assert!(text.contains("loom: ready"), "{file} is not ready");
+            fs::write(&path, text.replace("loom: ready", "loom: paused"))?;
+        }
+    }
     git(&dir, &["add", "-A"])?;
     git(
         &dir,

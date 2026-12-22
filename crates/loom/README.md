@@ -112,8 +112,9 @@ What it does: it closes leftover pull requests, deletes leftover `story/*` and `
 branches and restores both repos to the fixtures with a new commit on `main` (never a force push);
 builds the worker image; runs the server's reconciler in this process with the test stand-in as the
 decider and the pinned kit, one run at a time, until the story `SB-2` has its pull request and the
-`auto` epic `SB-3` is `active`; then asserts TU-05.1, 05.2, 05.3 and 05.6 on GitHub. The reconciler
-may also start the other ready items of the fixture while it waits (each run spends usage).
+`auto` epic `SB-3` is `active`; then asserts TU-05.1, 05.2, 05.3 and 05.6 on GitHub. The restore marks the backlog story `SB-4` and the review epic `SR-1` as `loom: paused` in the
+restored planning tree (the fixture itself is unchanged), so only `SB-2` and `SB-3` start worker
+runs; `SB-2`'s epic `SB-1` gets its intake first, a decider call that spends no Claude usage.
 
 ## `loom plan check <path>`
 
