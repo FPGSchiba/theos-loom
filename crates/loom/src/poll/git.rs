@@ -3,7 +3,9 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use loom_run::git::{CLONE_LIMIT, FETCH_LIMIT, GitError, run, run_network};
+use loom_run::git::{CLONE_LIMIT, FETCH_LIMIT, GitError, run};
+
+use crate::git_auth::{AuthError, GitAuth};
 
 /// Config every command of the poller runs with: the user's line-ending setting never changes the
 /// bytes that are hashed, and no maintenance outlives a call.
@@ -28,27 +30,33 @@ pub(super) fn is_clone(clone: &Path) -> bool {
 }
 
 /// `git clone --branch <branch> <remote> <clone>`.
-pub(super) async fn clone_remote(remote: &str, branch: &str, clone: &Path) -> Result<(), GitError> {
+pub(super) async fn clone_remote(
+    auth: &GitAuth,
+    remote: &str,
+    branch: &str,
+    clone: &Path,
+) -> Result<(), AuthError> {
     let words = ["clone", "--branch", branch, "--", remote];
     let mut args = pinned(&words);
     args.push(clone.as_os_str());
-    run_network(None, &args, CLONE_LIMIT).await?;
+    auth.network(None, &args, CLONE_LIMIT).await?;
     Ok(())
 }
 
 /// Points `origin` at `remote`, fetches it, and resets the work tree to `origin/<branch>`: the
 /// clone is the poller's own, so nothing is lost.
 pub(super) async fn fetch_and_reset(
+    auth: &GitAuth,
     clone: &Path,
     remote: &str,
     branch: &str,
-) -> Result<(), GitError> {
+) -> Result<(), AuthError> {
     run(
         Some(clone),
         &pinned(&["remote", "set-url", "origin", remote]),
     )
     .await?;
-    run_network(
+    auth.network(
         Some(clone),
         &pinned(&["fetch", "--prune", "origin"]),
         FETCH_LIMIT,

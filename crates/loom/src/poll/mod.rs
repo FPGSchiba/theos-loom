@@ -20,6 +20,8 @@ use loom_core::state::ItemKind;
 use loom_plan::ReadError;
 use loom_run::git::GitError;
 use thiserror::Error;
+
+use crate::git_auth::{AuthError, GitAuth};
 use tokio::sync::Mutex;
 
 pub use items::{Planned, Skipped};
@@ -49,6 +51,12 @@ pub enum PollError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The planning token's variable is not set; only its name is said.
+    #[error("the token variable `{var}` is not set")]
+    MissingToken {
+        /// The variable's name.
+        var: String,
+    },
     /// The planning repo could not be read.
     #[error(transparent)]
     Read(#[from] ReadError),
@@ -58,6 +66,15 @@ pub enum PollError {
     /// The reading task did not finish.
     #[error("reading the planning repo failed: {0}")]
     Task(#[from] tokio::task::JoinError),
+}
+
+impl From<AuthError> for PollError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::MissingToken { var } => Self::MissingToken { var },
+            AuthError::Git(e) => Self::Git(e),
+        }
+    }
 }
 
 /// What one poll found.
@@ -75,6 +92,7 @@ pub struct Poll {
 #[derive(Debug)]
 pub struct Poller {
     config: PollConfig,
+    auth: GitAuth,
     /// Held while the clone is fetched, reset and read.
     lock: Mutex<()>,
 }
@@ -85,8 +103,17 @@ impl Poller {
     pub fn new(config: PollConfig) -> Self {
         Self {
             config,
+            auth: GitAuth::ambient(),
             lock: Mutex::new(()),
         }
+    }
+
+    /// Signs in to the planning repo's remote with `auth` instead of the machine's own
+    /// credentials.
+    #[must_use]
+    pub fn with_auth(mut self, auth: GitAuth) -> Self {
+        self.auth = auth;
+        self
     }
 
     /// What this poller was made with.
@@ -111,12 +138,12 @@ impl Poller {
             clone,
         } = &self.config;
         if git::is_clone(clone) {
-            git::fetch_and_reset(clone, remote, branch).await?;
+            git::fetch_and_reset(&self.auth, clone, remote, branch).await?;
         } else {
             if let Some(parent) = clone.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            git::clone_remote(remote, branch, clone).await?;
+            git::clone_remote(&self.auth, remote, branch, clone).await?;
         }
         let head = git::head(clone).await?;
         let (mut items, skipped) = {

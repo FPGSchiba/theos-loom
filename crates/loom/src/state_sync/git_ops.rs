@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::ffi::OsStr;
 
-use loom_run::git::{FETCH_LIMIT, GitError, run, run_bytes, run_network};
+use loom_run::git::{FETCH_LIMIT, GitError, run, run_bytes};
 
 use super::SyncError;
+use crate::git_auth::{AuthError, GitAuth};
 
 /// The directory Loom owns in the planning repo.
 pub(super) const STATE_DIR: &str = "_state";
@@ -44,8 +45,9 @@ async fn run_str(clone: Option<&Path>, args: &[&str]) -> Result<String, GitError
 }
 
 /// `git fetch <remote>`.
-pub(super) async fn fetch(clone: &Path, remote: &str) -> Result<(), GitError> {
-    run_network(Some(clone), &pinned(&["fetch", remote]), FETCH_LIMIT).await?;
+pub(super) async fn fetch(auth: &GitAuth, clone: &Path, remote: &str) -> Result<(), AuthError> {
+    auth.network(Some(clone), &pinned(&["fetch", remote]), FETCH_LIMIT)
+        .await?;
     Ok(())
 }
 
@@ -221,9 +223,14 @@ pub(super) async fn commit(
 }
 
 /// `git push <remote> HEAD:<branch>`, never forced.
-pub(super) async fn push(clone: &Path, remote: &str, branch: &str) -> Result<(), GitError> {
+pub(super) async fn push(
+    auth: &GitAuth,
+    clone: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<(), AuthError> {
     let refspec = format!("HEAD:{branch}");
-    run_network(
+    auth.network(
         Some(clone),
         &pinned(&["push", remote, &refspec]),
         FETCH_LIMIT,

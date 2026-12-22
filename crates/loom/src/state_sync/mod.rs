@@ -50,6 +50,12 @@ pub enum SyncError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The planning token's variable is not set; only its name is said.
+    #[error("the token variable `{var}` is not set")]
+    MissingToken {
+        /// The variable's name.
+        var: String,
+    },
     /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -80,6 +86,15 @@ pub enum SyncError {
         /// How many attempts were made.
         attempts: u32,
     },
+}
+
+impl From<crate::git_auth::AuthError> for SyncError {
+    fn from(error: crate::git_auth::AuthError) -> Self {
+        match error {
+            crate::git_auth::AuthError::MissingToken { var } => Self::MissingToken { var },
+            crate::git_auth::AuthError::Git(e) => Self::Git(e),
+        }
+    }
 }
 
 /// The result of one flush.

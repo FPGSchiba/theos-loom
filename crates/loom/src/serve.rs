@@ -17,7 +17,7 @@ use std::sync::Arc;
 use loom_core::decider::Decider;
 use loom_gate::ports::GithubError;
 use loom_run::config::RunConfig;
-use loom_run::git::{CLONE_LIMIT, GitError, run, run_network};
+use loom_run::git::{CLONE_LIMIT, GitError, run};
 use loom_run::launcher::Launcher;
 use loom_run::prices::PriceBook;
 use loom_store::component::ComponentStore;
@@ -34,6 +34,7 @@ use crate::driver::{Driver, Settings};
 use crate::facts::Stores;
 use crate::gate_config::GateConfig;
 use crate::gate_deps::{DATABASE_URL_VAR, Deps};
+use crate::git_auth::{AuthError, GitAuth};
 use crate::github::Gh;
 use crate::poll::{PollConfig, PollError, Poller, clone_path};
 use crate::reconciler::{Reconciler, ReconcilerConfig, ReconcilerError, Sweep};
@@ -90,6 +91,9 @@ pub enum ServeError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The planning token is missing, or git failed when it was used.
+    #[error(transparent)]
+    Auth(#[from] AuthError),
     /// The planning repo could not be polled at the start.
     #[error(transparent)]
     Poll(#[from] PollError),
@@ -121,6 +125,9 @@ pub struct Ports<L> {
     pub gate: Deps,
     /// What the reconciler sweeps before its first pass.
     pub sweep: Sweep,
+    /// How Loom signs in to the planning repo's remote: the poller, the state sync and the
+    /// state sync's clone use it.
+    pub git_auth: GitAuth,
 }
 
 /// The server's four tasks, ready to run.
@@ -130,6 +137,7 @@ pub struct Server {
     sync_clone: PathBuf,
     /// Who the sync's commits are by, when the file says.
     identity: Option<Identity>,
+    auth: GitAuth,
     reconciler: Reconciler,
     sync: StateSync,
     audit: AuditTask,
@@ -185,6 +193,8 @@ pub async fn execute(
         source,
     })?;
     let config = Config::from_toml(&text)?;
+    // The decider comes first (decision 0043): a server without one touches nothing. R-s's check of
+    // the GitHub App follows it, still before the database or the network.
     let decider = decider_of(&config)?;
     let gate = gate_config(&config, lookup)?;
     let cancel = CancellationToken::new();
@@ -240,6 +250,9 @@ pub async fn production(
     let url = secret(lookup, config.env.database_url.as_str())?;
     let claude = secret(lookup, config.env.claude_token.as_str())?;
     let worker = secret(lookup, config.env.github_token.as_str())?;
+    // Read with the others, so that a missing one stops the server at its start. The value is
+    // kept for the server's life: a rotated token needs a restart.
+    let planning = secret(lookup, config.env.planning_token.as_str())?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(10)
         .connect(&url)
@@ -275,6 +288,8 @@ pub async fn production(
         prices,
         gate,
         sweep,
+        git_auth: GitAuth::with_token_var(config.env.planning_token.as_str())
+            .with_env_source(move |_| Some(planning.clone())),
     };
     let server = assemble(config, decider, ports).await?;
     Box::pin(server.run(cancel)).await
@@ -333,15 +348,19 @@ where
         prices,
         gate,
         sweep,
+        git_auth,
     } = ports;
     let planning_repo = slug_of(&config.planning.url).ok_or(ServeError::PlanningUrl)?;
     let poll_clone = clone_path(&config.data_dir);
-    let poller = Arc::new(Poller::new(PollConfig {
-        project: config.project.clone(),
-        remote: config.planning.url.clone(),
-        branch: config.planning.branch.clone(),
-        clone: poll_clone.clone(),
-    }));
+    let poller = Arc::new(
+        Poller::new(PollConfig {
+            project: config.project.clone(),
+            remote: config.planning.url.clone(),
+            branch: config.planning.branch.clone(),
+            clone: poll_clone.clone(),
+        })
+        .with_auth(git_auth.clone()),
+    );
     let runs = RunStore::new(pool.clone());
     let mut driver = Driver::new(
         config.run.clone(),
@@ -396,6 +415,7 @@ where
         },
         Arc::new(SystemClock),
     )
+    .with_auth(git_auth.clone())
     .with_components(ComponentStore::new(pool.clone()));
     let audit = AuditTask::new(
         poll_clone,
@@ -409,6 +429,7 @@ where
         poller,
         sync_clone,
         identity: config.identity.clone(),
+        auth: git_auth,
         reconciler,
         sync,
         audit,
@@ -427,6 +448,7 @@ impl Server {
             poller,
             sync_clone,
             identity,
+            auth,
             reconciler,
             sync,
             audit,
@@ -437,7 +459,7 @@ impl Server {
         poller.poll().await?;
         tokio::select! {
             () = cancel.cancelled() => return Ok(()),
-            result = ensure_clone(&sync_clone, &config.remote, &config.branch, identity.as_ref()) => result?,
+            result = ensure_clone(&sync_clone, &config.remote, &config.branch, identity.as_ref(), &auth) => result?,
         }
         let (reconciled, synced, audited) = tokio::join!(
             ends(&cancel, async { Ok(reconciler.run(cancel.clone()).await?) }),
@@ -455,6 +477,10 @@ async fn ends(
 ) -> Result<(), ServeError> {
     let result = task.await;
     cancel.cancel();
+    if let Err(error) = &result {
+        // The server returns one error; this keeps the others from being lost.
+        tracing::error!(%error, "a task of the server ended with an error");
+    }
     result
 }
 
@@ -465,6 +491,7 @@ async fn ensure_clone(
     remote: &str,
     branch: &str,
     identity: Option<&Identity>,
+    auth: &GitAuth,
 ) -> Result<(), ServeError> {
     if clone.join(".git").exists() {
         return Ok(());
@@ -475,7 +502,7 @@ async fn ensure_clone(
     let words = ["clone", "--branch", branch, "--", remote];
     let mut args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
     args.push(clone.as_os_str());
-    run_network(None, &args, CLONE_LIMIT).await?;
+    auth.network(None, &args, CLONE_LIMIT).await?;
     if let Some(Identity { name, email }) = identity {
         for (key, value) in [("user.name", name), ("user.email", email)] {
             run(

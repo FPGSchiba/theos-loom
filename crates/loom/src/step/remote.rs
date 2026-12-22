@@ -7,38 +7,17 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::Arc;
 
 use loom_run::clone_git;
 use loom_run::git::{self, FETCH_LIMIT, GitError};
 
 use super::StepError;
-
-/// The environment git is given and the token to scrub from what it says.
-type Credentials = (Vec<(String, String)>, Option<String>);
-
-type EnvSource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-/// The variable that holds the token in git's environment; the helper reads it.
-const TOKEN_ENV: &str = "LOOM_GIT_PUSH_TOKEN";
-
-/// The credential helper: a shell function that answers git with the token from [`TOKEN_ENV`].
-const HELPER: &str =
-    "!f() { echo username=x-access-token; echo \"password=$LOOM_GIT_PUSH_TOKEN\"; }; f";
+use crate::git_auth::{AuthError, GitAuth};
 
 /// A remote git host and the token Loom uses for it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Remote {
-    token_var: Option<String>,
-    source: EnvSource,
-}
-
-impl std::fmt::Debug for Remote {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Remote")
-            .field("token_var", &self.token_var)
-            .finish_non_exhaustive()
-    }
+    auth: GitAuth,
 }
 
 impl Remote {
@@ -47,8 +26,7 @@ impl Remote {
     #[must_use]
     pub fn ambient() -> Self {
         Self {
-            token_var: None,
-            source: Arc::new(|name| std::env::var(name).ok()),
+            auth: GitAuth::ambient(),
         }
     }
 
@@ -57,8 +35,7 @@ impl Remote {
     #[must_use]
     pub fn with_token_var(var: impl Into<String>) -> Self {
         Self {
-            token_var: Some(var.into()),
-            ..Self::ambient()
+            auth: GitAuth::with_token_var(var),
         }
     }
 
@@ -68,46 +45,20 @@ impl Remote {
         mut self,
         source: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
-        self.source = Arc::new(source);
+        self.auth = self.auth.with_env_source(source);
         self
-    }
-
-    /// The environment git gets, and the token to scrub from its messages.
-    fn env(&self) -> Result<Credentials, StepError> {
-        let Some(var) = &self.token_var else {
-            return Ok((Vec::new(), None));
-        };
-        let token = (self.source)(var)
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| StepError::MissingToken { var: var.clone() })?;
-        let count: usize = std::env::var("GIT_CONFIG_COUNT")
-            .ok()
-            .and_then(|c| c.parse().ok())
-            .unwrap_or(0);
-        let env = vec![
-            ("GIT_CONFIG_COUNT".to_owned(), (count + 2).to_string()),
-            (
-                format!("GIT_CONFIG_KEY_{count}"),
-                "credential.helper".into(),
-            ),
-            (format!("GIT_CONFIG_VALUE_{count}"), String::new()),
-            (
-                format!("GIT_CONFIG_KEY_{}", count + 1),
-                "credential.helper".into(),
-            ),
-            (format!("GIT_CONFIG_VALUE_{}", count + 1), HELPER.into()),
-            (TOKEN_ENV.to_owned(), token.clone()),
-        ];
-        Ok((env, Some(token)))
     }
 
     /// Runs `git <args>` against a remote with this remote's credentials.
     async fn git(&self, cwd: Option<&Path>, args: &[&str]) -> Result<String, StepError> {
-        let (env, token) = self.env()?;
         let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        git::run_network_env(cwd, &os, FETCH_LIMIT, &env)
+        self.auth
+            .network(cwd, &os, FETCH_LIMIT)
             .await
-            .map_err(|e| stale_or(scrub(e, token.as_deref()), args))
+            .map_err(|e| match e {
+                AuthError::MissingToken { var } => StepError::MissingToken { var },
+                AuthError::Git(e) => stale_or(e, args),
+            })
     }
 
     /// Pushes the commit `sha` of the clone `work` to the branch `branch` of the repository at
@@ -240,25 +191,6 @@ fn guard(url: &str) -> Result<(), StepError> {
     Ok(())
 }
 
-/// Removes the token from what git said.
-fn scrub(error: GitError, token: Option<&str>) -> GitError {
-    match (error, token) {
-        (
-            GitError::Failed {
-                command,
-                status,
-                stderr,
-            },
-            Some(token),
-        ) => GitError::Failed {
-            command,
-            status,
-            stderr: stderr.replace(token, "***"),
-        },
-        (error, _) => error,
-    }
-}
-
 /// A push git refused because of `--force-with-lease` is a [`StepError::StaleBranch`].
 fn stale_or(error: GitError, args: &[&str]) -> StepError {
     if let GitError::Failed { stderr, .. } = &error
@@ -281,29 +213,11 @@ fn stale_or(error: GitError, args: &[&str]) -> StepError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_missing_token_is_an_error_that_names_the_variable() {
+    #[tokio::test]
+    async fn a_missing_token_is_an_error_that_names_the_variable() {
         let remote = Remote::with_token_var("T").with_env_source(|_| None);
-        assert!(matches!(
-            remote.env(),
-            Err(StepError::MissingToken { var }) if var == "T"
-        ));
-    }
-
-    #[test]
-    fn the_token_goes_into_the_environment_and_never_into_an_argument() -> Result<(), StepError> {
-        let remote = Remote::with_token_var("T").with_env_source(|_| Some("s3cret".into()));
-        let (env, token) = remote.env()?;
-        assert_eq!(token.as_deref(), Some("s3cret"));
-        assert!(env.iter().any(|(k, v)| k == TOKEN_ENV && v == "s3cret"));
-        assert!(
-            env.iter()
-                .filter(|(k, _)| k.starts_with("GIT_CONFIG_"))
-                .all(|(_, v)| !v.contains("s3cret"))
-        );
-        let (ambient, none) = Remote::ambient().env()?;
-        assert_eq!((ambient.len(), none), (0, None));
-        Ok(())
+        let result = remote.tip("/nowhere.git", "main").await;
+        assert!(matches!(result, Err(StepError::MissingToken { var }) if var == "T"));
     }
 
     #[test]

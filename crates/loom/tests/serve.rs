@@ -18,14 +18,17 @@ use common::{BRANCH, TestError, git, posix};
 use loom::config::{Config, ConfigError};
 use loom::gate_config::GateConfig;
 use loom::gate_deps::Deps;
+use loom::git_auth::GitAuth;
 use loom::github::Gh;
 use loom::poll::clone_path;
+use loom::poll::{PollConfig, PollError, Poller};
 use loom::reconciler::no_sweep;
 #[cfg(target_os = "linux")]
 use loom::serve::production;
 use loom::serve::{
     NO_DECIDER, Ports, ServeError, assemble, cancel_on_signals, decider_of, gate_config,
 };
+use loom::state_sync::{StateSync, SyncConfig, SyncError, SystemClock};
 use loom_run::launcher::LocalLauncher;
 use loom_store::state::StateStore;
 use loom_store::testing::TestDb;
@@ -383,6 +386,9 @@ async fn the_composition_runs_all_four_tasks_and_stops_on_cancel() -> Res<()> {
         prices: None,
         gate,
         sweep: no_sweep(),
+        // The planning token authenticates every planning-repo call (a local path ignores it).
+        git_auth: GitAuth::with_token_var("SHOP_PLANNING_TOKEN")
+            .with_env_source(|_| Some("planning-token".to_owned())),
     };
     let _ = ANSWER;
     let server = assemble(&config, Arc::new(StandIn::default()), ports).await?;
@@ -439,6 +445,7 @@ async fn a_planning_url_without_owner_and_repo_is_refused_at_assembly() -> Res<(
         prices: None,
         gate,
         sweep: no_sweep(),
+        git_auth: GitAuth::ambient(),
     };
     let error = assemble(&config, Arc::new(StandIn::default()), ports)
         .await
@@ -461,6 +468,28 @@ async fn sigterm_and_sigint_cancel_the_server() -> Res<()> {
         assert!(status.success());
         tokio::time::timeout(Duration::from_secs(10), cancel.cancelled()).await?;
     }
+    Ok(())
+}
+
+/// `production` stops at its start with exactly `message`.
+#[cfg(target_os = "linux")]
+async fn refuses(
+    config: &Config,
+    gate: &GateConfig,
+    lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+    message: &str,
+) -> Res<()> {
+    let error = production(
+        config,
+        gate,
+        Arc::new(StandIn::default()),
+        lookup,
+        CancellationToken::new(),
+    )
+    .await
+    .err()
+    .ok_or("it ran")?;
+    assert_eq!(error.to_string(), message);
     Ok(())
 }
 
@@ -496,50 +525,30 @@ prices = { url = \"http://127.0.0.1:1/prices.json\" }",
         "SHOP_DATABASE_URL" => Some(url.clone()),
         "SHOP_CLAUDE_TOKEN" => Some("claude-token".to_owned()),
         "SHOP_WORKER_GITHUB_TOKEN" => Some("worker-token".to_owned()),
+        "SHOP_PLANNING_TOKEN" => Some("planning-token".to_owned()),
         "LOOM_GITHUB_APP_ID" => Some(APP_ID.to_owned()),
         "LOOM_GITHUB_APP_KEY_FILE" => Some(key.clone()),
         _ => None,
     };
-    // A missing variable is named, and only its name.
     let gate = gate_config(&config, &lookup)?;
-    let without_token = |name: &str| {
-        (name != "SHOP_CLAUDE_TOKEN")
-            .then(|| lookup(name))
-            .flatten()
-    };
-    let error = production(
-        &config,
-        &gate,
-        Arc::new(StandIn::default()),
-        &without_token,
-        CancellationToken::new(),
-    )
-    .await
-    .err()
-    .ok_or("it ran")?;
-    assert_eq!(
-        error.to_string(),
-        "the environment variable SHOP_CLAUDE_TOKEN is not set"
-    );
+    // A missing variable is named, and only its name; a token is read at the start, so a missing
+    // one stops the server there.
+    for var in [
+        "SHOP_CLAUDE_TOKEN",
+        "SHOP_WORKER_GITHUB_TOKEN",
+        "SHOP_PLANNING_TOKEN",
+    ] {
+        let without = |name: &str| (name != var).then(|| lookup(name)).flatten();
+        let message = format!("the environment variable {var} is not set");
+        refuses(&config, &gate, &without, &message).await?;
+    }
     // An unreachable database is named by its variable, not its URL.
     let nowhere = |name: &str| match name {
         "SHOP_DATABASE_URL" => Some("postgres://loom:hunter2@127.0.0.1:1/none".to_owned()),
         other => lookup(other),
     };
-    let error = production(
-        &config,
-        &gate,
-        Arc::new(StandIn::default()),
-        &nowhere,
-        CancellationToken::new(),
-    )
-    .await
-    .err()
-    .ok_or("it ran")?;
-    assert_eq!(
-        error.to_string(),
-        "cannot connect to the database of SHOP_DATABASE_URL"
-    );
+    let message = "cannot connect to the database of SHOP_DATABASE_URL";
+    refuses(&config, &gate, &nowhere, message).await?;
 
     let cancel = CancellationToken::new();
     let states = StateStore::new(db.pool().clone());
@@ -566,6 +575,56 @@ prices = { url = \"http://127.0.0.1:1/prices.json\" }",
     );
     ran?;
     taken?;
+    db.drop_db().await?;
+    Ok(())
+}
+
+/// A git auth whose token variable is not set.
+fn no_token() -> GitAuth {
+    GitAuth::with_token_var("SHOP_PLANNING_TOKEN").with_env_source(|_| None)
+}
+
+// AC: TU-05.1
+#[tokio::test]
+async fn the_poller_and_the_state_sync_sign_in_with_the_planning_token() -> Res<()> {
+    let tmp = tempfile::tempdir()?;
+    let remote = planning_remote(tmp.path())?;
+    let poller = Poller::new(PollConfig {
+        project: "shop".into(),
+        remote: posix(&remote),
+        branch: BRANCH.into(),
+        clone: tmp.path().join("poll"),
+    })
+    .with_auth(no_token());
+    let error = poller.poll().await.err().ok_or("it polled")?;
+    assert!(
+        matches!(&error, PollError::MissingToken { var } if var == "SHOP_PLANNING_TOKEN"),
+        "{error}"
+    );
+    assert!(
+        !tmp.path().join("poll").exists(),
+        "git was reached without the token"
+    );
+
+    let db = TestDb::create().await?;
+    let sync = StateSync::new(
+        StateStore::new(db.pool().clone()),
+        SyncConfig {
+            project: "shop".into(),
+            clone: tmp.path().join("sync"),
+            remote: "origin".into(),
+            branch: BRANCH.into(),
+            interval: Duration::from_secs(1),
+        },
+        Arc::new(SystemClock),
+    )
+    .with_auth(no_token());
+    fs::create_dir_all(tmp.path().join("sync"))?;
+    let error = sync.flush().await.err().ok_or("it flushed")?;
+    assert!(
+        matches!(&error, SyncError::MissingToken { var } if var == "SHOP_PLANNING_TOKEN"),
+        "{error}"
+    );
     db.drop_db().await?;
     Ok(())
 }

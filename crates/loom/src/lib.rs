@@ -17,6 +17,7 @@ pub mod facts;
 pub mod gate_config;
 pub mod gate_deps;
 pub mod gate_target;
+pub mod git_auth;
 pub mod github;
 pub mod poll;
 #[cfg(unix)]
