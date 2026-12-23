@@ -163,9 +163,9 @@ pub enum KitCommand {
         /// The branch `HEAD` must be on.
         #[arg(long)]
         branch: String,
-        /// The run's id for the manifest; a new one when not given.
+        /// The run's id, for the manifest.
         #[arg(long)]
-        run: Option<RunId>,
+        run: RunId,
         /// The most each log copied may hold, in bytes.
         #[arg(long, default_value_t = 16 * 1024 * 1024)]
         max_log_bytes: u64,

@@ -76,6 +76,7 @@ fn capture_in(
         .args(["kit", "capture", "--out"])
         .arg(&f.out)
         .args(["--base", &f.base, "--branch", "story"])
+        .args(["--run", "22222222-2222-2222-2222-222222222222"])
         .args(extra)
         .output()?)
 }
@@ -121,7 +122,7 @@ fn capture_writes_a_verifiable_bundle_a_snapshot_logs_and_a_manifest() -> TestRe
     write_logs(&f)?;
     let index_before = fs::read(f.clone.join(".git/index"))?;
     let status_before = git_in(&f.clone, &["status", "--porcelain"])?;
-    let out = capture(&f, &["--run", "11111111-1111-1111-1111-111111111111"])?;
+    let out = capture(&f, &[])?;
     succeeded(&out);
 
     // The bundle verifies in a fresh repository that holds the base.
@@ -161,7 +162,7 @@ fn capture_writes_a_verifiable_bundle_a_snapshot_logs_and_a_manifest() -> TestRe
     // The manifest names the three shas and the logs.
     let m = manifest(&f)?;
     assert_eq!(m.format, 1);
-    assert_eq!(m.run.to_string(), "11111111-1111-1111-1111-111111111111");
+    assert_eq!(m.run.to_string(), "22222222-2222-2222-2222-222222222222");
     assert_eq!(m.base, f.base);
     assert_eq!(m.head, f.head);
     assert_eq!(m.snapshot, snapshot);
@@ -260,6 +261,20 @@ fn a_head_that_is_not_the_branch_fails_with_a_reason() -> TestResult {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("elsewhere") && err.contains("story"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn a_missing_run_id_is_refused() -> TestResult {
+    let f = fixture()?;
+    let out = Command::new(env!("CARGO_BIN_EXE_loom"))
+        .current_dir(&f.clone)
+        .args(["kit", "capture", "--out"])
+        .arg(&f.out)
+        .args(["--base", &f.base, "--branch", "story"])
+        .output()?;
+    assert!(!out.status.success());
+    assert!(!f.out.join("capture.json").exists());
     Ok(())
 }
 

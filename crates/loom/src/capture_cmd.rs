@@ -189,6 +189,8 @@ fn snapshot_with(clone: &Path, git_dir: &Path, index: &Path, head: &str) -> Resu
 
 /// Copies each of [`LOGS`] from `from` to `to`; only a regular file is copied.
 fn copy_logs(from: &Path, to: &Path, cap: u64) -> Result<Vec<LogEntry>> {
+    // A symlinked `.git/loom` is followed here, inside the sandbox only; the host's reader applies
+    // its own no-link rules (H3).
     let mut entries = Vec::new();
     for name in LOGS {
         let state = match jsonl::read_capped(&from.join(name), cap) {

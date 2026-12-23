@@ -48,7 +48,7 @@ pub fn run(
                 out: dir,
                 base,
                 branch,
-                run: run.unwrap_or_default(),
+                run,
                 max_log_bytes,
             };
             capture_cmd::run(&args, out, err)
