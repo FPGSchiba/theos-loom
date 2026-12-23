@@ -196,6 +196,7 @@ impl Reconciler {
             server_started: self.server_started,
             max_runs: self.config.max_runs,
             now: OffsetDateTime::now_utc().unix_timestamp(),
+            poll_interval: self.config.poll_interval,
         };
         let mut facts = gather(&self.deps.stores, &input).await?;
         // A run whose step is about to record it already takes a place.

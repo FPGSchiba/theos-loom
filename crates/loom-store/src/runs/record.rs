@@ -49,6 +49,15 @@ pub struct RunEnd {
     pub head_commit: Option<String>,
 }
 
+/// A run that ended on the plan's rate limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimit {
+    /// When the run ended.
+    pub ended_at: OffsetDateTime,
+    /// When the limit resets, as a Unix timestamp, when the CLI said so.
+    pub resets_at: Option<i64>,
+}
+
 /// A stored run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRow {
@@ -304,6 +313,34 @@ impl RunStore {
         .fetch_one(&self.pool)
         .await?;
         Ok(found)
+    }
+
+    /// The latest run that ended `RateLimited`, of any project (the plan's limit is the
+    /// account's): when it ended, and when the limit resets if the CLI said so.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a stop cause this Loom does not understand; database errors.
+    pub async fn latest_rate_limit(&self) -> Result<Option<RateLimit>, StoreError> {
+        let row: Option<(Uuid, OffsetDateTime, Json<StopCause>)> = sqlx::query_as(
+            "select id, ended_at, stop_cause from runs \
+             where ended_at is not null and stop_cause ? 'RateLimited' \
+             order by ended_at desc, id desc limit 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((id, ended_at, Json(cause))) = row else {
+            return Ok(None);
+        };
+        match cause {
+            StopCause::RateLimited { resets_at } => Ok(Some(RateLimit {
+                ended_at,
+                resets_at,
+            })),
+            other => Err(StoreError::Corrupt {
+                item: format!("run {id}"),
+                detail: format!("the stop cause {other:?} is not a rate limit"),
+            }),
+        }
     }
 
     /// The runs without an end, oldest first.

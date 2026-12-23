@@ -115,6 +115,7 @@ fn facts(items: Vec<ItemFacts>) -> Facts {
         max_runs: 1,
         now: 1000,
         auth_failed: false,
+        rate_limited_until: None,
     }
 }
 

@@ -19,6 +19,9 @@ pub(super) fn next_steps(facts: &Facts) -> Vec<Step> {
         slots: facts.max_runs.saturating_sub(facts.running),
         now: facts.now,
         auth_failed: facts.auth_failed,
+        rate_limited: facts
+            .rate_limited_until
+            .is_some_and(|until| facts.now < until),
         items,
         steps: Vec::new(),
     };
@@ -38,6 +41,8 @@ struct Pass<'a> {
     slots: usize,
     now: i64,
     auth_failed: bool,
+    /// The account's rate limit has not reset yet: no run starts (R-e).
+    rate_limited: bool,
     /// Every item, ordered by key.
     items: Vec<&'a ItemFacts>,
     steps: Vec<Step>,
@@ -49,10 +54,12 @@ impl<'a> Pass<'a> {
     }
 
     /// Adds a step that starts a run (`StartRun`, `Retry`) when the item is ready, sign-in
-    /// works, a slot is free and the component may start a run of `purpose` (R-d, R-e).
+    /// works, the account's rate limit has reset, a slot is free and the component may start a
+    /// run of `purpose` (R-d, R-e).
     fn start(&mut self, item: &ItemFacts, purpose: RunPurpose, step: Step) {
         if item.mark == Mark::Ready
             && !self.auth_failed
+            && !self.rate_limited
             && self.slots > 0
             && may_start(&item.component, purpose)
         {

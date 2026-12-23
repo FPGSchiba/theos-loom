@@ -238,6 +238,44 @@ fn a_rate_limited_run_starts_again_with_its_attempt_once_the_limit_resets() {
 
 // AC: TU-05.4
 #[test]
+fn no_run_of_any_item_starts_before_the_account_s_rate_limit_resets() {
+    let limited = story("S1", "E").story_at(StoryStatus::Refining).run(
+        1,
+        Role::Refiner,
+        1,
+        not_counted(NotCounted::RateLimited { resets_at: None }),
+    );
+    let queued = story("S2", "E").story_at(StoryStatus::Queued);
+    let mut f = facts(vec![limited.clone(), queued.clone()]);
+    f.max_runs = 5;
+    // `facts` sets the time to 1000.
+    f.rate_limited_until = Some(1001);
+    assert_eq!(next_steps(&f), vec![]);
+    f.rate_limited_until = Some(1000);
+    assert_eq!(
+        next_steps(&f),
+        vec![start("S1", Role::Refiner, 1), start("S2", Role::Refiner, 1)]
+    );
+    // Steps that start no run go on meanwhile.
+    let passed = story("S3", "E").story_at(StoryStatus::Refining).run(
+        3,
+        Role::Refiner,
+        1,
+        RunOutcome::Passed,
+    );
+    let mut f = facts(vec![queued, passed.clone()]);
+    f.rate_limited_until = Some(2000);
+    assert_eq!(
+        next_steps(&f),
+        vec![Step::Finish {
+            item: passed.item,
+            run: rid(3)
+        }]
+    );
+}
+
+// AC: TU-05.4
+#[test]
 fn nothing_starts_while_the_sign_in_is_failing() {
     let s = story("S1", "E").story_at(StoryStatus::Implementing).run(
         1,

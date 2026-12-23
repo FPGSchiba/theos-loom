@@ -19,6 +19,10 @@ pub struct Facts {
     pub now: i64,
     /// A run ended `AuthFailed` since the server started: no run starts at all (R-e).
     pub auth_failed: bool,
+    /// The plan's rate limit is account-wide: no run starts before this Unix timestamp (R-e).
+    /// The latest `RateLimited` run's `resets_at`, or, when it is unknown, one poll interval after
+    /// that run ended; `None` without a rate-limited run.
+    pub rate_limited_until: Option<i64>,
 }
 
 /// The facts about one epic or story.

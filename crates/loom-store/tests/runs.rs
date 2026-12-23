@@ -548,6 +548,48 @@ async fn prs_of_lists_an_items_pull_requests_by_kind_oldest_run_first() {
 }
 
 #[tokio::test]
+async fn the_latest_rate_limit_is_the_last_run_that_ended_on_one() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    assert_eq!(store.latest_rate_limit().await.unwrap(), None);
+    let end = |stop_cause| RunEnd {
+        stop_cause,
+        verdict: None,
+        cli_version: None,
+        image_id: None,
+        head_commit: None,
+    };
+    let first = new_run("ED-1");
+    store.start(&first).await.unwrap();
+    let ended = store
+        .end(
+            first.id,
+            &end(StopCause::RateLimited { resets_at: Some(9) }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // A later run that ended otherwise does not hide it.
+    let other = new_run("ED-2");
+    store.start(&other).await.unwrap();
+    store
+        .end(other.id, &end(StopCause::Completed))
+        .await
+        .unwrap();
+    let limit = store.latest_rate_limit().await.unwrap().unwrap();
+    assert_eq!((limit.ended_at, limit.resets_at), (ended, Some(9)));
+    let second = new_run("ED-3");
+    store.start(&second).await.unwrap();
+    store
+        .end(second.id, &end(StopCause::RateLimited { resets_at: None }))
+        .await
+        .unwrap();
+    let limit = store.latest_rate_limit().await.unwrap().unwrap();
+    assert_eq!(limit.resets_at, None);
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
 async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());

@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 
 pub use prs::{PrRow, PrState};
-pub use record::{NewRun, RunEnd, RunRow};
+pub use record::{NewRun, RateLimit, RunEnd, RunRow};
 
 /// What a run was given: kept so the run can be explained afterwards (TU-05.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

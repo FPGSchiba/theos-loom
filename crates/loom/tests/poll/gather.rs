@@ -66,6 +66,7 @@ impl Env {
             server_started: self.started,
             max_runs: 1,
             now: 1_000,
+            poll_interval: std::time::Duration::from_secs(60),
         };
         Ok(gather(&self.stores, &input).await?)
     }
@@ -231,6 +232,7 @@ async fn every_item_of_the_poll_is_a_fact_and_a_new_item_is_changed_until_it_is_
     assert_eq!(facts.items.len(), 5);
     assert_eq!((facts.max_runs, facts.now, facts.running), (1, 1_000, 0));
     assert!(!facts.auth_failed);
+    assert_eq!(facts.rate_limited_until, None);
     for fact in &facts.items {
         assert_eq!(fact.status, None, "{}", fact.item.key);
         assert!(fact.changed, "{}", fact.item.key);
@@ -498,6 +500,46 @@ async fn auth_failed_counts_only_when_a_run_ended_so_since_the_server_started() 
             why: NotCounted::AuthFailed
         })
     ));
+    env.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn the_latest_rate_limit_holds_back_every_run_until_it_resets() -> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-5");
+    env.walk(&target, &[StoryState::Queued]).await?;
+    let known = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&known).await?;
+    env.stores
+        .runs
+        .end(
+            known.id,
+            &end(
+                StopCause::RateLimited {
+                    resets_at: Some(5_000),
+                },
+                None,
+            ),
+        )
+        .await?;
+    assert_eq!(env.facts().await?.rate_limited_until, Some(5_000));
+    // A later limit without a known reset waits one poll interval after its run ended.
+    let unknown = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&unknown).await?;
+    let ended = env
+        .stores
+        .runs
+        .end(
+            unknown.id,
+            &end(StopCause::RateLimited { resets_at: None }, None),
+        )
+        .await?
+        .ok_or("no run")?;
+    assert_eq!(
+        env.facts().await?.rate_limited_until,
+        Some(ended.unix_timestamp() + 60)
+    );
     env.finish().await
 }
 

@@ -76,6 +76,9 @@ pub struct GatherInput<'a> {
     pub max_runs: usize,
     /// The time of the pass, as a Unix timestamp in seconds.
     pub now: i64,
+    /// How often the reconciler polls: a rate limit without a known reset holds runs back this
+    /// long after the run that hit it ended (R-e).
+    pub poll_interval: std::time::Duration,
 }
 
 /// A pass whose facts could not be gathered.
@@ -142,7 +145,24 @@ pub async fn gather(stores: &Stores, input: &GatherInput<'_>) -> Result<Facts, F
         max_runs: input.max_runs,
         now: input.now,
         auth_failed: stores.runs.auth_failed_since(input.server_started).await?,
+        rate_limited_until: rate_limited_until(stores, input).await?,
     })
+}
+
+/// Until when the account's rate limit holds every run back (R-e): the latest rate-limited run's
+/// reset, or one poll interval after it ended when the reset is unknown, so that no run restarts
+/// at once into the same limit.
+async fn rate_limited_until(
+    stores: &Stores,
+    input: &GatherInput<'_>,
+) -> Result<Option<i64>, FactsError> {
+    let Some(limit) = stores.runs.latest_rate_limit().await? else {
+        return Ok(None);
+    };
+    let wait = i64::try_from(input.poll_interval.as_secs()).unwrap_or(i64::MAX);
+    Ok(Some(limit.resets_at.unwrap_or_else(|| {
+        limit.ended_at.unix_timestamp().saturating_add(wait.max(1))
+    })))
 }
 
 async fn item_facts(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<ItemFacts, FactsError> {
