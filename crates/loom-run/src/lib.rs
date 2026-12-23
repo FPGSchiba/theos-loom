@@ -13,6 +13,7 @@ pub mod egress;
 pub mod git;
 pub mod hook;
 mod ident;
+pub mod jsonl;
 pub mod kit;
 pub mod launcher;
 mod locks;

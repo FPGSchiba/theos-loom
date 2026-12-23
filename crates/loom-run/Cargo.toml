@@ -29,7 +29,8 @@ sha2.workspace = true
 toml.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+# `fs`: the logs of a run's clone are opened without following a symlink (`jsonl`).
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 rmcp.workspace = true

@@ -2,14 +2,14 @@
 //! committed. The `loom kit decider` shim appends every call with its reply or error; the
 //! refiner check counts the answered questions. Writer and reader share [`LogEntry`].
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use loom_core::kit::{AskDecider, AskKind, DeciderReply};
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch::git_dir;
+use crate::jsonl;
 
 /// One `ask_decider` call: what was asked and what came back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,33 +87,18 @@ pub fn append(work: &Path, entry: &LogEntry) -> io::Result<()> {
 ///
 /// When the log cannot be written.
 pub fn append_to(path: &Path, entry: &LogEntry) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut line = serde_json::to_string(entry).map_err(io::Error::other)?;
-    line.push('\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?
-        .write_all(line.as_bytes())
+    jsonl::append(path, entry)
 }
 
-/// Reads the log in order; a missing log is empty.
+/// Reads the log in order; a missing log is empty. The log is the worker's: only a regular file
+/// of at most [`jsonl::MAX_BYTES`] is read.
 ///
 /// # Errors
 ///
-/// When git cannot name the git directory, or the log cannot be read or holds a bad line.
+/// When git cannot name the git directory, the log is not a regular file or too long, or it
+/// cannot be read or holds a bad line.
 pub fn read(work: &Path) -> io::Result<Vec<LogEntry>> {
-    let text = match fs::read_to_string(log_path(work)?) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).map_err(io::Error::other))
-        .collect()
+    jsonl::read(&log_path(work)?)
 }
 
 /// How many questions the decider answered in the run of `work`.

@@ -1,7 +1,6 @@
 //! The dispatch log: JSON lines under the work tree's git directory, never committed.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use loom_core::kit::Role;
@@ -10,7 +9,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::Template;
-use crate::clone_git;
+use crate::{clone_git, jsonl};
 
 /// One subagent start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,30 +78,13 @@ fn log_path(work: &Path) -> io::Result<PathBuf> {
 
 /// Appends one JSON line to the log, creating the log and its directory on the first call.
 pub(super) fn append_line(work: &Path, line: &impl Serialize) -> io::Result<()> {
-    let path = log_path(work)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut line = serde_json::to_string(line).map_err(io::Error::other)?;
-    line.push('\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?
-        .write_all(line.as_bytes())
+    jsonl::append(&log_path(work)?, line)
 }
 
-/// Every line of the log as JSON, in order; a missing log is empty.
+/// Every line of the log as JSON, in order; a missing log is empty. The log is the worker's: only
+/// a regular file of at most [`jsonl::MAX_BYTES`] is read.
 pub(super) fn read_lines(work: &Path) -> io::Result<Vec<serde_json::Value>> {
-    let text = match fs::read_to_string(log_path(work)?) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).map_err(io::Error::other))
-        .collect()
+    jsonl::read(&log_path(work)?)
 }
 
 /// Appends `entry` to the log, creating the log and its directory on the first call.
