@@ -80,6 +80,19 @@ Usage of this refine step (one process, `/cost`): $13.27 API-equivalent; claude-
 this step, the P05 refinement follow-ups of 3–22 Dec (PRs #44–#47, #46's test fix, the P07/P10
 answers), whose earlier processes weren't recorded.
 
+### Addendum (decision 0058): implement, 23 Dec 2026 (in progress)
+
+Plan Part C through subagent-driven development on PR #50. Done and reviewed: C1 (`loom kit
+capture`), C2 (the capture sandbox, `UnstartedClone`/`WorkerClone`), C3 (the inspection
+repository), C4 (role checks on a `RepoView`). C5 (approvals bound to content) was stopped mid-task
+at the end of the day; C6–C9 open. Side work: spec PR #55 (§10 to `main`); the local Linux test
+image moved to git 2.53 from `trixie-backports` (spec H2 needs ≥ 2.48; trixie ships 2.47).
+
+Usage, process 1 (`/cost`, 23 Dec 2026, 3 h 16 min wall, 1 h 17 min API): $47.16 API-equivalent;
+claude-opus-5-5 728 in, 293.7k out, 99.0M cache read, 2.3M cache write ($39.57);
+claude-sonnet-5-5 426 in, 211.6k out, 34.2M cache read, 792.2k cache write ($7.52);
+claude-haiku-5-5 351.7k in, 42.7k out ($0.08).
+
 ## Verdict
 
 - **Would Jann have merged it as is?** yes / with changes / no
