@@ -24,8 +24,39 @@ use serde_json::{Value, json};
 use crate::support::stand_in::StandIn;
 use crate::world::{EPIC, MAIN, Res, Rig, STORY, example, git};
 
-/// The name of the token variable of the fake `gh`.
+/// The name of the token variable of the fake `gh` on the component repositories.
 const TOKEN_VAR: &str = "LOOM_TEST_GH_TOKEN_B12B";
+/// The name of the token variable of the fake `gh` on the planning repo.
+const PLANNING_TOKEN_VAR: &str = "LOOM_TEST_GH_PLANNING_TOKEN";
+/// The value of the components' token, as the fake `gh` records it.
+pub const GH_TOKEN: &str = "token";
+/// The value of the planning token, as the fake `gh` records it.
+pub const GH_PLANNING_TOKEN: &str = "planning-token";
+
+/// A `gh` on the fake, signed in with `value` of `var`, recording into the world's files and
+/// running in the world's own `gh` folder.
+pub fn fake_gh(world: &crate::world::World, var: &'static str, value: &'static str) -> Gh {
+    Gh::new(var)
+        .with_program(example("fake_gh"))
+        .with_home(world.file("gh-home"))
+        .with_env_source(move |name| (name == var).then(|| value.to_owned()))
+        .with_env(
+            "FAKE_GH_STATE",
+            world.file("gh-state.json").display().to_string(),
+        )
+        .with_env(
+            "FAKE_GH_LOG",
+            world.file("gh-calls.jsonl").display().to_string(),
+        )
+}
+
+/// The components' and the planning repo's `gh` of the world.
+pub fn fake_ghs(world: &crate::world::World) -> (Gh, Gh) {
+    (
+        fake_gh(world, TOKEN_VAR, GH_TOKEN),
+        fake_gh(world, PLANNING_TOKEN_VAR, GH_PLANNING_TOKEN),
+    )
+}
 
 /// The repository the component's pull requests are in, as `gh` names it.
 pub const COMPONENT_SLUG: &str = "shop/web";
@@ -63,17 +94,7 @@ impl Loop {
     /// The steps' dependencies over `rig`; `decider` is the one the steps ask.
     async fn over(rig: Rig, decider: Arc<dyn Decider>) -> Res<Self> {
         let world = &rig.world;
-        let gh = Gh::new(TOKEN_VAR)
-            .with_program(example("fake_gh"))
-            .with_env_source(|name| (name == TOKEN_VAR).then(|| "token".to_owned()))
-            .with_env(
-                "FAKE_GH_STATE",
-                world.file("gh-state.json").display().to_string(),
-            )
-            .with_env(
-                "FAKE_GH_LOG",
-                world.file("gh-calls.jsonl").display().to_string(),
-            );
+        let (gh, planning_gh) = fake_ghs(world);
         let poller = Arc::new(Poller::new(PollConfig {
             project: "shop".into(),
             remote: world.planning_remote.display().to_string(),
@@ -92,6 +113,7 @@ impl Loop {
             },
             driver: rig.driver.clone(),
             gh,
+            planning_gh,
             decider,
             repos: Arc::new(Fixed(ComponentRepo {
                 url: world.component.display().to_string(),

@@ -56,7 +56,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
             "Loom returned this slicing: {}. The epic is sliced again.",
             reasons.join("; ")
         );
-        deps.gh.close(repo, number, &comment).await?;
+        deps.gh_for(repo).close(repo, number, &comment).await?;
         deps.stores
             .runs
             .pr_state(repo, number, PrState::Closed)

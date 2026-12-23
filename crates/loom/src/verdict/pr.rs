@@ -1,8 +1,8 @@
 //! The run's open pull request, as the verdict needs it.
 //!
-//! [`PrView`] is the seam: inside the container [`GhCli`] asks `gh`; Loom's driver passes an
-//! adapter of its GitHub client; tests pass a fake. The facts are P04's [`PrFacts`], which the one
-//! `gh pr view` runner ([`loom_run::check::pr_view`]) fills.
+//! [`PrView`] is the seam: inside the container [`GhCli`] asks `gh` in the worker's own clone;
+//! Loom's driver passes [`OfBranch`], which asks its GitHub client by repository and branch and
+//! never touches the clone (decision 0058); tests pass a fake. The facts are P04's [`PrFacts`].
 
 use std::path::Path;
 
@@ -16,6 +16,34 @@ pub use loom_run::check::PrView as PrFacts;
 pub trait PrView: Send + Sync {
     /// The pull request of the branch checked out in `work`; `None` when it has none.
     fn pr<'a>(&'a self, work: &'a Path) -> BoxFuture<'a, Result<Option<PrFacts>, CheckError>>;
+}
+
+/// Finds the pull request of a branch of a repository by name: Loom's side, which never runs `gh`
+/// in a worker's clone.
+pub trait BranchPrs: Send + Sync {
+    /// The pull request whose head is `branch` of `repo` (`owner/name`); `None` when it has none.
+    fn of_branch<'a>(
+        &'a self,
+        repo: &'a str,
+        branch: &'a str,
+    ) -> BoxFuture<'a, Result<Option<PrFacts>, CheckError>>;
+}
+
+/// The [`PrView`] of one run on Loom's side: the pull request of the run's branch of its
+/// repository, whatever the work tree says.
+pub struct OfBranch<'a> {
+    /// Who asks GitHub.
+    pub prs: &'a dyn BranchPrs,
+    /// The repository, `owner/name`.
+    pub repo: &'a str,
+    /// The run's branch.
+    pub branch: &'a str,
+}
+
+impl PrView for OfBranch<'_> {
+    fn pr<'a>(&'a self, _work: &'a Path) -> BoxFuture<'a, Result<Option<PrFacts>, CheckError>> {
+        self.prs.of_branch(self.repo, self.branch)
+    }
 }
 
 /// The `gh` CLI, run in the work tree. It blocks on the process, so it is for the container side

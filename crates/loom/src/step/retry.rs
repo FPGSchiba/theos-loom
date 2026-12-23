@@ -55,7 +55,7 @@ async fn close_open_pr(
     run: RunId,
 ) -> Result<(), StepError> {
     let Some(pr) = deps
-        .gh
+        .gh_for(repo)
         .find(repo, branch)
         .await?
         .filter(|pr| pr.state == "OPEN")
@@ -66,7 +66,7 @@ async fn close_open_pr(
         "Closed by Loom: run {run} did not lead to a merge. The next attempt starts again from a \
          clean branch."
     );
-    deps.gh.close(repo, pr.number, &comment).await?;
+    deps.gh_for(repo).close(repo, pr.number, &comment).await?;
     if deps.stores.runs.pr_for(repo, pr.number).await?.is_some() {
         deps.stores
             .runs

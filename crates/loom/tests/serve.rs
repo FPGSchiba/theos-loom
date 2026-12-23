@@ -386,6 +386,7 @@ async fn the_composition_runs_all_four_tasks_and_stops_on_cancel() -> Res<()> {
     let ports = Ports {
         pool: db.pool().clone(),
         gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
+        planning_gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
         launcher: LocalLauncher::new("true"),
         driver_settings: loom::driver::Settings {
             loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
@@ -448,6 +449,7 @@ async fn a_planning_url_without_owner_and_repo_is_refused_at_assembly() -> Res<(
     let ports = Ports {
         pool: db.pool().clone(),
         gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
+        planning_gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
         launcher: LocalLauncher::new("true"),
         driver_settings: loom::driver::Settings::default(),
         prices: None,

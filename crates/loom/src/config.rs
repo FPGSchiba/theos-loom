@@ -102,10 +102,11 @@ pub struct EnvNames {
     pub database_url: VarName,
     /// The Claude token the workers get.
     pub claude_token: VarName,
-    /// The GitHub token of the workers; Loom's own `gh` and its pushes to component repositories
-    /// use it too.
+    /// The GitHub token of the workers; Loom's own `gh` calls on and pushes to the component
+    /// repositories use it too.
     pub github_token: VarName,
-    /// The token of Loom's pushes to the planning repo.
+    /// The token of Loom's pushes to the planning repo and of its `gh` calls on it (the slicing
+    /// pull requests).
     pub planning_token: VarName,
 }
 

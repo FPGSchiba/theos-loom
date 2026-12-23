@@ -58,7 +58,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
     deps.planning_remote
         .push(&work, &url, &head, &row.branch)
         .await?;
-    let number = open_pr(deps, &work, epic, row, &files, &base).await?;
+    let number = open_pr(deps, epic, row, &files, &base).await?;
     let runs = &deps.stores.runs;
     if runs.pr_for(&deps.planning_repo, number).await?.is_none() {
         runs.pr(&deps.planning_repo, number, epic, row.id).await?;
@@ -159,14 +159,13 @@ async fn changed(work: &Path, base: &str) -> Result<Vec<String>, StepError> {
 /// The number of the open slicing pull request of `row`'s branch, made now when there is none.
 async fn open_pr(
     deps: &StepDeps,
-    work: &Path,
     epic: &ItemRef,
     row: &RunRow,
     files: &[String],
     base: &str,
 ) -> Result<u64, StepError> {
     if let Some(open) = deps
-        .gh
+        .gh_for(&deps.planning_repo)
         .find(&deps.planning_repo, &row.branch)
         .await?
         .filter(|pr| pr.state == "OPEN")
@@ -187,7 +186,7 @@ async fn open_pr(
         epic.key, row.id
     );
     Ok(deps
-        .gh
-        .create(work, base, &row.branch, &title, &body)
+        .gh_for(&deps.planning_repo)
+        .create(&deps.planning_repo, base, &row.branch, &title, &body)
         .await?)
 }

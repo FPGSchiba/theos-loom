@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use loom::github::{Gh, GithubError};
-use loom::verdict::PrView;
+use loom::verdict::{BranchPrs, OfBranch, PrView};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "ghp_secret-value-123";
@@ -37,6 +37,11 @@ struct Setup {
     gh: Gh,
 }
 
+/// `gh`'s own folder under the setup's directory.
+fn home_of(dir: &Path) -> PathBuf {
+    dir.join("gh-home")
+}
+
 impl Setup {
     /// A `Gh` whose token variable holds `TOKEN`, with the fake's files in `dir`.
     fn new() -> Self {
@@ -45,6 +50,7 @@ impl Setup {
         let state = dir.path().join("state.json");
         let gh = Gh::new(VAR)
             .with_program(fake_gh())
+            .with_home(home_of(dir.path()))
             .with_env_source(|name| (name == VAR).then(|| TOKEN.to_owned()))
             .with_env("FAKE_GH_LOG", log.display().to_string())
             .with_env("FAKE_GH_STATE", state.display().to_string());
@@ -84,7 +90,7 @@ fn pr_json(number: u64, state: &str) -> Value {
 async fn create_returns_the_number() {
     let s = Setup::new().with_env("FAKE_GH_CREATE_NUMBER", "17");
     let n =
-        s.gh.create(s.dir.path(), "main", "loom/slice-E1", "feat: slice", "body")
+        s.gh.create("o/r", "main", "loom/slice-E1", "feat: slice", "body")
             .await
             .expect("create");
     assert_eq!(n, 17);
@@ -93,6 +99,8 @@ async fn create_returns_the_number() {
         [
             "pr",
             "create",
+            "--repo",
+            "o/r",
             "--base",
             "main",
             "--head",
@@ -104,7 +112,54 @@ async fn create_returns_the_number() {
         ]
     );
     let cwd = s.calls()[0]["cwd"].as_str().expect("cwd").to_owned();
-    assert!(same_dir(&cwd, s.dir.path()));
+    assert!(same_dir(&cwd, &home_of(s.dir.path())));
+}
+
+/// Decision 0058, umbrella §3.2: `gh` names its repository and its pull request, runs in Loom's
+/// own folder (never a clone) and gets nothing of Loom's environment but `PATH`, that folder and
+/// the token.
+#[tokio::test]
+async fn every_call_names_its_repo_runs_in_looms_folder_and_gets_a_cleared_environment() {
+    let s = Setup::new();
+    s.state(&json!({"7": pr_json(7, "OPEN"), "loom/x": pr_json(7, "OPEN")}));
+    s.gh.create("o/r", "main", "loom/x", "t", "b")
+        .await
+        .expect("create");
+    s.gh.view("o/r", 7).await.expect("view");
+    s.gh.find("o/r", "loom/x").await.expect("find");
+    s.gh.merge_commit("o/r", 7).await.expect("merge commit");
+    s.gh.edit_body("o/r", 7, "b").await.expect("edit");
+    s.gh.close("o/r", 7, "c").await.expect("close");
+    s.gh.merge_squash("o/r", 7).await.expect("merge");
+    let home = home_of(s.dir.path());
+    let calls = s.calls();
+    assert_eq!(calls.len(), 7);
+    for call in calls {
+        let argv: Vec<String> = serde_json::from_value(call["argv"].clone()).expect("argv");
+        let repo = argv.iter().position(|a| a == "--repo").expect("--repo");
+        assert_eq!(argv[repo + 1], "o/r", "{argv:?}");
+        if argv[1] == "create" {
+            assert!(argv.contains(&"--head".to_owned()), "{argv:?}");
+        } else {
+            // The pull request by number or branch, never "the one of the checked-out branch".
+            assert!(!argv[2].starts_with('-'), "{argv:?}");
+        }
+        assert!(same_dir(call["cwd"].as_str().expect("cwd"), &home));
+        assert!(same_dir(call["home"].as_str().expect("HOME"), &home));
+        let config = call["gh_config_dir"].as_str().expect("GH_CONFIG_DIR");
+        assert!(
+            Path::new(config).starts_with(home.to_str().expect("utf-8")),
+            "{config}"
+        );
+        let keys: Vec<String> = serde_json::from_value(call["env_keys"].clone()).expect("keys");
+        for key in &keys {
+            let allowed = ["PATH", "HOME", "GH_CONFIG_DIR", "GH_TOKEN", "SYSTEMROOT"]
+                .contains(&key.as_str())
+                || key.starts_with("FAKE_");
+            assert!(allowed, "{key} reached gh: {keys:?}");
+        }
+        assert_eq!(call["gh_token"], TOKEN);
+    }
 }
 
 #[tokio::test]
@@ -209,23 +264,35 @@ async fn a_failing_gh_is_a_typed_error_naming_the_command_without_the_token() {
 }
 
 #[tokio::test]
-async fn the_verdict_client_finds_the_pr_of_the_checked_out_branch() {
+async fn the_verdict_client_finds_the_pr_of_the_runs_branch_by_name_not_in_the_clone() {
     let s = Setup::new();
     let work = tempfile::tempdir().expect("work");
-    assert!(s.gh.pr(work.path()).await.expect("none").is_none());
-    s.state(&json!({"current": pr_json(9, "OPEN")}));
-    let facts = s.gh.pr(work.path()).await.expect("pr").expect("a pr");
+    let of_branch = OfBranch {
+        prs: &s.gh,
+        repo: "o/r",
+        branch: "loom/x",
+    };
+    assert!(of_branch.pr(work.path()).await.expect("none").is_none());
+    // What the clone's branch would give is never asked for.
+    s.state(&json!({"current": pr_json(8, "OPEN"), "loom/x": pr_json(9, "OPEN")}));
+    let facts = of_branch.pr(work.path()).await.expect("pr").expect("a pr");
     assert_eq!(facts.number, 9);
     let call = s.calls().pop().expect("call");
     assert_eq!(call["gh_token"], TOKEN);
-    assert!(same_dir(call["cwd"].as_str().expect("cwd"), work.path()));
+    let argv: Vec<String> = serde_json::from_value(call["argv"].clone()).expect("argv");
+    assert_eq!(&argv[..5], ["pr", "view", "loom/x", "--repo", "o/r"]);
+    assert!(same_dir(
+        call["cwd"].as_str().expect("cwd"),
+        &home_of(s.dir.path())
+    ));
+    assert!(s.gh.of_branch("o/r", "loom/x").await.expect("pr").is_some());
 }
 
 #[tokio::test]
 async fn a_create_without_a_pull_request_number_is_unreadable() {
     let s = Setup::new().with_env("FAKE_GH_CREATE_NUMBER", "not-a-number");
     let err =
-        s.gh.create(s.dir.path(), "main", "loom/x", "t", "b")
+        s.gh.create("o/r", "main", "loom/x", "t", "b")
             .await
             .expect_err("no number");
     assert!(
@@ -260,6 +327,11 @@ async fn a_gh_that_cannot_be_started_is_a_spawn_error() {
 async fn the_verdict_client_reports_a_failing_gh_as_an_error() {
     let s = Setup::new().with_env("FAKE_GH_FAIL", "1");
     let work = tempfile::tempdir().expect("work");
-    let err = s.gh.pr(work.path()).await.expect_err("gh fails");
+    let of_branch = OfBranch {
+        prs: &s.gh,
+        repo: "o/r",
+        branch: "loom/x",
+    };
+    let err = of_branch.pr(work.path()).await.expect_err("gh fails");
     assert!(err.to_string().contains("gh pr view"), "{err}");
 }

@@ -77,8 +77,10 @@ pub struct StepDeps {
     pub stores: Stores,
     /// The run driver.
     pub driver: Arc<dyn RunDriver>,
-    /// The `gh` client.
+    /// The `gh` client of the component repositories, on the workers' GitHub token.
     pub gh: Gh,
+    /// The `gh` client of the planning repo (slicing pull requests), on the planning token.
+    pub planning_gh: Gh,
     /// The decider.
     pub decider: Arc<dyn Decider>,
     /// Where components' repositories are.
@@ -89,6 +91,19 @@ pub struct StepDeps {
     pub planning_remote: Remote,
     /// The loop's settings.
     pub settings: StepSettings,
+}
+
+impl StepDeps {
+    /// The `gh` client for `repo` (`owner/name`): the planning token's for the planning repo, the
+    /// workers' token's for every other.
+    #[must_use]
+    pub fn gh_for(&self, repo: &str) -> &Gh {
+        if repo == self.planning_repo {
+            &self.planning_gh
+        } else {
+            &self.gh
+        }
+    }
 }
 
 impl std::fmt::Debug for StepDeps {

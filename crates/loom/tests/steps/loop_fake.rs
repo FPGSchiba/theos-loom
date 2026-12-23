@@ -556,6 +556,46 @@ async fn the_implementer_holds_nothing_of_the_refiners_messages() -> Res<()> {
     sb.finish().await
 }
 
+/// Every `gh` call of the loop names its repository and runs in Loom's own folder, and the calls on
+/// the planning repo carry the planning token, the others the workers' token (decision 0058).
+#[tokio::test]
+async fn every_gh_call_names_its_repo_and_carries_that_repos_token() -> Res<()> {
+    let sb = Sandbox::new(&[BACKLOG_FILE, REVIEW]).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+    sb.drive_until("the story in review and the bare epic active", async |s| {
+        Ok(s.l.state(&story()).await? == "in-review" && s.l.state(&epic).await? == "active")
+    })
+    .await?;
+
+    let log = std::fs::read_to_string(sb.l.rig.world.file("gh-calls.jsonl"))?;
+    let home = sb.l.deps.gh.home().to_owned();
+    let (mut planning, mut component) = (0, 0);
+    for line in log.lines() {
+        let call: Value = serde_json::from_str(line)?;
+        let argv: Vec<String> = serde_json::from_value(call["argv"].clone())?;
+        let Some(at) = argv.iter().position(|a| a == "--repo") else {
+            // The worker's own `gh pr create`, in its clone, with its own token.
+            assert_ne!(
+                call["cwd"].as_str().map(std::path::Path::new),
+                Some(home.as_path())
+            );
+            continue;
+        };
+        let cwd = std::fs::canonicalize(call["cwd"].as_str().ok_or("no cwd")?)?;
+        assert_eq!(cwd, std::fs::canonicalize(&home)?, "{argv:?}");
+        let token = if argv[at + 1] == crate::sandbox::PLANNING_SLUG {
+            planning += 1;
+            crate::loop_world::GH_PLANNING_TOKEN
+        } else {
+            component += 1;
+            crate::loop_world::GH_TOKEN
+        };
+        assert_eq!(call["gh_token"], token, "{argv:?}");
+    }
+    assert!(planning > 0 && component > 0, "{planning} {component}");
+    sb.finish().await
+}
+
 /// `loom plan check` on a fresh clone of the planning remote's `main`.
 fn plan_check_of(sb: &Sandbox, name: &str) -> Res<()> {
     let world = &sb.l.rig.world;

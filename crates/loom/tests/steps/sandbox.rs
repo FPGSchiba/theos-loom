@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loom::facts::Stores;
-use loom::github::Gh;
 use loom::poll::{PollConfig, Poller, clone_path};
 use loom::reconciler::{PollSource, Reconciler, ReconcilerConfig, no_sweep};
 use loom::step::{Identity, PlanningRepos, Remote, RoleCaps, StepDeps, StepSettings};
@@ -22,7 +21,7 @@ use loom_core::decider::Decider;
 use loom_core::state::{ItemKind, ItemRef};
 use serde_json::{Value, json};
 
-use crate::loop_world::Loop;
+use crate::loop_world::{Loop, fake_ghs};
 use crate::support::stand_in::StandIn;
 use crate::world::{MAIN, Res, Rig, example, git};
 
@@ -52,7 +51,6 @@ pub const BACKLOG_FILE: &str = "components/sandbox/backlog/story-shout.md";
 /// The component `sandbox-review`.
 pub const REVIEW: &str = "components/sandbox-review";
 
-const TOKEN_VAR: &str = "LOOM_TEST_GH_TOKEN_B15";
 /// The text of the remotes' folder in the fixtures' `component.toml`.
 const REMOTES: &str = "@REMOTES@";
 
@@ -153,17 +151,13 @@ impl Sandbox {
         // The fake `gh` in its remote mode: its pull requests act on the remotes.
         fs::write(world.file("gh-state.json"), "{}")?;
         fs::write(world.file("gh-state.json.remote"), "")?;
-        let gh = Gh::new(TOKEN_VAR)
-            .with_program(example("fake_gh"))
-            .with_env_source(|name| (name == TOKEN_VAR).then(|| "token".to_owned()))
-            .with_env(
-                "FAKE_GH_STATE",
-                world.file("gh-state.json").display().to_string(),
-            )
-            .with_env(
-                "FAKE_GH_LOG",
-                world.file("gh-calls.jsonl").display().to_string(),
-            );
+        // `gh` is told the repository by name; the fake finds its remote under `remotes`.
+        let remotes_var = remotes.display().to_string();
+        let (gh, planning_gh) = fake_ghs(world);
+        let (gh, planning_gh) = (
+            gh.with_env("FAKE_GH_REMOTES", remotes_var.clone()),
+            planning_gh.with_env("FAKE_GH_REMOTES", remotes_var),
+        );
         let clone = clone_path(&world.data);
         let poller = Arc::new(Poller::new(PollConfig {
             project: PROJECT.into(),
@@ -181,6 +175,7 @@ impl Sandbox {
             },
             driver: rig.driver.clone(),
             gh,
+            planning_gh,
             decider,
             repos: Arc::new(PlanningRepos::new(clone)),
             component_remote: Remote::ambient(),

@@ -350,7 +350,7 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
         .with_env("CLAUDE_CODE_OAUTH_TOKEN", need(CLAUDE_VAR))
         .with_env("GH_TOKEN", need(WORKER_VAR));
     let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
-    let gh = Gh::new(WORKER_VAR);
+    let gh = Gh::new(WORKER_VAR).with_home(tmp.join("gh"));
     let driver = Driver::new(
         config,
         launcher,
@@ -377,6 +377,7 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
         stores: Stores::new(pool),
         driver: Arc::new(driver),
         gh,
+        planning_gh: Gh::new(PLANNING_VAR).with_home(tmp.join("gh")),
         decider,
         repos: Arc::new(PlanningRepos::new(clone)),
         component_remote: Remote::with_token_var(WORKER_VAR),

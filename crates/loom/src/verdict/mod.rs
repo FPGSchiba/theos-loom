@@ -20,7 +20,7 @@ use loom_core::kit::{Brief, Role};
 use loom_run::check::{self, CheckError};
 
 pub use evidence::{Approval, Evidence};
-pub use pr::{GhCli, PrFacts, PrView};
+pub use pr::{BranchPrs, GhCli, OfBranch, PrFacts, PrView};
 pub use report::{Check, Finding, Report};
 
 /// The verdict on the work of a worker of `role` in `work` against its `brief`, with the decider's

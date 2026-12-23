@@ -4,9 +4,11 @@
 //! `Gh::with_program`. It does nothing but record and serve:
 //!
 //! - **Call log**: when `FAKE_GH_LOG` names a file, each call appends one JSON line
-//!   `{"argv": [..], "cwd": "<dir>", "env_keys": [..], "gh_token": "<value>"|null}`. `argv`
-//!   excludes the program name; `env_keys` are the sorted names of the variables whose name starts
-//!   with `FAKE_` or is `GH_TOKEN` (never other values); `gh_token` is the `GH_TOKEN` value.
+//!   `{"argv": [..], "cwd": "<dir>", "env_keys": [..], "gh_token": "<value>"|null,
+//!   "home": "<dir>"|null, "gh_config_dir": "<dir>"|null}`. `argv` excludes the program name;
+//!   `env_keys` are the sorted names of every variable of its environment (never their values);
+//!   `gh_token`, `home` and `gh_config_dir` are the values of `GH_TOKEN`, `HOME` and
+//!   `GH_CONFIG_DIR`.
 //! - **PR state**: when `FAKE_GH_STATE` names a file, it holds one JSON object that maps a PR
 //!   number as a string, a branch name (`pr view story/ED-1`) or `"current"` (the PR of the
 //!   checked-out branch) to what
@@ -18,7 +20,9 @@
 //! - Every other command (`pr edit`, `pr close`, `pr merge`, ...) exits 0 silently.
 //! - **Remote mode**: when the file `<FAKE_GH_STATE>.remote` exists, pull requests are real:
 //!   `pr create`, `pr merge --squash`, `pr close` and `pr edit` change the state file and a local
-//!   bare remote (see `fake_gh_remote.rs`).
+//!   bare remote (see `fake_gh_remote.rs`). With `--repo <owner/name>` and `FAKE_GH_REMOTES` set,
+//!   the remote is `<FAKE_GH_REMOTES>/<owner>/<name>.git`; without, the `origin` of the directory
+//!   the command ran in (the worker's own `gh` in its clone).
 //! - `FAKE_GH_FAIL=1` makes every command exit 1 after printing `fake gh failure` and the value of
 //!   `GH_TOKEN` to stderr (to prove the caller scrubs it).
 
@@ -61,9 +65,8 @@ fn record(args: &[String]) {
     let Ok(path) = std::env::var("FAKE_GH_LOG") else {
         return;
     };
-    let mut keys: Vec<String> = std::env::vars()
-        .map(|(k, _)| k)
-        .filter(|k| k.starts_with("FAKE_") || k == "GH_TOKEN")
+    let mut keys: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
         .collect();
     keys.sort();
     let line = json!({
@@ -71,6 +74,8 @@ fn record(args: &[String]) {
         "cwd": std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
         "env_keys": keys,
         "gh_token": std::env::var("GH_TOKEN").ok(),
+        "home": std::env::var("HOME").ok(),
+        "gh_config_dir": std::env::var("GH_CONFIG_DIR").ok(),
     });
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)

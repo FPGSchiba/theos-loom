@@ -1396,8 +1396,8 @@ async fn a_slicing_pull_request_that_is_already_open_is_reused_after_a_crash() -
 async fn a_failing_gh_leaves_a_pushed_slicing_without_a_recorded_pull_request() -> Res<()> {
     let mut l = Loop::new().await?;
     let (run, _) = sliced(&l).await?;
-    let good = l.deps.gh.clone();
-    l.deps.gh = good.clone().with_env("FAKE_GH_FAIL", "1");
+    let good = l.deps.planning_gh.clone();
+    l.deps.planning_gh = good.clone().with_env("FAKE_GH_FAIL", "1");
 
     let failed = finished(&l, run).await;
 
@@ -1413,7 +1413,7 @@ async fn a_failing_gh_leaves_a_pushed_slicing_without_a_recorded_pull_request() 
         0
     );
     // The next try opens the pull request.
-    l.deps.gh = good;
+    l.deps.planning_gh = good;
     finished(&l, run).await?;
     assert_eq!(
         l.deps
@@ -1425,7 +1425,7 @@ async fn a_failing_gh_leaves_a_pushed_slicing_without_a_recorded_pull_request() 
         1
     );
     // And a failing `gh` stops a merge before anything is recorded.
-    l.deps.gh = l.deps.gh.clone().with_env("FAKE_GH_FAIL", "1");
+    l.deps.planning_gh = l.deps.planning_gh.clone().with_env("FAKE_GH_FAIL", "1");
     let merge = step(
         &l,
         Step::MergeSlicing {

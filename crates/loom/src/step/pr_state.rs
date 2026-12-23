@@ -30,7 +30,7 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, number: u64) -> Result<
                 })?
         }
     };
-    let facts = deps.gh.view(&repo, number).await?;
+    let facts = deps.gh_for(&repo).view(&repo, number).await?;
     match facts.state.as_str() {
         "MERGED" if item.kind == ItemKind::Epic => merge_slicing::record(deps, item, number).await,
         "MERGED" => Ok(deps

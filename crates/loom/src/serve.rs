@@ -46,6 +46,8 @@ pub const NO_DECIDER: &str = "no decider configured: Loom starts no worker witho
 
 /// The directory of the state sync's own clone under the data directory.
 const SYNC_CLONE: &str = "state-sync";
+/// The folder under the data directory that `gh` runs in, its `HOME` (never a clone).
+const GH_HOME: &str = "gh";
 
 /// Why the server did not start or stopped.
 #[derive(Debug, Error)]
@@ -113,8 +115,10 @@ pub enum ServeError {
 pub struct Ports<L> {
     /// The database, migrated.
     pub pool: PgPool,
-    /// Loom's `gh`.
+    /// Loom's `gh` for the component repositories, on the workers' GitHub token.
     pub gh: Gh,
+    /// Loom's `gh` for the planning repo, on the planning token.
+    pub planning_gh: Gh,
     /// Starts the workers.
     pub launcher: L,
     /// How the driver builds a run.
@@ -282,7 +286,9 @@ pub async fn production(
     let sweep = podman_sweep(launcher.clone(), config.run.clone());
     let ports = Ports {
         pool,
-        gh: Gh::new(config.env.github_token.as_str()),
+        gh: Gh::new(config.env.github_token.as_str()).with_home(config.data_dir.join(GH_HOME)),
+        planning_gh: Gh::new(config.env.planning_token.as_str())
+            .with_home(config.data_dir.join(GH_HOME)),
         launcher,
         driver_settings: Settings::default(),
         prices,
@@ -343,6 +349,7 @@ where
     let Ports {
         pool,
         gh,
+        planning_gh,
         launcher,
         driver_settings,
         prices,
@@ -381,6 +388,7 @@ where
         stores: Stores::new(&pool),
         driver: Arc::new(driver),
         gh,
+        planning_gh,
         decider,
         repos: Arc::new(PlanningRepos::new(poll_clone.clone())),
         component_remote: Remote::with_token_var(config.env.github_token.as_str()),

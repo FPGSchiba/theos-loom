@@ -189,6 +189,7 @@ impl World {
             earlier_runs: earlier,
             planning: self.planning.clone(),
             repo_url: self.component.display().to_string(),
+            repo_slug: "shop/web".into(),
             branch: format!("story/{STORY}"),
             default_branch: MAIN.into(),
             kit: self.kit_ref(),
@@ -212,6 +213,7 @@ impl World {
             earlier_runs: Vec::new(),
             planning: self.planning.clone(),
             repo_url: self.planning_remote.display().to_string(),
+            repo_slug: "shop/planning".into(),
             branch: format!("loom/slice-{EPIC}"),
             default_branch: MAIN.into(),
             kit: self.kit_ref(),
@@ -275,6 +277,7 @@ impl Rig {
             );
         let gh = gh(Gh::new(TOKEN_VAR)
             .with_program(fake_gh)
+            .with_home(world.file("gh-home"))
             .with_env_source(|name| (name == TOKEN_VAR).then(|| "token".to_owned()))
             .with_env("FAKE_GH_STATE", state.display().to_string())
             .with_env(

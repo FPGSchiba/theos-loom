@@ -16,7 +16,7 @@ use super::{StepDeps, StepError, slicing_seen};
 /// recorded by the next try, which sees the pull request merged and does not merge again.
 pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<(), StepError> {
     let repo = &deps.planning_repo;
-    let facts = deps.gh.view(repo, number).await?;
+    let facts = deps.gh_for(repo).view(repo, number).await?;
     match facts.state.as_str() {
         "MERGED" => {}
         // Jann closed it: nothing to merge; the reconciler slices again.
@@ -34,7 +34,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
             verdicts
                 .record_slicing_merge(repo, number, &facts.head)
                 .await?;
-            deps.gh.merge_squash(repo, number).await?;
+            deps.gh_for(repo).merge_squash(repo, number).await?;
         }
     }
     record(deps, epic, number).await
@@ -50,9 +50,9 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
 /// the stores.
 pub(super) async fn record(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<(), StepError> {
     let repo = &deps.planning_repo;
-    let facts = deps.gh.view(repo, number).await?;
+    let facts = deps.gh_for(repo).view(repo, number).await?;
     let commit = deps
-        .gh
+        .gh_for(repo)
         .merge_commit(repo, number)
         .await?
         .ok_or_else(|| StepError::NotMerged {

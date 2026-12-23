@@ -61,8 +61,13 @@ async fn plan(
     attempt: u8,
 ) -> Result<RunPlan, StepError> {
     let config = deps.poller.config();
-    let (repo_url, default_branch, earlier_runs) = match role {
-        Role::Slicer => (config.remote.clone(), config.branch.clone(), Vec::new()),
+    let (repo_url, repo_slug, default_branch, earlier_runs) = match role {
+        Role::Slicer => (
+            config.remote.clone(),
+            deps.planning_repo.clone(),
+            config.branch.clone(),
+            Vec::new(),
+        ),
         Role::Refiner | Role::Implementer => {
             let repo = deps.repos.find(&item.component).await?;
             let earlier = deps
@@ -73,7 +78,7 @@ async fn plan(
                 .into_iter()
                 .map(|r| r.id)
                 .collect();
-            (repo.url, repo.default_branch, earlier)
+            (repo.url, repo.slug, repo.default_branch, earlier)
         }
     };
     Ok(RunPlan {
@@ -83,6 +88,7 @@ async fn plan(
         earlier_runs,
         planning: config.clone.clone(),
         repo_url,
+        repo_slug,
         branch: branch_of(role, item),
         default_branch,
         kit: deps.settings.kit.clone(),

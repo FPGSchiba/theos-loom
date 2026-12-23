@@ -34,7 +34,7 @@ use loom_store::runs::{DeciderCall, RunEnd, RunStore};
 use thiserror::Error;
 use tokio::sync::watch;
 
-use crate::verdict::{self, Evidence, PrView, Report};
+use crate::verdict::{self, BranchPrs, Evidence, OfBranch, Report};
 use events::Recorded;
 use prepare::{PrepLauncher, Shared, State};
 
@@ -63,6 +63,8 @@ pub struct RunPlan {
     /// The repository the run's clone is made from: the component's, or the planning repo's for
     /// a slicer.
     pub repo_url: String,
+    /// The same repository as `owner/name`, which `gh` is told (never the clone's remote).
+    pub repo_slug: String,
     /// The branch the run works on.
     pub branch: String,
     /// The repository's default branch.
@@ -133,7 +135,7 @@ pub struct Driver<L, S> {
     prices: Option<PriceBook>,
     runs: RunStore,
     decider: Arc<dyn Decider>,
-    pr: Arc<dyn PrView>,
+    pr: Arc<dyn BranchPrs>,
     settings: Settings,
 }
 
@@ -143,14 +145,15 @@ where
     S: RawStreamStore + Clone + 'static,
 {
     /// A driver. `decider` answers the workers' calls on their sockets, `pr` finds the pull request
-    /// of an implementer's branch for the verdict, `raw` keeps the CLI's raw output.
+    /// of an implementer's branch for the verdict (by repository and branch, never in the clone),
+    /// `raw` keeps the CLI's raw output.
     pub fn new(
         config: RunConfig,
         launcher: L,
         raw: S,
         runs: RunStore,
         decider: Arc<dyn Decider>,
-        pr: Arc<dyn PrView>,
+        pr: Arc<dyn BranchPrs>,
     ) -> Self {
         Self {
             config,
@@ -201,7 +204,6 @@ where
         started: Option<StartHook>,
     ) -> Result<RunResult, DriverError> {
         let (recorded, watching) = watch::channel(Recorded::Pending);
-        let role = plan.role;
         let spec = spec::run_spec(&plan, &self.settings);
         let shared = Arc::new(Shared {
             plan,
@@ -231,7 +233,7 @@ where
             events::Seen::default()
         });
         let state = shared.take();
-        let finished = self.finish(run, role, &cause, &seen, &state).await;
+        let finished = self.finish(run, &shared.plan, &cause, &seen, &state).await;
         cleanup(state).await;
         if finished.is_err() {
             // By the run's id, not by what the preparation noted: a run that failed before its
@@ -246,7 +248,7 @@ where
     async fn finish(
         &self,
         run: RunId,
-        role: Role,
+        plan: &RunPlan,
         cause: &StopCause,
         seen: &events::Seen,
         state: &State,
@@ -279,7 +281,7 @@ where
         let calls = self.runs.calls(run).await?;
         let escalated = calls.iter().any(DeciderCall::escalated);
         let report = if *cause == StopCause::Completed {
-            let report = self.verdict(role, &brief, &work, &calls).await?;
+            let report = self.verdict(plan, &brief, &work, &calls).await?;
             let value = serde_json::to_value(&report).map_err(|e| StoreError::Corrupt {
                 item: format!("run {run}"),
                 detail: e.to_string(),
@@ -300,14 +302,16 @@ where
         })
     }
 
-    /// The verdict on the work of `role` in `work`, from the run's recorded decider calls.
+    /// The verdict on the work of the run of `plan` in `work`, from the run's recorded decider
+    /// calls; its pull request is the one of the plan's branch of the plan's repository.
     async fn verdict(
         &self,
-        role: Role,
+        plan: &RunPlan,
         brief: &Brief,
         work: &Path,
         calls: &[DeciderCall],
     ) -> Result<Report, CheckError> {
+        let role = plan.role;
         // A slicer's brief names its output folder as the worker sees it; the check runs here.
         let mut brief = brief.clone();
         if role == Role::Slicer {
@@ -318,7 +322,11 @@ where
             &brief,
             work,
             &Evidence::from_calls(calls),
-            self.pr.as_ref(),
+            &OfBranch {
+                prs: self.pr.as_ref(),
+                repo: &plan.repo_slug,
+                branch: &plan.branch,
+            },
         )
         .await
     }

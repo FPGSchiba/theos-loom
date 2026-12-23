@@ -3,9 +3,9 @@
 //! It is on when a file named `<FAKE_GH_STATE>.remote` exists (any content). Then `pr create`,
 //! `pr merge`, `pr close` and `pr edit` keep their facts in the state file, in the form
 //! `pr view` prints, and `pr merge --squash` squashes the head branch onto the base branch of the
-//! pull request's remote and pushes it, as GitHub does. The remote is the `origin` of the
-//! directory `pr create` ran in. Without the file the fake only records and serves (see
-//! `fake_gh.rs`).
+//! pull request's remote and pushes it, as GitHub does. The remote is the one `--repo` names under
+//! `FAKE_GH_REMOTES`, else the `origin` of the directory `pr create` ran in. Without the file the
+//! fake only records and serves (see `fake_gh.rs`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -82,13 +82,21 @@ pub fn handle(args: &[String]) -> Option<Result<Option<String>, String>> {
     Some(result)
 }
 
-/// Opens a pull request of the checked-out repository; returns what `gh` prints.
+/// Opens a pull request of the repository `--repo` names, or else of the checked-out one; returns
+/// what `gh` prints.
 fn create(state_file: &Path, args: &[String]) -> Result<String, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let head = flag(args, "--head").ok_or("no --head")?;
     let base = flag(args, "--base").ok_or("no --base")?;
-    let oid = git(&cwd, &["rev-parse", &format!("refs/heads/{head}")])
-        .or_else(|_| git(&cwd, &["rev-parse", "HEAD"]))?;
+    let remote = match (flag(args, "--repo"), std::env::var("FAKE_GH_REMOTES")) {
+        (Some(repo), Ok(remotes)) => format!("{remotes}/{repo}.git"),
+        _ => git(&cwd, &["remote", "get-url", "origin"])?,
+    };
+    let oid = git(
+        Path::new(&remote),
+        &["rev-parse", &format!("refs/heads/{head}")],
+    )
+    .or_else(|_| git(&cwd, &["rev-parse", "HEAD"]))?;
     let mut state = load(state_file);
     let number = state["_next"].as_u64().unwrap_or(1);
     state["_next"] = json!(number + 1);
@@ -98,7 +106,7 @@ fn create(state_file: &Path, args: &[String]) -> Result<String, String> {
         "body": flag(args, "--body").unwrap_or_default(),
         "headRefName": head, "headRefOid": oid, "baseRefName": base,
         "mergeCommit": null,
-        "remote": git(&cwd, &["remote", "get-url", "origin"])?,
+        "remote": remote,
     });
     state[number.to_string()] = pr.clone();
     state[head] = pr;

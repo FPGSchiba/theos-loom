@@ -11,7 +11,7 @@ use super::{StepDeps, StepError, transition};
 pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<(), StepError> {
     let repo = deps.repos.find(&item.component).await?;
     let pr = deps
-        .gh
+        .gh_for(&repo.slug)
         .find(&repo.slug, &row.branch)
         .await?
         .filter(|pr| pr.state == "OPEN")
@@ -26,7 +26,9 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result
     if !pr.body.lines().any(|l| l.trim_end() == SECTION_HEADING) {
         let section = loom_section::build(deps, item, row).await?;
         let body = format!("{}\n\n{section}", pr.body.trim_end());
-        deps.gh.edit_body(&repo.slug, pr.number, &body).await?;
+        deps.gh_for(&repo.slug)
+            .edit_body(&repo.slug, pr.number, &body)
+            .await?;
     }
     let to = Target::Story(StoryState::InReview);
     transition::apply(deps, item, to, Cause::PrOpened { pr: pr.number }).await?;

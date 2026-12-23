@@ -5,10 +5,16 @@
 //! whose *name* [`Gh::new`] got; each call reads it and hands it to the child as `GH_TOKEN`, in
 //! the child's environment only (T8): never an argument, never in an error (stderr is scrubbed of
 //! it), never in `Debug` output.
+//!
+//! `gh` never runs in a worker's clone (decision 0058, umbrella §3.2): a clone is the worker's, and
+//! `gh` would read its git config and remotes. Every call names its repository (`--repo
+//! owner/name`) and its pull request by number or branch, runs in a folder Loom owns
+//! ([`Gh::with_home`]), and gets a cleared environment: `PATH`, that folder as `HOME` and
+//! `GH_CONFIG_DIR`, and `GH_TOKEN`, nothing else of Loom's.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 
@@ -16,7 +22,7 @@ use loom_core::decider::BoxFuture;
 use loom_run::check::{CheckError, PR_JSON_FIELDS, PrView as PrFacts};
 use tokio::process::Command;
 
-use crate::verdict::PrView;
+use crate::verdict::BranchPrs;
 
 /// Why a `gh` call did not give what was asked for.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +71,7 @@ pub struct Gh {
     program: OsString,
     env: BTreeMap<String, String>,
     source: EnvSource,
+    home: PathBuf,
 }
 
 impl std::fmt::Debug for Gh {
@@ -72,12 +79,14 @@ impl std::fmt::Debug for Gh {
         f.debug_struct("Gh")
             .field("token_var", &self.token_var)
             .field("program", &self.program)
+            .field("home", &self.home)
             .finish_non_exhaustive()
     }
 }
 
 impl Gh {
-    /// A client that takes its token from the environment variable `token_var` on every call.
+    /// A client that takes its token from the environment variable `token_var` on every call. It
+    /// runs `gh` in `<temp dir>/loom-gh` until [`Gh::with_home`] names Loom's own folder.
     #[must_use]
     pub fn new(token_var: impl Into<String>) -> Self {
         Self {
@@ -85,7 +94,22 @@ impl Gh {
             program: "gh".into(),
             env: BTreeMap::new(),
             source: Arc::new(|name| std::env::var(name).ok()),
+            home: std::env::temp_dir().join("loom-gh"),
         }
+    }
+
+    /// Runs `gh` in `home`, a folder Loom owns (made on the first call), which is also its `HOME`
+    /// and its `GH_CONFIG_DIR`: never a clone, never the user's own configuration.
+    #[must_use]
+    pub fn with_home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = home.into();
+        self
+    }
+
+    /// The folder `gh` runs in.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     /// Runs this program instead of `gh` from `PATH` (tests: the fake `gh`).
@@ -95,7 +119,7 @@ impl Gh {
         self
     }
 
-    /// Sets a variable in every child's environment (tests: the fake's files).
+    /// Sets a variable in every child's environment, after it is cleared (tests: the fake's files).
     #[must_use]
     pub fn with_env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(name.into(), value.into());
@@ -113,24 +137,25 @@ impl Gh {
         self
     }
 
-    /// Opens a pull request from `head` into `base` for the repository checked out in `dir`;
-    /// returns its number.
+    /// Opens a pull request of `repo` (`owner/name`) from the branch `head` into `base`; returns
+    /// its number.
     ///
     /// # Errors
     ///
     /// [`GithubError`] when `gh` fails or does not print the new PR's URL.
     pub async fn create(
         &self,
-        dir: &Path,
+        repo: &str,
         base: &str,
         head: &str,
         title: &str,
         body: &str,
     ) -> Result<u64, GithubError> {
         let args = [
-            "pr", "create", "--base", base, "--head", head, "--title", title, "--body", body,
+            "pr", "create", "--repo", repo, "--base", base, "--head", head, "--title", title,
+            "--body", body,
         ];
-        let out = self.run(Some(dir), &args).await?;
+        let out = self.run(&args).await?;
         out.trim()
             .lines()
             .last()
@@ -158,7 +183,7 @@ impl Gh {
             "--json",
             PR_JSON_FIELDS,
         ];
-        let out = self.run(None, &args).await?;
+        let out = self.run(&args).await?;
         parse(&args, &out)
     }
 
@@ -171,7 +196,7 @@ impl Gh {
     /// a pull request.
     pub async fn find(&self, repo: &str, head: &str) -> Result<Option<PrFacts>, GithubError> {
         let args = ["pr", "view", head, "--repo", repo, "--json", PR_JSON_FIELDS];
-        match self.run(None, &args).await {
+        match self.run(&args).await {
             Ok(out) => parse(&args, &out).map(Some),
             Err(GithubError::Failed { stderr, .. })
                 if stderr.contains("no pull requests found") =>
@@ -212,7 +237,7 @@ impl Gh {
             "--json",
             "mergeCommit",
         ];
-        let out = self.run(None, &args).await?;
+        let out = self.run(&args).await?;
         let merged: Merged = serde_json::from_str(&out).map_err(|e| GithubError::Unreadable {
             command: command_name(&args),
             reason: e.to_string(),
@@ -227,12 +252,9 @@ impl Gh {
     /// [`GithubError`] when `gh` fails.
     pub async fn edit_body(&self, repo: &str, number: u64, body: &str) -> Result<(), GithubError> {
         let number = number.to_string();
-        self.run(
-            None,
-            &["pr", "edit", &number, "--repo", repo, "--body", body],
-        )
-        .await
-        .map(drop)
+        self.run(&["pr", "edit", &number, "--repo", repo, "--body", body])
+            .await
+            .map(drop)
     }
 
     /// Closes pull request `number` of `repo` with `comment`.
@@ -242,12 +264,9 @@ impl Gh {
     /// [`GithubError`] when `gh` fails.
     pub async fn close(&self, repo: &str, number: u64, comment: &str) -> Result<(), GithubError> {
         let number = number.to_string();
-        self.run(
-            None,
-            &["pr", "close", &number, "--repo", repo, "--comment", comment],
-        )
-        .await
-        .map(drop)
+        self.run(&["pr", "close", &number, "--repo", repo, "--comment", comment])
+            .await
+            .map(drop)
     }
 
     /// Squash-merges pull request `number` of `repo`.
@@ -257,33 +276,46 @@ impl Gh {
     /// [`GithubError`] when `gh` fails.
     pub async fn merge_squash(&self, repo: &str, number: u64) -> Result<(), GithubError> {
         let number = number.to_string();
-        self.run(None, &["pr", "merge", &number, "--repo", repo, "--squash"])
+        self.run(&["pr", "merge", &number, "--repo", repo, "--squash"])
             .await
             .map(drop)
     }
 
-    /// Runs `gh <args>` (in `dir`) with the token; returns its stdout.
-    async fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, GithubError> {
+    /// Runs `gh <args>` in Loom's folder, with a cleared environment and the token; returns its
+    /// stdout.
+    async fn run(&self, args: &[&str]) -> Result<String, GithubError> {
         let command = command_name(args);
         let token = (self.source)(&self.token_var)
             .filter(|t| !t.is_empty())
             .ok_or_else(|| GithubError::MissingToken {
                 var: self.token_var.clone(),
             })?;
+        let spawn = |source| GithubError::Spawn {
+            command: command.clone(),
+            source,
+        };
+        let config = self.home.join("config");
+        tokio::fs::create_dir_all(&config).await.map_err(spawn)?;
         let mut cmd = Command::new(&self.program);
         cmd.args(args)
+            .current_dir(&self.home)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("GH_CONFIG_DIR", &config)
             .envs(&self.env)
             .env("GH_TOKEN", &token)
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        if let Some(dir) = dir {
-            cmd.current_dir(dir);
+        if let Some(path) = std::env::var_os("PATH") {
+            cmd.env("PATH", path);
+        }
+        // Windows does not start a process without it; Loom's server is Unix only.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SYSTEMROOT") {
+            cmd.env("SYSTEMROOT", root);
         }
         tracing::debug!(%command, "running gh");
-        let out = cmd.output().await.map_err(|source| GithubError::Spawn {
-            command: command.clone(),
-            source,
-        })?;
+        let out = cmd.output().await.map_err(spawn)?;
         if !out.status.success() {
             return Err(GithubError::Failed {
                 command,
@@ -298,22 +330,18 @@ impl Gh {
     }
 }
 
-/// The verdict's client: the PR of the branch checked out in `work`, from `gh pr view` there.
-impl PrView for Gh {
-    fn pr<'a>(&'a self, work: &'a Path) -> BoxFuture<'a, Result<Option<PrFacts>, CheckError>> {
+/// The verdict's client: the pull request of a branch of a repository, by name (`gh pr view
+/// <branch> --repo <repo>`), never from the run's clone.
+impl BranchPrs for Gh {
+    fn of_branch<'a>(
+        &'a self,
+        repo: &'a str,
+        branch: &'a str,
+    ) -> BoxFuture<'a, Result<Option<PrFacts>, CheckError>> {
         Box::pin(async move {
-            let args = ["pr", "view", "--json", PR_JSON_FIELDS];
-            match self.run(Some(work), &args).await {
-                Ok(out) => parse(&args, &out)
-                    .map(Some)
-                    .map_err(|e| CheckError::Gh(e.to_string())),
-                Err(GithubError::Failed { stderr, .. })
-                    if stderr.contains("no pull requests found") =>
-                {
-                    Ok(None)
-                }
-                Err(e) => Err(CheckError::Gh(e.to_string())),
-            }
+            self.find(repo, branch)
+                .await
+                .map_err(|e| CheckError::Gh(e.to_string()))
         })
     }
 }
