@@ -29,7 +29,7 @@ const KEPT: [&str; 10] = [
 ];
 
 /// Runs `program kit capture …` as a local process, in the run's clone, with only the variables
-/// of [`KEPT`] from Loom's environment.
+/// of `KEPT` from Loom's environment.
 #[derive(Debug, Clone)]
 pub struct LocalCapturer {
     program: PathBuf,
