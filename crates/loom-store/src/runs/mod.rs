@@ -8,7 +8,7 @@ mod events;
 mod prs;
 mod record;
 
-use loom_core::kit::{AskDecider, Brief, DeciderReply};
+use loom_core::kit::{AskDecider, Brief, DeciderReply, Outcome};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -42,6 +42,55 @@ pub struct DeciderCall {
     pub head: String,
     /// When the call came.
     pub at: OffsetDateTime,
+}
+
+impl DeciderCall {
+    /// Whether the decider escalated this call to a human.
+    #[must_use]
+    pub fn escalated(&self) -> bool {
+        self.reply
+            .as_ref()
+            .is_some_and(|r| r.outcome == Outcome::Escalated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use loom_core::kit::{AskDecider, AskKind, DecidedBy, DeciderReply, Outcome};
+    use time::OffsetDateTime;
+
+    use super::DeciderCall;
+
+    fn call(reply: Option<Outcome>) -> DeciderCall {
+        DeciderCall {
+            seq: 1,
+            ask: AskDecider {
+                kind: AskKind::Question,
+                question: "q".into(),
+                context: "c".into(),
+                options: vec![],
+                recommendation: None,
+                reason: None,
+                document: None,
+            },
+            reply: reply.map(|outcome| DeciderReply {
+                outcome,
+                answer: "a".into(),
+                reasons: vec![],
+                decided_by: DecidedBy::StandIn,
+            }),
+            error: None,
+            head: "h".into(),
+            at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn only_an_escalated_reply_is_an_escalation() {
+        assert!(call(Some(Outcome::Escalated)).escalated());
+        assert!(!call(Some(Outcome::Answered)).escalated());
+        assert!(!call(None).escalated());
+    }
 }
 
 /// The run records on PostgreSQL.

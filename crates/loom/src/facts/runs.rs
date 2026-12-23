@@ -1,9 +1,8 @@
 //! The runs of an item as the reconciler sees them (R-e).
 
-use loom_core::kit::Outcome;
 use loom_core::reconcile::{NotCounted, RunFact, RunOutcome, outcome};
 use loom_core::state::{ItemKind, ItemRef};
-use loom_store::runs::RunRow;
+use loom_store::runs::{DeciderCall, RunRow};
 
 use super::{Cx, FactsError};
 use crate::verdict::Report;
@@ -64,10 +63,7 @@ async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError>
         });
     };
     let calls = cx.stores.runs.calls(row.id).await?;
-    let escalated = calls
-        .iter()
-        .filter_map(|c| c.reply.as_ref())
-        .any(|r| r.outcome == Outcome::Escalated);
+    let escalated = calls.iter().any(DeciderCall::escalated);
     Ok(outcome(cause, verdict_passed(row), escalated))
 }
 

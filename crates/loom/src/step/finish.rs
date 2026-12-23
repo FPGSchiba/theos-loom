@@ -1,7 +1,7 @@
 //! `finish`: Loom's work after a run that passed or escalated, by the run's role: push a refiner's
 //! branch (R-g), complete an implementer's pull request (R-n), open a slicer's pull request (R-o).
 
-use loom_core::kit::{Outcome, Role};
+use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 use loom_store::runs::{DeciderCall, RunRow};
@@ -25,7 +25,7 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
             reason: "it has no record".to_owned(),
         })?;
     let calls = deps.stores.runs.calls(run).await?;
-    let escalated = calls.iter().any(escalated);
+    let escalated = calls.iter().any(DeciderCall::escalated);
     if !escalated && !passed(&row) {
         return Err(StepError::Run {
             run,
@@ -37,13 +37,6 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
         Role::Implementer => finish_implementer::run(deps, item, &row).await,
         Role::Slicer => finish_slicer::run(deps, item, &row).await,
     }
-}
-
-/// Whether the decider escalated this call.
-fn escalated(call: &DeciderCall) -> bool {
-    call.reply
-        .as_ref()
-        .is_some_and(|r| r.outcome == Outcome::Escalated)
 }
 
 /// Whether the run's stored verdict found nothing undone.

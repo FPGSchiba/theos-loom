@@ -260,7 +260,7 @@ where
             ));
         };
         let calls = self.runs.calls(run).await?;
-        let escalated = calls.iter().any(escalated);
+        let escalated = calls.iter().any(DeciderCall::escalated);
         let (report, failure) = if *cause == StopCause::Completed {
             match self.verdict(role, &brief, &work, &calls).await {
                 Ok(report) => (Some(report), None),
@@ -343,13 +343,6 @@ where
             discard_dir(&run_dir(&self.config, run));
         }
     }
-}
-
-/// Whether the decider escalated this call.
-fn escalated(call: &DeciderCall) -> bool {
-    call.reply
-        .as_ref()
-        .is_some_and(|r| r.outcome == loom_core::kit::Outcome::Escalated)
 }
 
 /// Stops the run's socket server and removes the socket and the planning copy.
