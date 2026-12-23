@@ -93,6 +93,10 @@ pub enum ServeError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The host cannot read run data safely: its git is too old for fsck on bundle fetches, or
+    /// `prlimit` is missing (spec H2, H5).
+    #[error(transparent)]
+    HostGit(#[from] crate::inspect::InspectError),
     /// The planning token is missing, or git failed when it was used.
     #[error(transparent)]
     Auth(#[from] AuthError),
@@ -251,6 +255,8 @@ pub async fn production(
     use loom_run::launcher::PodmanLauncher;
     use loom_store::PgPriceListStore;
 
+    // First: a host whose git can't fsck a bundle fetch (H2) never reads run data.
+    crate::inspect::check_host().await?;
     let url = secret(lookup, config.env.database_url.as_str())?;
     let claude = secret(lookup, config.env.claude_token.as_str())?;
     let worker = secret(lookup, config.env.github_token.as_str())?;

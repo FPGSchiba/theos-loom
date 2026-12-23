@@ -53,6 +53,16 @@ pub fn run_dir(config: &RunConfig, run: RunId) -> PathBuf {
     config.data_dir.join("runs").join(run.to_string())
 }
 
+/// The shared mirror of the repository at `repo_url`: `<data_dir>/mirrors/<hash of the url>.git`.
+/// Its fetches hold [`crate::locks::lock`] of this path; so does anything that reads it while a
+/// run may be fetching it (`loom::inspect`).
+#[must_use]
+pub fn mirror_path(data_dir: &Path, repo_url: &str) -> PathBuf {
+    data_dir
+        .join("mirrors")
+        .join(format!("{}.git", short_hash(repo_url)))
+}
+
 /// The runs' own clones of the stories' repositories: [`Workspace::prepare`] makes one,
 /// [`Workspace::sweep`] removes what a crashed Loom left.
 #[derive(Debug)]
@@ -81,10 +91,7 @@ impl Workspace {
                 return Err(WorkspaceError::BadBranch(branch.clone()));
             }
         }
-        let mirror = config
-            .data_dir
-            .join("mirrors")
-            .join(format!("{}.git", short_hash(&spec.repo_url)));
+        let mirror = mirror_path(&config.data_dir, &spec.repo_url);
         let run_dir = run_dir(config, run);
         let work = run_dir.join("work");
 

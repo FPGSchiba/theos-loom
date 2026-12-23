@@ -17,7 +17,7 @@ mod ident;
 pub mod jsonl;
 pub mod kit;
 pub mod launcher;
-mod locks;
+pub mod locks;
 #[cfg(target_os = "linux")]
 pub mod podman;
 pub mod prices;

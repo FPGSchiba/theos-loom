@@ -138,6 +138,53 @@ pub async fn run_network_env(
     Ok(trimmed(&raw))
 }
 
+/// The caps a git command on untrusted data runs under (spec H5): a wall time and, on Linux, a
+/// cap on its data memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    /// Past it, git and every process it started are killed ([`GitError::TimedOut`]).
+    pub time: Duration,
+    /// The most data memory (`RLIMIT_DATA`: heap and private writable mappings, not the packs git
+    /// maps read-only) git and each process it starts may hold. Linux only.
+    pub data_bytes: u64,
+}
+
+/// Runs `git <args>` (in `cwd` when given) under `caps`, for git that reads data a worker made (a
+/// bundle): killed with its process group past `caps.time`, and on Linux started through
+/// util-linux's `prlimit --data`, so a hostile pack that makes git allocate without end fails
+/// instead of taking the host's memory. `prlimit` sets the limit and then `exec`s git, so the
+/// limit holds for git and everything it starts; no `unsafe` `pre_exec` is needed. On other
+/// systems (tests on Windows) only the time cap holds; production runs on Linux.
+///
+/// # Errors
+/// [`GitError`], among them [`GitError::TimedOut`] when `caps.time` passes, and
+/// [`GitError::Spawn`] when `prlimit` is not installed.
+pub async fn run_capped(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    caps: Caps,
+) -> Result<String, GitError> {
+    let mut command = capped_command(cwd, args, caps);
+    procgroup::isolate(&mut command);
+    let raw = execute(command, &display(args), Some(caps.time)).await?;
+    Ok(trimmed(&raw))
+}
+
+/// The command [`run_capped`] runs.
+#[cfg(target_os = "linux")]
+fn capped_command(cwd: Option<&Path>, args: &[&OsStr], caps: Caps) -> Command {
+    let limit = format!("--data={0}:{0}", caps.data_bytes);
+    let mut command = Command::new("prlimit");
+    command.arg(limit).arg("--").arg("git");
+    with_args(command, cwd, args, &[])
+}
+
+/// The command [`run_capped`] runs: no memory cap outside Linux.
+#[cfg(not(target_os = "linux"))]
+fn capped_command(cwd: Option<&Path>, args: &[&OsStr], _caps: Caps) -> Command {
+    command(cwd, args, &[])
+}
+
 /// The command [`run_network`] runs.
 fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
     let mut command = command(cwd, args, &NETWORK_CONFIG);
@@ -148,7 +195,17 @@ fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
 /// `git -c <key=value>… <args>` in `cwd`, with prompts off and stdin closed. Errors show the
 /// command without the `-c` pairs: [`display`] of `args`.
 fn command(cwd: Option<&Path>, args: &[&OsStr], config: &[(&str, &str)]) -> Command {
-    let mut command = Command::new("git");
+    with_args(Command::new("git"), cwd, args, config)
+}
+
+/// `command` (git, or a wrapper that `exec`s git) with the working directory, the `-c` pairs,
+/// `args`, prompts off and stdin closed.
+fn with_args(
+    mut command: Command,
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    config: &[(&str, &str)],
+) -> Command {
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -335,6 +392,50 @@ mod tests {
             .await
             .expect("git config runs");
         trimmed(&raw)
+    }
+
+    // Unix: on Windows a timed-out git's children are not killed (`procgroup`), so the alias's
+    // `sleep` would hold the pipes open until it ends by itself.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_capped_call_past_its_time_is_killed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let caps = Caps {
+            time: Duration::from_secs(1),
+            data_bytes: 1 << 30,
+        };
+        let args = [
+            "-c".as_ref(),
+            "alias.wait=!sleep 30".as_ref(),
+            "wait".as_ref(),
+        ];
+        let ran = run_capped(Some(tmp.path()), &args, caps).await;
+        assert!(matches!(ran, Err(GitError::TimedOut { .. })), "{ran:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_capped_call_runs_with_its_data_limit() {
+        let caps = Caps {
+            time: Duration::from_secs(30),
+            data_bytes: 1 << 30,
+        };
+        let alias = "alias.limits=!grep 'Max data size' /proc/self/limits";
+        let args = ["-c".as_ref(), OsStr::new(alias), "limits".as_ref()];
+        let limits = run_capped(None, &args, caps).await.expect("git runs");
+        let words: Vec<&str> = limits.split_whitespace().collect();
+        assert_eq!(
+            words.get(3..5),
+            Some(&["1073741824", "1073741824"][..]),
+            "{limits}"
+        );
+        // Below what git needs to start, it fails instead of running.
+        let tiny = Caps {
+            data_bytes: 64 * 1024,
+            ..caps
+        };
+        let ran = run_capped(None, &["version".as_ref()], tiny).await;
+        assert!(matches!(ran, Err(GitError::Failed { .. })), "{ran:?}");
     }
 
     #[tokio::test]

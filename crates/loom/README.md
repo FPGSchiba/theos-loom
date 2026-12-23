@@ -66,6 +66,14 @@ App is checked, and only then the database, the network and the containers are r
   `[decider]` and `[env]`. `[env]` holds the **names** of the variables with the secrets (database
   URL, Claude token, GitHub token, planning token); a value in a name's place is an error and is
   never echoed. Secrets are read once at start (rotation needs a restart).
+- **The host's git** must be 2.48 or newer, and util-linux's `prlimit` must be installed: `serve`
+  checks both first and refuses to start otherwise (spec H2, H5).
+- **The inspection repositories** (`inspect/`, spec §10.3): one bare repository of Loom's per
+  GitHub repository, `<data_dir>/inspect/<owner>/<name>.git`, with fsck on and hooks, fsmonitor,
+  attributes, filters and alternates off. A run's capture bundle is copied, fetched into
+  `refs/runs/<run id>/{head,snapshot}` under a memory and time cap, and checked against its
+  manifest; host-side checks and pushes read only these refs. Fetches into one repository hold
+  its lock (`InspectRepo::lock`); a `gc` must hold it too.
 - **The decider seam** (`loom_core::decider`): every question and approval goes through the
   `Decider` trait. P05 ships no production decider, so `serve` refuses to start without one; P11
   brings the first. The test stand-in (`tests/support/stand_in.rs`) is for tests only (decision 0043).

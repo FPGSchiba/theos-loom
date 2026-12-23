@@ -19,6 +19,7 @@ pub mod gate_deps;
 pub mod gate_target;
 pub mod git_auth;
 pub mod github;
+pub mod inspect;
 pub mod poll;
 #[cfg(unix)]
 pub mod reconciler;
