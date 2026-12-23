@@ -119,25 +119,21 @@ fn a_passed_refiner_is_finished() {
 }
 
 #[test]
-fn an_escalated_refiner_pushes_its_checkpoint_then_blocks() {
+fn an_escalated_refiner_is_finished_and_its_finish_blocks_the_story() {
+    // One step: the finish pushes the checkpoint and then blocks the story itself (R-g, R-e), so
+    // the reconciler never needs a second step for the item in the same pass.
     let s = story("S1", "E").story_at(StoryStatus::Refining).run(
         1,
         Role::Refiner,
         1,
         RunOutcome::Escalated,
     );
-    let got = steps(vec![s.clone()]);
-    assert_eq!(got.len(), 2, "{got:?}");
     assert_eq!(
-        got[0],
-        Step::Finish {
-            item: s.item.clone(),
+        steps(vec![s.clone()]),
+        vec![Step::Finish {
+            item: s.item,
             run: rid(1)
-        }
-    );
-    assert!(
-        matches!(&got[1], Step::Block { item, runs, .. } if *item == s.item && *runs == vec![rid(1)]),
-        "{got:?}"
+        }]
     );
 }
 
@@ -432,7 +428,8 @@ fn an_accepted_backlog_story_is_queued() {
 }
 
 #[test]
-fn a_backlog_story_whose_intake_is_not_accepted_is_queued_then_blocked() {
+fn a_backlog_story_whose_intake_is_not_accepted_is_blocked_in_one_step() {
+    // The block step queues the story first (a story has no state before `queued`, R-w).
     for (verdict, says) in [
         (
             IntakeVerdict::Questions {
@@ -449,11 +446,10 @@ fn a_backlog_story_whose_intake_is_not_accepted_is_queued_then_blocked() {
     ] {
         let s = backlog("B1").with(|i| i.intake = Some(verdict));
         let got = steps(vec![s.clone()]);
-        let [Step::Move { item, to, .. }, Step::Block { runs, note, .. }] = got.as_slice() else {
+        let [Step::Block { item, runs, note }] = got.as_slice() else {
             panic!("{got:?}");
         };
         assert_eq!(*item, s.item);
-        assert_eq!(*to, Target::Story(StoryState::Queued));
         assert_eq!(*runs, vec![]);
         assert!(note.contains(says), "{note}");
     }

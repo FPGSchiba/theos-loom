@@ -492,3 +492,96 @@ async fn a_record_marked_but_not_ended_by_a_crash_is_finished_and_restarts_the_s
     assert!(!steps.iter().any(|s| matches!(s, Step::Retry { .. })));
     l.finish().await
 }
+
+/// The steps of `steps` for the item `key`.
+fn of_item<'a>(steps: &'a [Step], key: &str) -> Vec<&'a Step> {
+    steps
+        .iter()
+        .filter(|s| match s {
+            Step::IntakeEpic { epic: item }
+            | Step::ReviewSlicing { epic: item, .. }
+            | Step::MergeSlicing { epic: item, .. }
+            | Step::IntakeStory { story: item }
+            | Step::StartRun { item, .. }
+            | Step::Finish { item, .. }
+            | Step::Retry { item, .. }
+            | Step::Block { item, .. }
+            | Step::PollPr { item, .. }
+            | Step::Move { item, .. } => item.key == key,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_escalated_refiner_ends_blocked_through_the_passes() -> Res<()> {
+    let l = Loop::with(Arc::new(Custom {
+        escalate: true,
+        ..Custom::default()
+    }))
+    .await?;
+    l.queued().await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+
+    let first = rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+    assert!(starts(&first, Role::Refiner, 1), "{first:?}");
+    let second = rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+
+    // One step for the story: its finish pushed the checkpoint and blocked it.
+    assert_eq!(of_item(&second, STORY).len(), 1, "{second:?}");
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let run = l.last_run(&l.story()).await?;
+    assert_eq!(
+        l.cause(&l.story()).await?,
+        loom_core::state::Cause::Blocked {
+            run: Some(run),
+            note: format!("the refiner escalated in run {run}"),
+        }
+    );
+    // Nothing is left to do for it: the loop does not spin.
+    let third = rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+    assert!(of_item(&third, STORY).is_empty(), "{third:?}");
+    assert_eq!(l.runs(&l.story()).await?.len(), 1);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_backlog_story_whose_intake_is_refused_ends_blocked_without_a_refiner() -> Res<()> {
+    let l = Loop::with(Arc::new(Custom {
+        story_intake: Some(loom_core::decider::IntakeVerdict::Questions {
+            questions: vec!["which list?".into()],
+        }),
+        ..Custom::default()
+    }))
+    .await?;
+    let wish = ItemRef {
+        key: "SH-5".into(),
+        epic: None,
+        ..l.story()
+    };
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+
+    for _ in 0..4 {
+        rec.pass(PollSource::Fresh).await?;
+        rec.idle().await;
+    }
+
+    // Taken in, refused, and blocked with the questions; its refiner never ran (R-w).
+    assert_eq!(l.state(&wish).await?, "blocked");
+    let loom_core::state::Cause::Blocked { note, .. } = l.cause(&wish).await? else {
+        return Err("not blocked".into());
+    };
+    assert!(note.contains("which list?"), "{note}");
+    assert!(l.runs(&wish).await?.is_empty());
+    let events = l
+        .deps
+        .stores
+        .state
+        .events(&wish.project, wish.kind, &wish.key)
+        .await?;
+    let path: Vec<&str> = events.iter().map(|e| e.to.name()).collect();
+    assert_eq!(path, ["queued", "blocked"]);
+    l.finish().await
+}

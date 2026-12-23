@@ -308,7 +308,7 @@ async fn a_slicer_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res<
 }
 
 #[tokio::test]
-async fn an_escalated_refiner_whose_clone_is_lost_only_warns() -> Res<()> {
+async fn an_escalated_refiner_whose_clone_is_lost_still_blocks_the_story() -> Res<()> {
     let l = Loop::with(Arc::new(Custom {
         escalate: true,
         ..Custom::default()
@@ -328,8 +328,18 @@ async fn an_escalated_refiner_whose_clone_is_lost_only_warns() -> Res<()> {
     )
     .await?;
 
-    assert_eq!(l.state(&l.story()).await?, "refining");
+    // The escalation still needs a person: the story blocks, the lost checkpoint named in the
+    // cause, and the finish is not asked for again.
+    assert_eq!(l.state(&l.story()).await?, "blocked");
     assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
+    let Cause::Blocked { run: by, note } = l.cause(&l.story()).await? else {
+        return Err("not blocked".into());
+    };
+    assert_eq!(by, Some(run));
+    assert!(
+        note.contains("escalated") && note.contains("lost"),
+        "{note}"
+    );
     l.finish().await
 }
 

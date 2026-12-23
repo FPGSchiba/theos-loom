@@ -1,6 +1,7 @@
 //! Tests of `next_steps`: one per row of spec P05 §5.3 and per arm of R-e.
 
 mod epic;
+mod single;
 mod story;
 
 use uuid::Uuid;

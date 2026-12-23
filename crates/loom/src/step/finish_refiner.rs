@@ -1,11 +1,12 @@
 //! `finish` of a refiner (R-g): pushes the story branch from the run's clone, then moves the story
-//! to `refined`. An escalated refiner's checkpoint is pushed too, and the story stays where it is
-//! (a `block` step follows). A clone lost in a restart interrupts the run instead (R-e).
+//! to `refined`. An escalated refiner's checkpoint is pushed too, and the story moves to `blocked`
+//! with the escalation as its cause (R-e), in this same step. A clone lost in a restart interrupts
+//! the run instead (R-e); an escalated one blocks the story, its checkpoint lost.
 
 use loom_core::state::{Cause, ItemRef, StoryState, Target};
 use loom_store::runs::RunRow;
 
-use super::{StepDeps, StepError, transition};
+use super::{StepDeps, StepError, block, transition};
 
 /// Pushes the refiner's work and moves the story.
 pub(super) async fn run(
@@ -21,6 +22,11 @@ pub(super) async fn run(
         // the step starts again.
         if escalated {
             tracing::warn!(run = %row.id, "the escalated refiner's clone is gone; its checkpoint is lost");
+            let note = format!(
+                "{}; its checkpoint was lost in a restart",
+                escalated_note(row)
+            );
+            block::block(deps, item, Some(row.id), &note).await?;
         } else {
             tracing::warn!(run = %row.id, "the refiner's clone is gone; the run is interrupted");
             deps.stores.runs.interrupt(row.id).await?;
@@ -35,10 +41,17 @@ pub(super) async fn run(
     deps.component_remote
         .push(&work, &repo.url, head, &row.branch)
         .await?;
-    if !escalated {
+    if escalated {
+        block::block(deps, item, Some(row.id), &escalated_note(row)).await?;
+    } else {
         let to = Target::Story(StoryState::Refined);
         transition::apply(deps, item, to, Cause::RunSucceeded { run: row.id }).await?;
     }
     deps.driver.discard(row.id);
     Ok(())
+}
+
+/// The cause's note of a story whose refiner escalated.
+fn escalated_note(row: &RunRow) -> String {
+    format!("the refiner escalated in run {}", row.id)
 }

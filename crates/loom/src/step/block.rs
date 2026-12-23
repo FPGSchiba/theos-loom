@@ -37,13 +37,26 @@ pub(super) async fn run(
     block(deps, item, runs.last().copied(), &note).await
 }
 
-/// Blocks `item` with `run` and `note` as the cause.
+/// Blocks `item` with `run` and `note` as the cause. A story without a state is queued first: a
+/// story has no state before `queued`, and a backlog story whose intake was not accepted moves
+/// `queued` → `blocked` (R-w).
 pub(super) async fn block(
     deps: &StepDeps,
     item: &ItemRef,
     run: Option<RunId>,
     note: &str,
 ) -> Result<(), StepError> {
+    if item.kind == ItemKind::Story
+        && deps
+            .stores
+            .state
+            .current(&item.project, item.kind, &item.key)
+            .await?
+            .is_none()
+    {
+        let queued = Target::Story(StoryState::Queued);
+        transition::apply(deps, item, queued, Cause::StorySeen { commit: None }).await?;
+    }
     let cause = Cause::Blocked {
         run,
         note: note.to_owned(),

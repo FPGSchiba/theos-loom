@@ -16,8 +16,9 @@ pub use facts::{
 pub use failure::outcome;
 pub use step::Step;
 
-/// The next steps of every item, in a stable order: items by key, each item's steps in the order
-/// they run.
+/// The next steps of every item, in a stable order (items by key), at most one per item: the
+/// reconciler runs an item's steps one at a time, so a follow-up step comes from what the first
+/// recorded, on a later pass.
 #[must_use]
 pub fn next_steps(facts: &Facts) -> Vec<Step> {
     rules::next_steps(facts)

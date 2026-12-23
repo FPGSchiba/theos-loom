@@ -26,9 +26,10 @@ pub enum Step {
         /// The run's attempt.
         attempt: u8,
     },
-    /// Loom's work after a run that passed or escalated: push a refiner's branch (R-g) and, when
-    /// it passed, move the story to `refined`; the PR body and `in-review` for an implementer
-    /// (R-n); open the slicing PR for a slicer (R-o).
+    /// Loom's work after a run that passed or escalated: push a refiner's branch (R-g) and move
+    /// the story to `refined`, or, when it escalated, push it as the checkpoint and move the story
+    /// to `blocked`; the PR body and `in-review` for an implementer (R-n); open the slicing PR for
+    /// a slicer (R-o).
     Finish {
         /// The item.
         item: ItemRef,
@@ -45,7 +46,8 @@ pub enum Step {
         /// The run it follows.
         failed: RunId,
     },
-    /// Move the item to `blocked`, naming the runs and why.
+    /// Move the item to `blocked`, naming the runs and why. A story without a state (a backlog
+    /// story whose intake was not accepted, R-w) is queued first.
     Block {
         /// The item.
         item: ItemRef,

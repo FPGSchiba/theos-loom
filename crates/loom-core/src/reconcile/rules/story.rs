@@ -50,20 +50,17 @@ fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role, purpose: RunPurpose) 
             item: s.item.clone(),
             run: run.id,
         }),
-        Progress::Escalated(run) => {
-            // A refiner's checkpoint is pushed (R-g); an implementer has no checkpoint to push.
-            if role == Role::Refiner {
-                pass.push(Step::Finish {
-                    item: s.item.clone(),
-                    run: run.id,
-                });
-            }
-            pass.push(Step::Block {
-                item: s.item.clone(),
-                runs: vec![run.id],
-                note: format!("the {role} escalated in run {}", run.id),
-            });
-        }
+        // A refiner's finish pushes its checkpoint (R-g) and then blocks the story itself: one
+        // step per item and pass. An implementer has no checkpoint to push.
+        Progress::Escalated(run) if role == Role::Refiner => pass.push(Step::Finish {
+            item: s.item.clone(),
+            run: run.id,
+        }),
+        Progress::Escalated(run) => pass.push(Step::Block {
+            item: s.item.clone(),
+            runs: vec![run.id],
+            note: format!("the {role} escalated in run {}", run.id),
+        }),
         Progress::Retry(run) => pass.start(
             s,
             purpose,
@@ -112,7 +109,8 @@ fn in_review(pass: &mut Pass<'_>, s: &ItemFacts) {
 }
 
 /// A story without a state: a ready backlog story is taken in (D4); its verdict queues it, or
-/// queues and blocks it (R-w). A story of an epic waits for its epic to queue it.
+/// blocks it (R-w; the block step queues it first, as a story has no state before `queued`). A
+/// story of an epic waits for its epic to queue it.
 fn untracked(pass: &mut Pass<'_>, s: &ItemFacts) {
     if s.item.epic.is_some() || s.mark != Mark::Ready {
         return;
@@ -125,21 +123,19 @@ fn untracked(pass: &mut Pass<'_>, s: &ItemFacts) {
             });
         }
     };
-    let queue = |cause| Step::Move {
-        item: s.item.clone(),
-        to: Target::Story(StoryState::Queued),
-        cause,
-    };
     let note = match verdict {
         IntakeVerdict::Accepted | IntakeVerdict::AcceptedWithNotes { .. } => {
-            return pass.push(queue(Cause::IntakeAccepted));
+            return pass.push(Step::Move {
+                item: s.item.clone(),
+                to: Target::Story(StoryState::Queued),
+                cause: Cause::IntakeAccepted,
+            });
         }
         IntakeVerdict::Questions { questions } => {
             format!("the intake asked: {}", questions.join("; "))
         }
         IntakeVerdict::Escalated { reason } => format!("the intake escalated: {reason}"),
     };
-    pass.push(queue(Cause::StorySeen { commit: None }));
     pass.push(Step::Block {
         item: s.item.clone(),
         runs: Vec::new(),

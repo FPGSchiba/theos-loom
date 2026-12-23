@@ -45,6 +45,8 @@ struct Custom {
     escalate: bool,
     slicing: Option<SlicingVerdict>,
     intake_down: bool,
+    /// The verdict on every backlog story's intake, instead of the stand-in's.
+    story_intake: Option<IntakeVerdict>,
 }
 
 impl Decider for Custom {
@@ -109,6 +111,9 @@ impl Decider for Custom {
     ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
         if self.intake_down {
             return Box::pin(async { Err(DeciderError::Unavailable("down".into())) });
+        }
+        if let Some(verdict) = self.story_intake.clone() {
+            return Box::pin(async move { Ok(verdict) });
         }
         self.inner.intake_story(story, ctx)
     }
@@ -204,19 +209,9 @@ async fn an_escalated_refiner_is_pushed_as_a_checkpoint_and_the_story_blocks() -
     )
     .await?;
 
-    // The checkpoint is on the remote, the story has not moved.
+    // The checkpoint is on the remote, and the same step blocked the story with the escalation.
     assert!(has_branch(&l.rig.world.component, "story/SH-2"));
-    assert_eq!(l.state(&l.story()).await?, "refining");
     let note = format!("the refiner escalated in run {run}");
-    step(
-        &l,
-        Step::Block {
-            item: l.story(),
-            runs: vec![run],
-            note: note.clone(),
-        },
-    )
-    .await?;
     assert_eq!(l.state(&l.story()).await?, "blocked");
     assert_eq!(
         l.cause(&l.story()).await?,
