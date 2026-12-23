@@ -29,7 +29,6 @@ use std::sync::Arc;
 use loom_run::capture::manifest::is_sha;
 use loom_run::capture::{Capture, CaptureError};
 use loom_run::check::{CheckError, PlanTree, PrView, RepoView, Rev, validate_repo_path};
-use loom_run::git::GitError;
 
 use crate::inspect::{InspectRepo, RunRefs};
 #[cfg(unix)]
@@ -189,25 +188,26 @@ impl RepoView for CapturedView {
 
     fn blob_at(&self, rev: Rev, path: &str) -> Result<Option<Vec<u8>>, CheckError> {
         validate_repo_path(path)?;
-        let object = format!("{}:{path}", self.sha(rev));
-        // `rev-parse --verify --quiet` exits 1, silently, only for a path that is not in the tree;
-        // any other failure (a damaged repository, a timeout) is a git error, not a missing file.
-        match self
-            .repo
-            .git_read(&["rev-parse", "--verify", "--quiet", &object])
-        {
-            Ok(_) => {}
-            Err(GitError::Failed { status, stderr, .. })
-                if status.code() == Some(1) && stderr.is_empty() =>
-            {
-                return Ok(None);
-            }
-            Err(error) => return Err(CheckError::Git(error.to_string())),
-        }
-        if self.git(&["cat-file", "-t", &object])? != "blob" {
+        if path.is_empty() {
             return Ok(None);
         }
-        let size = self.git(&["cat-file", "-s", &object])?;
+        // `ls-tree` of a missing path prints nothing and succeeds; of a missing commit it fails
+        // (128), which is a git error here, never "the document is absent".
+        let listing = self.git_bytes(&["ls-tree", "-z", self.sha(rev), "--", path])?;
+        let listing = String::from_utf8_lossy(&listing);
+        let Some((meta, name)) = listing
+            .split('\0')
+            .next()
+            .and_then(|entry| entry.split_once('\t'))
+        else {
+            return Ok(None);
+        };
+        let mut meta = meta.split(' ');
+        let (kind, id) = (meta.nth(1), meta.next());
+        let (Some("blob"), Some(id), true) = (kind, id, name == path) else {
+            return Ok(None);
+        };
+        let size = self.git(&["cat-file", "-s", id])?;
         if !size
             .parse::<u64>()
             .is_ok_and(|n| n <= self.max_document_bytes)
@@ -217,7 +217,7 @@ impl RepoView for CapturedView {
                 cap: self.max_document_bytes,
             });
         }
-        self.git_bytes(&["cat-file", "blob", &object]).map(Some)
+        self.git_bytes(&["cat-file", "blob", id]).map(Some)
     }
 
     fn base(&self) -> Result<Option<String>, CheckError> {

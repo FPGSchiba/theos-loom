@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::inspect::BUNDLE_DATA_BYTES;
 use loom_run::capture::CaptureLimits;
 use loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES;
 use loom_run::config::{KitRef, RunConfig};
@@ -183,6 +184,12 @@ impl CaptureSection {
             if value == 0 {
                 return Err(format!("capture.{key} must be at least 1"));
             }
+        }
+        // `CapturedView` reads a document under git's data cap and asserts it is not over it.
+        if max_document_bytes > BUNDLE_DATA_BYTES {
+            return Err(format!(
+                "capture.max_document_bytes must be at most {BUNDLE_DATA_BYTES}"
+            ));
         }
         let image = match self.image {
             Some(image) if image.is_empty() => {

@@ -60,6 +60,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
 /// A run of the clone at `dir`, captured: its view and what it holds.
 struct Captured {
     view: CapturedView,
+    repo: InspectRepo,
+    refs: loom::inspect::RunRefs,
+    capture: capture::Capture,
     base: String,
     // Keeps the inspection repository and the capture folder.
     _tmp: tempfile::TempDir,
@@ -114,7 +117,10 @@ fn capture(dir: &Path, caps: ViewCaps) -> Captured {
         (repo, refs)
     });
     Captured {
-        view: CapturedView::new(repo, refs, capture, caps),
+        view: CapturedView::new(repo.clone(), refs.clone(), capture.clone(), caps),
+        repo,
+        refs,
+        capture,
         base,
         _tmp: tmp,
     }
@@ -502,4 +508,32 @@ fn pushed() -> Result<(tempfile::TempDir, Remote), Box<dyn std::error::Error>> {
     cases::git(dir.path(), &["remote", "add", "origin", &url])?;
     cases::git(dir.path(), &["push", "-q", "-u", "origin", "HEAD"])?;
     Ok((dir, remote))
+}
+
+// AC: TU-05.1
+#[test]
+fn a_missing_commit_is_a_git_error_not_an_absent_document() -> TestResult {
+    let dir = cases::refined("d.md", "p.md")?;
+    let kept = capture(dir.path(), CAPS);
+    // Refs to commits that are not in Loom's repository.
+    let forged = CapturedView::new(
+        kept.repo.clone(),
+        loom::inspect::RunRefs {
+            head: "1".repeat(40),
+            snapshot: "2".repeat(40),
+        },
+        kept.capture.clone(),
+        CAPS,
+    );
+    for rev in [Rev::Head, Rev::Snapshot] {
+        assert!(
+            matches!(forged.blob_at(rev, "d.md"), Err(CheckError::Git(_))),
+            "{rev:?}"
+        );
+    }
+    // A missing file of a real commit is still just absent, and a folder is no document.
+    assert_eq!(kept.view.blob_at(Rev::Head, "nope.md")?, None);
+    assert_eq!(kept.view.blob_at(Rev::Head, "")?, None);
+    assert_eq!(kept.refs.head, kept.view.head()?);
+    Ok(())
 }

@@ -173,7 +173,17 @@ fn bad_values_are_errors() -> Res<()> {
     let message = Config::from_toml(&no_image).err().ok_or("it parsed")?;
     assert!(message.to_string().contains("[run]"), "{message}");
     assert!(Config::from_toml("project =").is_err());
-    for bad in ["timeout_secs = 0", "max_bundle_bytes = 0", "image = \"\""] {
+    // A document cap over the data cap of Loom's git could never be read.
+    let over = format!(
+        "max_document_bytes = {}",
+        loom::inspect::BUNDLE_DATA_BYTES + 1
+    );
+    for bad in [
+        "timeout_secs = 0",
+        "max_bundle_bytes = 0",
+        "image = \"\"",
+        over.as_str(),
+    ] {
         let text = base.replace("[run]", &format!("[capture]\n{bad}\n\n[run]"));
         let message = Config::from_toml(&text)
             .err()
