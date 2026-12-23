@@ -293,6 +293,25 @@ impl Sandbox {
         }
     }
 
+    /// Does what Jann does in the planning repo: commits `edit` of the file `path` on `main` and
+    /// pushes it. Returns the commit.
+    pub fn jann_edits(&self, path: &str, edit: impl FnOnce(String) -> String) -> Res<String> {
+        let remote = &self.l.rig.world.planning_remote;
+        let tmp = tempfile::tempdir()?;
+        let work = tmp.path().join("work");
+        let remote_text = remote.display().to_string();
+        let work_text = work.display().to_string();
+        git(
+            tmp.path(),
+            &["clone", "-q", "--branch", MAIN, &remote_text, &work_text],
+        )?;
+        let text = fs::read_to_string(work.join(path))?;
+        fs::write(work.join(path), edit(text))?;
+        git(&work, &["commit", "-q", "-am", "docs: Jann's edit"])?;
+        git(&work, &["push", "-q", "origin", MAIN])?;
+        git(&work, &["rev-parse", "HEAD"])
+    }
+
     /// The text of `path` on `branch` of the bare repository `remote`.
     pub fn show(remote: &Path, branch: &str, path: &str) -> Res<String> {
         git(remote, &["show", &format!("refs/heads/{branch}:{path}")])

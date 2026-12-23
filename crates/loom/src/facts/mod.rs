@@ -95,8 +95,6 @@ struct Cx<'a> {
     input: &'a GatherInput<'a>,
     /// Current states by kind and key.
     states: HashMap<(ItemKind, String), ItemSnapshot>,
-    /// The commits of Loom's own slicing merges.
-    own_merges: Vec<String>,
     /// The status of each component that has an item.
     components: HashMap<String, ComponentStatus>,
 }
@@ -132,7 +130,6 @@ pub async fn gather(stores: &Stores, input: &GatherInput<'_>) -> Result<Facts, F
         stores,
         input,
         states,
-        own_merges: stores.verdicts.slicing_merges(input.planning_repo).await?,
         components,
     };
     let mut items = Vec::with_capacity(subjects.len());

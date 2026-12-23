@@ -8,8 +8,8 @@ use super::subjects::Subject;
 use super::{Cx, FactsError};
 
 /// Whether the item's content differs from the last one seen. A new item has none seen, so it
-/// counts as changed. Loom's own slicing merge does not count (R-o): an epic whose folder was
-/// last touched by a commit that Loom recorded as its slicing merge is not changed.
+/// counts as changed. Loom's own slicing merge does not count (R-o): recording it marks the
+/// epic's new content seen when nothing else changed it (`step::slicing_seen`).
 pub(super) async fn changed(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<bool, FactsError> {
     let Some(planned) = subject.planned else {
         return Ok(false);
@@ -19,15 +19,7 @@ pub(super) async fn changed(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<bool, 
         .seen
         .get(&subject.item.project, &subject.item.key)
         .await?;
-    if seen.as_deref() == Some(planned.hash.as_str()) {
-        return Ok(false);
-    }
-    let own_merge = subject.item.kind == ItemKind::Epic
-        && planned
-            .last_commit
-            .as_ref()
-            .is_some_and(|c| cx.own_merges.contains(c));
-    Ok(!own_merge)
+    Ok(seen.as_deref() != Some(planned.hash.as_str()))
 }
 
 /// The decider's intake verdict on the item's current content, when it has one that counts:

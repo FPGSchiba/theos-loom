@@ -13,7 +13,7 @@ use loom_plan::model::{LoomMark, Origin, Slicing};
 use loom_plan::repo::{Component, Epic, Initiative, PlanningRepo, Story};
 use loom_plan::{Finding, Severity};
 
-use super::hash::content_hash;
+use super::hash::{content_and_names_hash, content_hash};
 
 /// An epic or story as the planning repo has it now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub struct Planned {
     /// Whether Loom may start work on it.
     pub mark: Mark,
     /// The hash of its content (R-q): for an epic its file, its `tickets.toml` and the set of its
-    /// story files; for a story its file.
+    /// story files' paths (not their text); for a story its file.
     pub hash: String,
     /// How an epic is sliced (its component's setting); `Auto` for a story.
     pub slicing: SlicingMode,
@@ -32,11 +32,8 @@ pub struct Planned {
     /// The keys a story waits for, `after` and `needs` as the dependency graph has them, epic
     /// prerequisites included; empty for an epic.
     pub waits_for: Vec<String>,
-    /// The repo-relative path whose latest commit tells who changed the item last: an epic's
-    /// folder, a story's file.
+    /// The repo-relative path that holds the item: an epic's folder, a story's file.
     pub scope: String,
-    /// The latest commit that touched `scope`; filled for epics only.
-    pub last_commit: Option<String>,
 }
 
 /// An item left out of the facts, and why.
@@ -209,16 +206,18 @@ impl Walk<'_> {
         if let Some(reason) = self.broken(&[&file.path, &breakdown]) {
             return self.skip_epic(Some(key), epic, reason);
         }
+        // Its file and `tickets.toml` by their bytes, its stories by the set of their paths: a
+        // story edited after it was queued is taken as it is (R-q) and sends no epic back.
         let mut files = vec![file.path.clone()];
         if self.root.join(&breakdown).is_file() {
             files.push(breakdown);
         }
-        files.extend(
-            epic.stories
-                .iter()
-                .filter_map(|s| s.file.as_ref().map(|f| f.path.clone())),
-        );
-        let hash = match content_hash(self.root, &files) {
+        let stories: Vec<String> = epic
+            .stories
+            .iter()
+            .filter_map(|s| s.file.as_ref().map(|f| f.path.clone()))
+            .collect();
+        let hash = match content_and_names_hash(self.root, &files, &stories) {
             Ok(hash) => hash,
             Err(e) => return self.skip_epic(Some(key), epic, e.to_string()),
         };
@@ -236,7 +235,6 @@ impl Walk<'_> {
             compliance: false,
             waits_for: Vec::new(),
             scope: epic.path.clone(),
-            last_commit: None,
         });
         for story in &epic.stories {
             self.story(component, settings, story, Some(key));
@@ -305,7 +303,6 @@ impl Walk<'_> {
             compliance: file.front.origin == Some(Origin::Compliance),
             waits_for,
             scope: file.path.clone(),
-            last_commit: None,
         });
     }
 }

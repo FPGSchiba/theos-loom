@@ -25,6 +25,7 @@ mod remote;
 mod repos;
 mod retry;
 mod review_slicing;
+mod slicing_seen;
 mod start;
 mod transition;
 

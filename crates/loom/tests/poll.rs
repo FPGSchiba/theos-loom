@@ -153,12 +153,13 @@ async fn an_epics_hash_covers_its_file_and_the_set_of_its_story_files() -> TestR
     world.push("docs: reword the epic")?;
     let reworded = poller.poll().await?;
     assert_ne!(find!(&base, "SH-1").hash, find!(&reworded, "SH-1").hash);
-    // A story's file does not change what the epic's file says, but the epic covers it.
+    // A story's text is the story's content, not the epic's: the epic covers the set of its
+    // stories, so rewording one sends no active epic back to intake (R-q).
     let text = world.read(ADD)?.replace("Add an item", "Put an item");
     world.write(ADD, &text)?;
     world.push("docs: reword a story")?;
     let story_changed = poller.poll().await?;
-    assert_ne!(
+    assert_eq!(
         find!(&reworded, "SH-1").hash,
         find!(&story_changed, "SH-1").hash
     );
@@ -192,35 +193,43 @@ async fn an_epics_hash_covers_its_tickets_toml() -> TestResult {
 }
 
 #[tokio::test]
-async fn an_epic_knows_the_commit_that_last_touched_its_folder() -> TestResult {
+async fn the_commits_that_change_an_epic_are_its_files_and_its_set_of_stories() -> TestResult {
     let world = Planning::new()?;
     let poller = poller(&world);
-    let first = poller.poll().await?;
-    let seed = first.head.clone();
-    assert_eq!(
-        find!(&first, "SH-1").last_commit.as_deref(),
-        Some(seed.as_str())
-    );
-    // A change elsewhere is not a change of the epic.
+    let seed = poller.poll().await?.head;
+    // A change elsewhere, and a story's text: neither is the epic's content (R-q).
     let text = world
         .read(WISHLIST)?
         .replace("Keep a wishlist", "Keep wishlists");
     world.write(WISHLIST, &text)?;
     world.push("docs: backlog")?;
-    let second = poller.poll().await?;
-    assert_eq!(
-        find!(&second, "SH-1").last_commit.as_deref(),
-        Some(seed.as_str())
-    );
     let text = world.read(ADD)?.replace("Add an item", "Put an item");
     world.write(ADD, &text)?;
-    let commit = world.push("docs: in the epic")?;
-    let third = poller.poll().await?;
+    world.push("docs: reword a story")?;
+    let head = poller.poll().await?.head;
     assert_eq!(
-        find!(&third, "SH-1").last_commit.as_deref(),
-        Some(commit.as_str())
+        poller.content_changes(&seed, &head, EPIC_DIR).await?,
+        Vec::<String>::new()
     );
-    assert_eq!(find!(&third, "SH-2").last_commit, None);
+    // The epic's own file, and a story added to it, are.
+    let text = world
+        .read(EPIC)?
+        .replace("A shopper adds items", "A shopper puts items");
+    world.write(EPIC, &text)?;
+    let reworded = world.push("docs: reword the epic")?;
+    let story = world.read(CLEAR)?;
+    world.write(
+        &format!("{EPIC_DIR}/tickets/story-empty.md"),
+        &story.replace("SH-4", "SH-9").replace("id: 3", "id: 4"),
+    )?;
+    let added = world.push("docs: a new story")?;
+    let head = poller.poll().await?.head;
+    assert_eq!(
+        poller.content_changes(&seed, &head, EPIC_DIR).await?,
+        [added, reworded]
+    );
+    assert!(poller.holds(&head, &seed).await?);
+    assert!(!poller.holds(&seed, &head).await?);
     Ok(())
 }
 

@@ -75,12 +75,58 @@ pub(super) async fn head(clone: &Path) -> Result<String, GitError> {
     run(Some(clone), &pinned(&["rev-parse", "HEAD"])).await
 }
 
-/// The latest commit that touched `path` (a file or folder), `None` when none did.
-pub(super) async fn last_commit(clone: &Path, path: &str) -> Result<Option<String>, GitError> {
-    let out = run(
+/// Whether `commit` is in the history of `head`.
+pub(super) async fn holds(clone: &Path, head: &str, commit: &str) -> bool {
+    run(
         Some(clone),
-        &pinned(&["log", "-1", "--format=%H", "HEAD", "--", path]),
+        &pinned(&["merge-base", "--is-ancestor", commit, head]),
+    )
+    .await
+    .is_ok()
+}
+
+/// The commits of `from..head` that change the content of the epic in folder `scope` (R-q): its
+/// own files and `tickets/tickets.toml` by any change, its stories by being added, removed or
+/// renamed. A story file edited in place is the story's content, not the epic's.
+pub(super) async fn content_changes(
+    clone: &Path,
+    from: &str,
+    head: &str,
+    scope: &str,
+) -> Result<Vec<String>, GitError> {
+    let range = format!("{from}..{head}");
+    let commits = run(
+        Some(clone),
+        &pinned(&["log", "--format=%H", &range, "--", scope]),
     )
     .await?;
-    Ok(Some(out).filter(|c| !c.is_empty()))
+    let stories = format!("{scope}/tickets/");
+    let breakdown = format!("{scope}/tickets/tickets.toml");
+    let mut changing = Vec::new();
+    for commit in commits.lines().filter(|c| !c.is_empty()) {
+        let changes = run(
+            Some(clone),
+            &pinned(&[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-status",
+                "-r",
+                commit,
+                "--",
+                scope,
+            ]),
+        )
+        .await?;
+        let content = changes.lines().any(|line| {
+            let mut fields = line.split('\t');
+            let status = fields.next().unwrap_or_default();
+            let path = fields.next().unwrap_or_default();
+            let story_text = status == "M" && path.starts_with(&stories) && path != breakdown;
+            !line.is_empty() && !story_text
+        });
+        if content {
+            changing.push(commit.to_owned());
+        }
+    }
+    Ok(changing)
 }

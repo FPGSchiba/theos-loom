@@ -618,6 +618,27 @@ async fn an_auto_epic_is_sliced_and_merged_by_loom_and_becomes_active() -> Res<(
     sb.drive(3).await?;
     assert_eq!(intakes(&sb, &epic).await?, 1);
     assert_eq!(runs_of(&sb, &epic).await?.len(), 1, "no second slicer run");
+    // Jann rewords one of its stories: the story's text is not the epic's content (R-q), so the
+    // active epic does not go back to intake.
+    let tickets = format!("{WITHOUT_STORIES}/tickets/");
+    let files = git(
+        &sb.l.rig.world.planning_remote,
+        &["ls-tree", "-r", "--name-only", "main", "--", &tickets],
+    )?;
+    let story_file = files
+        .lines()
+        .find(|f| f.contains("/story-"))
+        .ok_or("no story file")?;
+    sb.jann_edits(story_file, |text| {
+        format!("{text}\nOne more line by Jann.\n")
+    })?;
+    sb.drive(3).await?;
+    assert_eq!(
+        intakes(&sb, &epic).await?,
+        1,
+        "a story's text sent the epic back"
+    );
+    assert_eq!(sb.l.state(&epic).await?, "active");
     sb.finish().await
 }
 
@@ -664,6 +685,36 @@ async fn a_review_epic_waits_for_jann_and_becomes_active_after_his_merge() -> Re
     assert_eq!(runs_of(&sb, &epic).await?.len(), 1);
     assert_eq!(sb.l.gh_calls_of("pr merge")?.len(), 0);
     plan_check_of(&sb, "planning-main")?;
+    sb.finish().await
+}
+
+#[tokio::test]
+async fn janns_edit_of_an_epic_during_its_slicing_is_not_lost_behind_the_merge() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_REVIEW_EPIC).await?;
+    let epic = Sandbox::epic(REVIEW_EPIC, "sandbox-review");
+    sb.drive_until("the slicing PR", async |s| {
+        Ok(!prs_of(s, &epic).await?.is_empty())
+    })
+    .await?;
+    let number = prs_of(&sb, &epic).await?[0].number;
+
+    // While the PR waits, Jann changes the epic's own file on `main`, then merges the PR.
+    let epic_file = format!("{REVIEW}/initiative-review/tickets/epic-welcome/epic-welcome.md");
+    sb.jann_edits(&epic_file, |text| {
+        format!("{text}\nA new requirement by Jann.\n")
+    })?;
+    sb.jann_merges(number)?;
+    until_state(&sb, &epic, "active").await?;
+
+    // The merge is Loom's, the edit is Jann's: the epic goes back to intake for it.
+    sb.drive_until("a second intake", async |s| {
+        Ok(intakes(s, &epic).await? == 2)
+    })
+    .await?;
+    assert_eq!(
+        &history(&sb, &epic).await?[..3],
+        ["intake", "slicing", "active"]
+    );
     sb.finish().await
 }
 

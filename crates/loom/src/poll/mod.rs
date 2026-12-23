@@ -6,9 +6,9 @@
 //! `tokio` mutex for the whole fetch, read and hash: the second waits and then sees the first's
 //! result on the remote. Git runs through `loom_run::git` (T5).
 //!
-//! Loom's own slicing merge is not a change by Jann (R-o): [`Planned::last_commit`] names the
-//! latest commit that touched an epic's folder, and `facts::gather` compares it with the merge
-//! commits that `loom_store::verdicts` recorded when Loom merged a slicing PR.
+//! Loom's own slicing merge is not a change by Jann (R-o): when the merge is recorded, the step
+//! asks the poller which commits since the epic's intake changed its content
+//! ([`Poller::content_changes`]) and marks the new content seen when only Loom's merges did.
 
 mod git;
 pub(crate) mod hash;
@@ -16,7 +16,6 @@ mod items;
 
 use std::path::{Path, PathBuf};
 
-use loom_core::state::ItemKind;
 use loom_plan::ReadError;
 use loom_run::git::GitError;
 use thiserror::Error;
@@ -142,7 +141,7 @@ impl Poller {
             git::fetch_and_reset(&self.auth, clone, remote, branch).await?;
         }
         let head = git::head(clone).await?;
-        let (mut items, skipped) = {
+        let (items, skipped) = {
             let (clone, project) = (clone.clone(), project.clone());
             tokio::task::spawn_blocking(move || {
                 let repo = loom_plan::read(&clone)?;
@@ -150,9 +149,6 @@ impl Poller {
             })
             .await??
         };
-        for item in items.iter_mut().filter(|i| i.item.kind == ItemKind::Epic) {
-            item.last_commit = git::last_commit(clone, &item.scope).await?;
-        }
         for s in &skipped {
             tracing::warn!(key = ?s.key, path = %s.path, reason = %s.reason, "left out of the poll");
         }
@@ -161,5 +157,29 @@ impl Poller {
             items,
             skipped,
         })
+    }
+
+    /// Whether `head` (a commit a poll read) holds `commit` in its history.
+    ///
+    /// # Errors
+    /// None today; the signature leaves room for git failing in other ways than "no".
+    pub async fn holds(&self, head: &str, commit: &str) -> Result<bool, PollError> {
+        let _guard = self.lock.lock().await;
+        Ok(git::holds(&self.config.clone, head, commit).await)
+    }
+
+    /// The commits of `from..head` that changed the content of the epic in folder `scope` (R-q):
+    /// its files and its set of stories, not the text of a story.
+    ///
+    /// # Errors
+    /// [`PollError::Git`] when git fails (an unknown commit included).
+    pub async fn content_changes(
+        &self,
+        from: &str,
+        head: &str,
+        scope: &str,
+    ) -> Result<Vec<String>, PollError> {
+        let _guard = self.lock.lock().await;
+        Ok(git::content_changes(&self.config.clone, from, head, scope).await?)
     }
 }

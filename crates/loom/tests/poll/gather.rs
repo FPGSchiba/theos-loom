@@ -631,7 +631,7 @@ async fn an_epics_slicing_pull_request_carries_the_deciders_verdict_and_the_merg
 }
 
 #[tokio::test]
-async fn looms_own_slicing_merge_is_not_a_change_by_jann() -> TestResult {
+async fn a_storys_text_is_no_change_of_its_epic_and_the_epics_file_is() -> TestResult {
     let env = Env::new().await?;
     let seen = env.poller.poll().await?;
     env.stores
@@ -640,29 +640,15 @@ async fn looms_own_slicing_merge_is_not_a_change_by_jann() -> TestResult {
         .await?;
     assert!(!item!(&env.facts_of(&seen, &HashSet::new()).await?, "SH-1").changed);
 
-    // A commit into the epic's folder, which Loom records as its slicing merge.
+    // Jann rewords a story of the epic: the story changed, the epic did not (R-q).
     let text = env.world.read(ADD)?.replace("Add an item", "Put an item");
     env.world.write(ADD, &text)?;
-    let merge = env.world.push("feat(plan): slice the epic")?;
+    env.world.push("docs: reword a story")?;
     let facts = env.facts().await?;
-    assert!(
-        item!(&facts, "SH-1").changed,
-        "not recorded yet: a change by Jann"
-    );
-    env.stores
-        .verdicts
-        .record_slicing(REPO, 3, &SlicingVerdict::Approved)
-        .await?;
-    env.stores
-        .verdicts
-        .record_slicing_merge(REPO, 3, &merge)
-        .await?;
-    let facts = env.facts().await?;
-    assert!(!item!(&facts, "SH-1").changed, "Loom's own merge");
-    // The stories it brought have not been seen: they are changed.
+    assert!(!item!(&facts, "SH-1").changed);
     assert!(item!(&facts, "SH-2").changed);
 
-    // Jann's next commit into the folder is a change again.
+    // Jann's commit to the epic's own file is a change of the epic.
     let text = env
         .world
         .read(EPIC)?
