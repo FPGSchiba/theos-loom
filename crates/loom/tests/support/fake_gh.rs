@@ -65,8 +65,12 @@ fn record(args: &[String]) {
     let Ok(path) = std::env::var("FAKE_GH_LOG") else {
         return;
     };
+    // Under coverage the fake is an instrumented binary: LLVM's profile runtime sets
+    // `__LLVM_PROFILE_RT_*` in this process itself before `main`, so it is no variable the caller
+    // passed. Every other key is recorded as received.
     let mut keys: Vec<String> = std::env::vars_os()
         .map(|(k, _)| k.to_string_lossy().into_owned())
+        .filter(|k| !k.starts_with("__LLVM_PROFILE_RT_"))
         .collect();
     keys.sort();
     let line = json!({
