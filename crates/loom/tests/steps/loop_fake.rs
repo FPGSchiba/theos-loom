@@ -355,7 +355,9 @@ async fn a_refiner_that_fails_twice_blocks_the_story_naming_both_runs() -> Res<(
 #[tokio::test]
 async fn an_implementer_that_fails_once_is_retried_in_a_new_clone_and_passes() -> Res<()> {
     let sb = Sandbox::new(&ONLY_THE_STORY).await?;
-    sb.l.rig.script(&Sandbox::fail_first("implementer", 1))?;
+    // The first implementer pushes its branch and opens its PR, then fails.
+    sb.l.rig
+        .script(&json!({"fail_after_first": {"implementer": 1}}))?;
 
     until_state(&sb, &story(), "in-review").await?;
 
@@ -378,6 +380,32 @@ async fn an_implementer_that_fails_once_is_retried_in_a_new_clone_and_passes() -
     );
     clones_differ(&sb, &runs[1], &runs[2]);
     assert_eq!(prs_of(&sb, &story()).await?.len(), 1);
+    // The failed attempt's PR was closed with a comment naming its run (R-f).
+    let closes = sb.l.gh_calls_of("pr close")?;
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    let failed_pr = &closes[0][2];
+    let comment = closes[0]
+        .iter()
+        .skip_while(|a| *a != "--comment")
+        .nth(1)
+        .ok_or("no comment")?;
+    assert!(comment.contains(&runs[1].id.to_string()), "{comment}");
+    assert_eq!(sb.gh_pr(failed_pr.parse()?)?["state"], "CLOSED");
+    let open = prs_of(&sb, &story()).await?;
+    assert_ne!(open[0].number.to_string(), *failed_pr);
+    // The branch was reset to the refined commit with a lease: the failed attempt's commit is
+    // not in the story branch the retry pushed.
+    let failed_head = runs[1].head_commit.clone().ok_or("no head")?;
+    let branch = format!("refs/heads/story/{STORY}");
+    let reachable = git(&sb.component, &["branch", "--contains", &failed_head]);
+    assert!(
+        reachable
+            .as_deref()
+            .is_ok_and(|b| !b.contains(&format!("story/{STORY}"))),
+        "{reachable:?}"
+    );
+    let tip = git(&sb.component, &["rev-parse", &branch])?;
+    assert_eq!(Some(tip), runs[2].head_commit);
     sb.finish().await
 }
 

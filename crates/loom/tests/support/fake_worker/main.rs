@@ -95,10 +95,17 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         stream::result(true)?;
         return Ok(ExitCode::from(1));
     }
+    let fails_late = ctx.script.fails_after_first(&role.to_string())?;
     match role {
         Role::Refiner => refiner::run(&mut ctx)?,
         Role::Implementer => implementer::run(&mut ctx)?,
         Role::Slicer => slicer::run(&mut ctx)?,
+    }
+    if fails_late {
+        ctx.report.write()?;
+        stream::say("failing after the work, as scripted")?;
+        stream::result(true)?;
+        return Ok(ExitCode::from(1));
     }
     ctx.report.write()?;
     stream::result(false)?;
