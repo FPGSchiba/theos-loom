@@ -123,7 +123,7 @@ fn the_phrase_is_cut_at_punctuation_a_placeholder_or_a_single_capital() {
         ("You are doing IT work", "You are doing IT work"),
     ] {
         assert_eq!(
-            openings::opening_phrase(&template_text(first)).as_deref(),
+            openings::opening_phrase(&template_text(first), false).as_deref(),
             Some(phrase),
             "{first}"
         );
@@ -271,6 +271,24 @@ fn a_template_without_a_prompt_block_is_an_error() {
     let dir = kit_with("No fence in here.\n");
     let err = Openings::from_kit(dir.path()).unwrap_err();
     assert!(matches!(err, DispatchError::NoPrompt(_)), "{err}");
+}
+
+// AC: TU-04.6
+#[test]
+fn only_the_builder_check_may_have_a_block_without_a_prompt_line() {
+    // Every other template sends the text under its `prompt: |` line; without one it is an error.
+    let bare = "```\nYou are doing a bare thing\n```\n";
+    let dir = kit_with(bare);
+    let err = Openings::from_kit(dir.path()).unwrap_err();
+    assert!(
+        matches!(&err, DispatchError::NoPrompt(path) if path.ends_with("implementer-prompt.md")),
+        "{err}"
+    );
+    assert_eq!(
+        openings::opening_phrase(bare, true).as_deref(),
+        Some("You are doing a bare thing")
+    );
+    assert_eq!(openings::opening_phrase(bare, false), None);
 }
 
 fn git(dir: &Path, args: &[&str]) {

@@ -8,7 +8,8 @@
 //!
 //! 1. Take the first non-empty line under the block's `prompt: |` line (the text sent as the
 //!    tool's `prompt`; the `description:`, `model:` and `Subagent (...)` lines above it are never
-//!    sent), trimmed. A block without a `prompt: |` line, the builder check's, is the prompt itself.
+//!    sent), trimmed. Only the builder check's block has no `prompt: |` line: it is the prompt
+//!    itself. Any other template without one is an error.
 //! 2. Cut it at the first `:`, `.`, `,` or `;`, at the first word with a `[` (a placeholder the
 //!    controller replaces) and at the first word that is a single upper-case letter (the `N` of
 //!    "Task N"). Trim the rest.
@@ -105,8 +106,10 @@ impl Openings {
                 path: path.clone(),
                 source,
             })?;
+            let bare = template == Template::BuilderCheck;
             let phrase = normalise(
-                &opening_phrase(&text).ok_or_else(|| DispatchError::NoPrompt(path.clone()))?,
+                &opening_phrase(&text, bare)
+                    .ok_or_else(|| DispatchError::NoPrompt(path.clone()))?,
             );
             if phrase.split(' ').filter(|w| !w.is_empty()).count() < MIN_WORDS {
                 return Err(DispatchError::TooShort { path, phrase });
@@ -143,17 +146,18 @@ pub(super) fn normalise(text: &str) -> String {
         .join(" ")
 }
 
-/// Steps 1 and 2 of the rule; `None` when the file has no fenced block or the block has no
-/// non-empty line (under its `prompt: |` line, when it has one).
-pub(super) fn opening_phrase(text: &str) -> Option<String> {
+/// Steps 1 and 2 of the rule; `None` when the file has no fenced block, the block has no
+/// `prompt: |` line and `bare` (the builder check's block, which is the prompt itself) is not set,
+/// or the block has no non-empty line under it.
+pub(super) fn opening_phrase(text: &str, bare: bool) -> Option<String> {
     let mut lines = text.lines();
     lines.find(|line| line.trim_end() == "```")?;
     let block: Vec<&str> = lines.take_while(|line| line.trim_end() != "```").collect();
-    // A block without a `prompt: |` line (the builder check's) is the prompt itself.
-    let start = block
-        .iter()
-        .position(|line| line.trim() == "prompt: |")
-        .map_or(0, |at| at + 1);
+    let start = match block.iter().position(|line| line.trim() == "prompt: |") {
+        Some(at) => at + 1,
+        None if bare => 0,
+        None => return None,
+    };
     let first = block[start..]
         .iter()
         .map(|line| line.trim())
