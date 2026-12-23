@@ -130,14 +130,13 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
     store.call(run.id, &call).await.unwrap();
     store.call(run.id, &failed).await.unwrap();
     let end = RunEnd {
-        ended_at: at(1_100),
         stop_cause: StopCause::Failed { exit_code: Some(2) },
         verdict: Some(serde_json::json!({"passed": false})),
         cli_version: Some("2.0".into()),
         image_id: Some("img".into()),
         head_commit: Some("head".into()),
     };
-    store.end(run.id, &end).await.unwrap();
+    let ended = store.end(run.id, &end).await.unwrap().unwrap();
 
     assert_eq!(store.events(run.id).await.unwrap(), events);
     assert_eq!(store.calls(run.id).await.unwrap(), vec![call, failed]);
@@ -147,7 +146,9 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
     assert_eq!(row.role, Role::Implementer);
     assert_eq!(row.attempt, 1);
     assert_eq!(row.started_at, started);
-    assert_eq!(row.ended_at, Some(at(1_100)));
+    // Both times come from the database's clock.
+    assert_eq!(row.ended_at, Some(ended));
+    assert!(ended >= started);
     assert_eq!(row.stop_cause, Some(end.stop_cause));
     assert_eq!(row.verdict, end.verdict);
     assert_eq!(
@@ -214,7 +215,6 @@ async fn open_lists_runs_without_an_end() {
         .end(
             a.id,
             &RunEnd {
-                ended_at: at(1_500),
                 stop_cause: StopCause::Completed,
                 verdict: None,
                 cli_version: None,
@@ -273,7 +273,6 @@ fn is_corrupt(error: Option<loom_store::StoreError>, needle: &str) -> bool {
 
 fn end_completed() -> RunEnd {
     RunEnd {
-        ended_at: at(1),
         stop_cause: StopCause::Completed,
         verdict: None,
         cli_version: None,
@@ -404,7 +403,8 @@ async fn an_epic_run_reads_back_as_an_epic() {
     // `runs_of` is about stories only.
     assert_eq!(store.runs_of(PROJECT, "EP-1").await.unwrap(), vec![]);
     // Ending an unknown run is no error and ends nothing.
-    store.end(RunId::new(), &end_completed()).await.unwrap();
+    let ended = store.end(RunId::new(), &end_completed()).await.unwrap();
+    assert_eq!(ended, None);
     assert_eq!(store.open().await.unwrap().len(), 1);
     db.drop_db().await.unwrap();
 }
@@ -553,8 +553,7 @@ async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
     let store = RunStore::new(db.pool().clone());
     let run = new_run("ED-1");
     store.start(&run).await.unwrap();
-    let end = |seconds, stop_cause| RunEnd {
-        ended_at: at(seconds),
+    let end = |stop_cause| RunEnd {
         stop_cause,
         verdict: None,
         cli_version: None,
@@ -563,18 +562,23 @@ async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
     };
     assert!(!store.auth_failed_since(at(0)).await.unwrap());
     store
-        .end(
-            run.id,
-            &end(100, StopCause::RateLimited { resets_at: None }),
-        )
+        .end(run.id, &end(StopCause::RateLimited { resets_at: None }))
         .await
         .unwrap();
     assert!(!store.auth_failed_since(at(0)).await.unwrap());
-    store
-        .end(run.id, &end(100, StopCause::AuthFailed))
+    let ended = store
+        .end(run.id, &end(StopCause::AuthFailed))
+        .await
+        .unwrap()
+        .unwrap();
+    let second = Duration::seconds(1);
+    assert!(store.auth_failed_since(ended - second).await.unwrap());
+    assert!(!store.auth_failed_since(ended + second).await.unwrap());
+    // The end time is the database's, not the caller's.
+    let (now,): (OffsetDateTime,) = sqlx::query_as("select now()")
+        .fetch_one(db.pool())
         .await
         .unwrap();
-    assert!(store.auth_failed_since(at(50)).await.unwrap());
-    assert!(!store.auth_failed_since(at(101)).await.unwrap());
+    assert!(ended <= now);
     db.drop_db().await.unwrap();
 }

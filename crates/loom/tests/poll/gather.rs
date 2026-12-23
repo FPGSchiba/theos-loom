@@ -176,7 +176,6 @@ fn new_run(item: &ItemRef, role: Role, attempt: u8) -> NewRun {
 
 fn end(cause: StopCause, verdict: Option<&Report>) -> RunEnd {
     RunEnd {
-        ended_at: OffsetDateTime::now_utc(),
         stop_cause: cause,
         verdict: verdict.and_then(|r| serde_json::to_value(r).ok()),
         cli_version: None,
@@ -471,14 +470,19 @@ async fn a_run_that_ended_without_a_verdict_did_not_pass() -> TestResult {
 
 #[tokio::test]
 async fn auth_failed_counts_only_when_a_run_ended_so_since_the_server_started() -> TestResult {
-    let env = Env::new().await?;
+    let mut env = Env::new().await?;
     let target = story("SH-5");
     env.walk(&target, &[StoryState::Queued]).await?;
     let old = new_run(&target, Role::Refiner, 1);
     env.stores.runs.start(&old).await?;
-    let mut ended = end(StopCause::AuthFailed, None);
-    ended.ended_at = env.started - Duration::minutes(5);
-    env.stores.runs.end(old.id, &ended).await?;
+    let old_end = env
+        .stores
+        .runs
+        .end(old.id, &end(StopCause::AuthFailed, None))
+        .await?
+        .ok_or("no run")?;
+    // The server started after that run ended (both times by the database's clock).
+    env.started = old_end + Duration::microseconds(1);
     assert!(!env.facts().await?.auth_failed);
     let recent = new_run(&target, Role::Refiner, 1);
     env.stores.runs.start(&recent).await?;

@@ -32,7 +32,6 @@ use loom_run::workspace::run_dir;
 use loom_store::StoreError;
 use loom_store::runs::{DeciderCall, RunEnd, RunStore};
 use thiserror::Error;
-use time::OffsetDateTime;
 use tokio::sync::watch;
 
 use crate::verdict::{self, Evidence, PrView, Report};
@@ -285,7 +284,6 @@ where
             .end(
                 run,
                 &RunEnd {
-                    ended_at: OffsetDateTime::now_utc(),
                     stop_cause: cause.clone(),
                     verdict,
                     cli_version: seen.cli_version.clone(),

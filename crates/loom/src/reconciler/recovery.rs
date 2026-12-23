@@ -9,7 +9,6 @@ use loom_core::run::StopCause;
 use loom_run::config::RunConfig;
 use loom_run::workspace::Workspace;
 use loom_store::runs::{RunEnd, RunStore};
-use time::OffsetDateTime;
 
 use super::ReconcilerError;
 
@@ -47,7 +46,6 @@ pub(super) async fn recover(sweep: &Sweep, runs: &RunStore) -> Result<(), Reconc
         runs.end(
             run.id,
             &RunEnd {
-                ended_at: OffsetDateTime::now_utc(),
                 stop_cause: StopCause::Cancelled,
                 verdict: None,
                 cli_version: None,

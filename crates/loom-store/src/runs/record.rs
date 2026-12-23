@@ -34,11 +34,9 @@ pub struct NewRun {
     pub inputs: RunInputs,
 }
 
-/// What is known when a run ends.
+/// What is known when a run ends. Its end time is the database's clock, as its start is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunEnd {
-    /// When it ended.
-    pub ended_at: OffsetDateTime,
     /// Why it ended.
     pub stop_cause: StopCause,
     /// The verdict's report, as JSON.
@@ -195,25 +193,30 @@ impl RunStore {
         Ok(started_at)
     }
 
-    /// Records how a run ended.
+    /// Records how a run ended and returns its end time, taken from the database clock like
+    /// [`RunStore::start`]'s, so that [`RunStore::auth_failed_since`] compares times of one clock.
+    /// An unknown run ends nothing and gives `None`.
     ///
     /// # Errors
     /// Database errors.
-    pub async fn end(&self, run: RunId, end: &RunEnd) -> Result<(), StoreError> {
-        sqlx::query(
-            "update runs set ended_at = $2, stop_cause = $3, verdict = $4, cli_version = $5, \
-             image_id = $6, head_commit = $7 where id = $1",
+    pub async fn end(
+        &self,
+        run: RunId,
+        end: &RunEnd,
+    ) -> Result<Option<OffsetDateTime>, StoreError> {
+        let ended: Option<(OffsetDateTime,)> = sqlx::query_as(
+            "update runs set ended_at = now(), stop_cause = $2, verdict = $3, cli_version = $4, \
+             image_id = $5, head_commit = $6 where id = $1 returning ended_at",
         )
         .bind(run.0)
-        .bind(end.ended_at)
         .bind(Json(&end.stop_cause))
         .bind(&end.verdict)
         .bind(&end.cli_version)
         .bind(&end.image_id)
         .bind(&end.head_commit)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(())
+        Ok(ended.map(|(ended_at,)| ended_at))
     }
 
     /// Marks an ended run as interrupted: its work was lost with its clone in a restart (R-e).

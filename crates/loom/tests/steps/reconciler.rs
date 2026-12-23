@@ -21,10 +21,9 @@ use loom_core::decider::BoxFuture;
 use loom_core::kit::{BRIEF_FORMAT, Brief, PLAN_ROOT, Role};
 use loom_core::reconcile::Step;
 use loom_core::run::{RunId, StopCause};
-use loom_core::state::{ItemRef, StoryState, Target};
+use loom_core::state::{EpicState, ItemRef, StoryState, Target};
 use loom_run::config::RunConfig;
 use loom_store::runs::{NewRun, RunEnd, RunInputs};
-use time::OffsetDateTime;
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -353,7 +352,6 @@ async fn a_pass_after_an_auth_failed_run_starts_no_run() -> Res<()> {
         .end(
             run.id,
             &RunEnd {
-                ended_at: OffsetDateTime::now_utc() + time::Duration::hours(1),
                 stop_cause: StopCause::AuthFailed,
                 verdict: None,
                 cli_version: None,
@@ -408,6 +406,27 @@ async fn a_shutdown_gives_a_step_in_progress_its_grace_and_returns() -> Res<()> 
 #[tokio::test]
 async fn a_trigger_wakes_the_loop_for_a_pass_on_the_last_poll() -> Res<()> {
     let l = Loop::new().await?;
+    // The epic is active and its content seen, so the loop never queues the story on its own and
+    // the test's move of it races no step of the loop's.
+    l.seed(
+        &l.epic(),
+        &[
+            Target::Epic(EpicState::Intake),
+            Target::Epic(EpicState::Active),
+        ],
+    )
+    .await?;
+    let poll = l.deps.poller.poll().await?;
+    let epic = poll
+        .items
+        .iter()
+        .find(|p| p.item.key == l.epic().key)
+        .ok_or("no epic")?;
+    l.deps
+        .stores
+        .seen
+        .set("shop", &epic.item.key, &epic.hash)
+        .await?;
     let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
@@ -419,7 +438,8 @@ async fn a_trigger_wakes_the_loop_for_a_pass_on_the_last_poll() -> Res<()> {
     assert_eq!(l.runs(&l.story()).await?.len(), 0);
 
     // The story is queued behind the loop's back, and a trigger is all the loop gets.
-    l.queued().await?;
+    l.seed(&l.story(), &[Target::Story(StoryState::Queued)])
+        .await?;
     rec.trigger();
 
     eventually("the refiner to start", || async {
