@@ -16,9 +16,12 @@
 //! The checks are synchronous, so everything that needs GitHub or an export is loaded first, by the
 //! async builders ([`CapturedView::with_pr`], [`CapturedView::with_pushed_tip`],
 //! [`CapturedView::with_plan_tree`]); a fact never loaded is [`CheckError::NotLoaded`], not a
-//! default. The git reads go through [`InspectRepo`]'s capped git and block on the process, so a
-//! check on this view is called outside the async executor's hot path (a git read takes
-//! milliseconds).
+//! default.
+//!
+//! **This view blocks.** Every read runs a `git` subprocess and waits for it
+//! ([`InspectRepo`]'s capped git, `run_capped_blocking`), so a check on it must run on a blocking
+//! thread (`tokio::task::spawn_blocking`), never directly on an async executor thread. The
+//! verdict's driver (C6) does that.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -75,7 +78,16 @@ impl CapturedView {
     /// The view of the run whose refs `refs` (from [`InspectRepo::fetch_bundle`]) are in `repo`
     /// and whose capture folder is `capture`, with the server's caps (`[capture]`).
     #[must_use]
+    ///
+    /// # Panics
+    /// When `caps.max_document_bytes` is over the data cap of Loom's git
+    /// ([`crate::inspect::BUNDLE_DATA_BYTES`]): a document that size could not be read, so the
+    /// configuration is wrong and the intended cap message would never show.
     pub fn new(repo: InspectRepo, refs: RunRefs, capture: Capture, caps: ViewCaps) -> Self {
+        assert!(
+            caps.max_document_bytes <= crate::inspect::BUNDLE_DATA_BYTES,
+            "max_document_bytes is over the data cap of Loom's git"
+        );
         Self {
             repo,
             refs,
@@ -178,12 +190,22 @@ impl RepoView for CapturedView {
     fn blob_at(&self, rev: Rev, path: &str) -> Result<Option<Vec<u8>>, CheckError> {
         validate_repo_path(path)?;
         let object = format!("{}:{path}", self.sha(rev));
-        // A path that is no blob of that commit is a missing file, whatever git says why; a git that
-        // did not run or ran out of time is an error.
-        match self.repo.git_read(&["cat-file", "-t", &object]) {
-            Ok(kind) if String::from_utf8_lossy(&kind).trim() == "blob" => {}
-            Ok(_) | Err(GitError::Failed { .. }) => return Ok(None),
+        // `rev-parse --verify --quiet` exits 1, silently, only for a path that is not in the tree;
+        // any other failure (a damaged repository, a timeout) is a git error, not a missing file.
+        match self
+            .repo
+            .git_read(&["rev-parse", "--verify", "--quiet", &object])
+        {
+            Ok(_) => {}
+            Err(GitError::Failed { status, stderr, .. })
+                if status.code() == Some(1) && stderr.is_empty() =>
+            {
+                return Ok(None);
+            }
             Err(error) => return Err(CheckError::Git(error.to_string())),
+        }
+        if self.git(&["cat-file", "-t", &object])? != "blob" {
+            return Ok(None);
         }
         let size = self.git(&["cat-file", "-s", &object])?;
         if !size

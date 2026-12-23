@@ -80,6 +80,18 @@ impl<'a> CloneView<'a> {
         Ok(Some(bytes))
     }
 
+    /// The bytes of the blob `object`, as git stores them.
+    fn head_bytes(&self, object: &str) -> Result<Vec<u8>, CheckError> {
+        let args = [
+            "cat-file".as_ref(),
+            "blob".as_ref(),
+            std::ffi::OsStr::new(object),
+        ];
+        let out = crate::clone_git::run_bytes(&self.dir, &args)
+            .map_err(|e| CheckError::Git(e.to_string()))?;
+        Ok(out)
+    }
+
     /// The file `path` at `HEAD`.
     fn head_file(&self, path: &str) -> Result<Option<Vec<u8>>, CheckError> {
         safe_path::relative(path)?;
@@ -94,8 +106,7 @@ impl<'a> CloneView<'a> {
             .parse::<u64>()
             .is_ok_and(|n| n <= self.max_document_bytes)
         {
-            let blob = git::run_ok(&self.dir, &["cat-file", "blob", &object])?;
-            return Ok(Some(blob.into_bytes()));
+            return self.head_bytes(&object).map(Some);
         }
         Err(self.too_big(path))
     }

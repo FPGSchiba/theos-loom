@@ -677,6 +677,23 @@ async fn a_snapshot_whose_parent_is_not_head_is_refused() {
 }
 
 #[tokio::test]
+async fn a_manifest_head_at_the_base_with_a_snapshot_on_another_commit_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    // The manifest says nothing was committed (head == base), but the snapshot sits on a commit
+    // that is not the base: no head ref is in the bundle, and none may be made up.
+    let other = world.commit_on(&world.base, "b.txt");
+    let snapshot = world.commit_on(&other, "c.txt");
+    let base = world.base.clone();
+    let capture = world.capture(run, &[("refs/loom/snapshot", &snapshot)], &base, &snapshot);
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("parents"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
 async fn a_head_that_does_not_descend_from_the_base_is_refused() {
     let world = World::new().await;
     let run = RunId::new();

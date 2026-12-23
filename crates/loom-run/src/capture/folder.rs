@@ -185,7 +185,8 @@ mod portable {
                 if meta.file_type().is_symlink() {
                     return Err(invalid(format!("{rel} goes through a link")));
                 }
-                if last && !meta.is_file() {
+                // A file where a folder belongs, or a folder or odd file at the end.
+                if (last && !meta.is_file()) || (!last && !meta.is_dir()) {
                     return Err(invalid(format!("{rel} is not a regular file")));
                 }
             }

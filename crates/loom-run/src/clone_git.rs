@@ -306,6 +306,29 @@ pub fn run_ok(
     }
 }
 
+/// Like [`run_ok`], but stdout as the bytes git wrote, for a blob that is not text.
+///
+/// # Errors
+/// [`GitError`].
+pub fn run_bytes(work: &Path, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
+    let out = in_clone(work)?
+        .args(args)
+        .output()
+        .map_err(|source| GitError::Spawn {
+            command: display(args),
+            source,
+        })?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(GitError::Failed {
+            command: display(args),
+            status: out.status,
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        })
+    }
+}
+
 /// [`run_ok`] for an async caller, with `&str` arguments; trimmed stdout.
 ///
 /// # Errors
