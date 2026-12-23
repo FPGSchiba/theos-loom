@@ -55,7 +55,7 @@ Fork PRs: #2 (kit 1.1.0), #3 (kit 1.2.0), both merged by Jann; gate PR #48 merge
 | Tokens (in / out) | Process 1 (23 Dec 2026, round 1 and its fix wave, decision 0058): Opus 5.5 934 in / 308.8k out (92.7M cache read, 1.4M cache write); Haiku 5.5 199.0k in / 19.4k out |
 | Cost (API-equivalent) | Process 1: $32.20 (Opus $32.17, Haiku $0.03) |
 | Wall time | Process 1: 1 h 18 min (API 49 min), 23 Dec 2026 |
-| CI green on first push | |
+| CI green on first push | no: after round 1's fixes, `coverage` failed (the instrumented fake `gh` saw its own `__LLVM_PROFILE_RT_*` variable; fixed in the fake's recorder) and `commit-msg` failed on three fix commits whose summary started upper-case. The fix subagent had reported `commit-msg` as passing; it was not. With Jann's approval (23 Dec 2026) the three messages were reworded (`filter-branch --msg-filter`, trees identical) and pushed with `--force-with-lease` |
 
 ## Verdict
 
