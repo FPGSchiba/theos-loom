@@ -63,3 +63,9 @@ After each step, record its tokens and API-equivalent cost and the wall time. In
 session, take them from `/cost` or the session's usage display. In a headless run
 (`claude -p --output-format json`), take `total_cost_usd` and the token counts from the result.
 If a number isn't available, write `n/a` and why. Never guess.
+
+`/cost` covers only the session's current process; a step that spans several days runs in several
+processes, and each one's usage is lost when it ends. So whenever work stops (Jann ends the day,
+pauses, or the step ends), before anything else: ask Jann to run `/cost` and paste it, add that
+process's numbers to the step's row in the trial record (one line per process, with the date and
+wall time), and commit it. The step's totals are the sum.
