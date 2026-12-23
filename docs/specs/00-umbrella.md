@@ -982,7 +982,9 @@ settings included, without waiting for a story (decision 0035). Cost forecasts p
 epic before it starts. A proper installation: Loom installed as a Linux service by a script, and
 updating itself when Jann approves an update or at times he configures (times he set count as his
 trigger, which would change TU-19.3 when this is planned; P19 ships a container image and a
-compose file meanwhile).
+compose file meanwhile). Short-lived per-run credentials for workers, for example installation tokens of a
+worker-only GitHub App scoped to one repository for one hour, instead of a long-lived token (which
+would change T4's identity: commits as the App, not as Jann; decision 0059).
 
 ---
 
