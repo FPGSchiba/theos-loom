@@ -74,6 +74,12 @@ while answering Jann.
 | A2 | Approve the addendum (spec §10 with §10.10, plan Part C). | Approved ("Yes please"). | – |
 | A1 | The worker's long-lived token outlives its verdict: limit it on GitHub now (A: `--match-head-commit`, an R3 ruleset; per-run credentials later), or per-run tokens from a worker App now (B)? | A ("Sounds enough for now"). PR #54. | 0059 |
 
+Usage of this refine step (one process, `/cost`): $13.27 API-equivalent; claude-opus-5-5 262 in,
+113.2k out, 26.6M cache read, 832.4k cache write ($13.21); claude-haiku-5-5 182.7k in, 15.6k out,
+3 web searches ($0.0561); 22 min 24 s API, 1 h 12 min 54 s wall. The same process also ran, before
+this step, the P05 refinement follow-ups of 3–22 Dec (PRs #44–#47, #46's test fix, the P07/P10
+answers), whose earlier processes weren't recorded.
+
 ## Verdict
 
 - **Would Jann have merged it as is?** yes / with changes / no
