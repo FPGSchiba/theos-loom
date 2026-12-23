@@ -364,6 +364,21 @@ fn a_changed_ready_epic_goes_back_to_intake() {
 }
 
 #[test]
+fn a_changed_blocked_epic_goes_to_intake_whatever_state_it_left() {
+    for from in [EpicWork::Intake, EpicWork::Slicing, EpicWork::Active] {
+        let status = EpicStatus::Blocked { from };
+        let e = epic("E").epic_at(status).with(|i| i.changed = true);
+        assert_eq!(steps(vec![e]), vec![intake("E")], "{from:?}");
+        // The state machine allows the move the intake step makes.
+        assert_eq!(
+            EpicStatus::next(Some(status), EpicState::Intake),
+            Ok(EpicStatus::Intake),
+            "{from:?}"
+        );
+    }
+}
+
+#[test]
 fn an_active_epic_whose_stories_all_merged_is_done() {
     let e = epic("E").epic_at(EpicStatus::Active);
     let s1 = story("S1", "E").story_at(StoryStatus::Merged);
