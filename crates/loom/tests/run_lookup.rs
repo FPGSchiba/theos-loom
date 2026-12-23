@@ -48,6 +48,7 @@ fn run(role: Role) -> NewRun {
                 decider_tool: "t".into(),
             },
             mounts: vec![],
+            plan_files: Vec::new(),
         },
     }
 }

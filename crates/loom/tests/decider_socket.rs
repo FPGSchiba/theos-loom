@@ -74,6 +74,7 @@ fn new_run(id: RunId) -> NewRun {
             prompt: String::new(),
             brief: brief(id),
             mounts: vec![],
+            plan_files: Vec::new(),
         },
     }
 }

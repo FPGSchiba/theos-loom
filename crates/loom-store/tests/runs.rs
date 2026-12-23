@@ -40,6 +40,7 @@ fn inputs(run: RunId) -> RunInputs {
             decider_tool: "mcp__loom__ask_decider".into(),
         },
         mounts: vec![("/plan/story.md".into(), "ab12".into())],
+        plan_files: vec![("story.md".into(), "cd34".into())],
     }
 }
 

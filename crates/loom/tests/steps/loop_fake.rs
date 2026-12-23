@@ -477,20 +477,39 @@ async fn the_implementer_holds_nothing_of_the_refiners_messages() -> Res<()> {
     assert!(plan_hash(implementer).is_some());
     assert_ne!(plan_hash(implementer), plan_hash(refiner));
 
-    // Its mounts are the story and the directives: the last run's report lists the files of
-    // its planning copy.
-    let report = sb.l.rig.report()?;
-    assert_eq!(report["role"], "implementer");
-    let files: Vec<String> = serde_json::from_value(report["plan_files"].clone())?;
+    // Its planning copy is the story and the directives only, as its run record says (the
+    // files Loom copied, each with its hash), not as the worker reports it.
+    let files = &implementer.inputs.plan_files;
     assert_ne!(files.len(), 0);
-    for file in &files {
+    for (file, hash) in files {
         assert!(
             file.ends_with("story-greet-by-name.md") || file.contains("directives/"),
             "{file} is neither the story nor a directive"
         );
+        assert_eq!(hash.len(), 64, "{file}");
     }
-    assert!(files.iter().any(|f| f.ends_with("story-greet-by-name.md")));
-    assert!(files.iter().any(|f| f.contains("directives/")));
+    assert!(
+        files
+            .iter()
+            .any(|(f, _)| f.ends_with("story-greet-by-name.md"))
+    );
+    assert!(files.iter().any(|(f, _)| f.contains("directives/")));
+    // The refiner read more (its epic, at least); the story it read is the same file.
+    let refiner_files = &refiner.inputs.plan_files;
+    assert!(refiner_files.len() > files.len(), "{refiner_files:?}");
+    let story_of = |files: &[(String, String)]| {
+        files
+            .iter()
+            .find(|(f, _)| f.ends_with("story-greet-by-name.md"))
+            .cloned()
+    };
+    assert_eq!(story_of(refiner_files), story_of(files));
+    // The worker saw the same files Loom recorded.
+    let report = sb.l.rig.report()?;
+    assert_eq!(report["role"], "implementer");
+    let seen: BTreeSet<String> = serde_json::from_value(report["plan_files"].clone())?;
+    let recorded: BTreeSet<String> = files.iter().map(|(f, _)| f.clone()).collect();
+    assert_eq!(seen, recorded);
 
     // Its raw stream holds none of the refiner's message ids or its session.
     for stream in [StreamKind::Stdout, StreamKind::Stderr] {

@@ -147,6 +147,7 @@ impl Shared {
         let run = ctx.run;
         let repo = loom_plan::read(&plan.planning).map_err(at("cannot read the planning repo"))?;
         let mut mounts = Vec::new();
+        let mut plan_files = Vec::new();
         let mut brief = if plan.role == Role::Slicer {
             loom_run::provision::provision(&ctx.workspace, &ctx.kit)
                 .map_err(at("cannot provision the kit"))?;
@@ -157,9 +158,10 @@ impl Shared {
             runs.push(run);
             let brief = loom_plan::brief::for_story(&repo, &plan.item.key, plan.role, run, runs)
                 .map_err(at("cannot build the brief"))?;
-            let hash = plan_copy::build(&repo, plan.role, &plan.item.key, &layout.plan_host)
+            let copy = plan_copy::build(&repo, plan.role, &plan.item.key, &layout.plan_host)
                 .map_err(at("cannot make the planning copy"))?;
-            mounts.push((loom_core::kit::PLAN_ROOT.to_owned(), hash));
+            mounts.push((loom_core::kit::PLAN_ROOT.to_owned(), copy.hash));
+            plan_files = copy.files;
             brief
         };
         brief.plan_root.clone_from(&layout.plan_seen);
@@ -180,6 +182,7 @@ impl Shared {
             prompt: prompt(plan),
             brief: brief.clone(),
             mounts,
+            plan_files,
         };
         Ok((brief, inputs))
     }

@@ -408,6 +408,7 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
 // AC: TU-05.1
 // AC: TU-05.2
 // AC: TU-05.3
+// AC: TU-05.5
 // AC: TU-05.6
 #[ignore = "needs a Claude login, Podman, network and the GitHub sandbox repos; spends usage; run by hand (decision 0044)"]
 #[tokio::test]
@@ -454,6 +455,7 @@ async fn live() -> Res<()> {
     clone(WORKER_VAR, COMPONENT_SLUG, &format!("story/{STORY}"), &work).await?;
     assert_contract(stores, &pr, &work).await?;
     assert_decider(stores, &work).await?;
+    assert_separate_runs(stores).await?;
     assert_slicing(stores, tmp.path()).await?;
     db.drop_db().await?;
     Ok(())
@@ -547,6 +549,46 @@ async fn assert_contract(stores: &Stores, pr: &(u64, Value), work: &Path) -> Res
             .iter()
             .map(|c| c.id.clone())
             .collect::<BTreeSet<_>>()
+    );
+    Ok(())
+}
+
+/// TU-05.5, from the run records: the implementer is a run of its own, its prompt and brief hold
+/// nothing of the refiner's, and the files Loom copied into its planning copy are the story and
+/// the directives only, while the refiner's held more.
+async fn assert_separate_runs(stores: &Stores) -> Res<()> {
+    let runs = stores.runs.runs_of(PROJECT, STORY).await?;
+    let refiner = runs.first().ok_or("no refiner run")?;
+    let implementer = runs.last().ok_or("no implementer run")?;
+    assert_eq!(
+        (refiner.role, implementer.role),
+        (Role::Refiner, Role::Implementer)
+    );
+    assert_ne!(refiner.id, implementer.id);
+    let given = format!(
+        "{}\n{}",
+        implementer.inputs.prompt,
+        serde_json::to_string(&implementer.inputs.brief)?
+    );
+    assert!(!given.contains(&refiner.inputs.prompt), "{given}");
+    let files = &implementer.inputs.plan_files;
+    assert!(
+        files
+            .iter()
+            .any(|(f, _)| f.ends_with("story-greet-by-name.md")),
+        "{files:?}"
+    );
+    for (file, hash) in files {
+        assert!(
+            file.ends_with("story-greet-by-name.md") || file.contains("directives/"),
+            "{file} is neither the story nor a directive"
+        );
+        assert_eq!(hash.len(), 64, "{file}");
+    }
+    assert!(
+        refiner.inputs.plan_files.len() > files.len(),
+        "{:?}",
+        refiner.inputs.plan_files
     );
     Ok(())
 }

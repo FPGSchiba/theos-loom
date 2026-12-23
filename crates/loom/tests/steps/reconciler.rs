@@ -142,6 +142,7 @@ fn new_run(item: &ItemRef, role: Role, attempt: u8) -> NewRun {
                 decider_tool: "mcp__loom__ask_decider".into(),
             },
             mounts: Vec::new(),
+            plan_files: Vec::new(),
         },
     }
 }

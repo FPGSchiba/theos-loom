@@ -21,23 +21,46 @@ pub(super) enum PlanCopyError {
     Hash(#[from] std::io::Error),
 }
 
-/// Copies what `role` may read for the story `key` from `repo` into `dest` and returns the
-/// sha256 of the copy. A copy that failed half-way is removed (B6: `copy_into` may leave one).
+/// A planning copy as it was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlanCopy {
+    /// The sha256 of the whole copy.
+    pub hash: String,
+    /// Each file of the copy, by its path under the copy, with the sha256 of that file.
+    pub files: Vec<(String, String)>,
+}
+
+/// Copies what `role` may read for the story `key` from `repo` into `dest` and returns what it
+/// copied. A copy that failed half-way is removed (B6: `copy_into` may leave one).
 pub(super) fn build(
     repo: &PlanningRepo,
     role: Role,
     key: &str,
     dest: &Path,
-) -> Result<String, PlanCopyError> {
+) -> Result<PlanCopy, PlanCopyError> {
     let result = files_for(repo, role, key)
         .map_err(PlanCopyError::from)
         .and_then(|files| {
             copy_into(&repo.root, &files, dest)?;
-            let names: Vec<String> = files
+            let mut names: Vec<String> = files
                 .iter()
                 .map(|f| f.to_string_lossy().replace('\\', "/"))
                 .collect();
-            Ok(content_hash(dest, &names)?)
+            names.sort();
+            names.dedup();
+            let files = names
+                .iter()
+                .map(|name| {
+                    Ok((
+                        name.clone(),
+                        content_hash(dest, std::slice::from_ref(name))?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, std::io::Error>>()?;
+            Ok(PlanCopy {
+                hash: content_hash(dest, &names)?,
+                files,
+            })
         });
     if result.is_err() {
         discard(dest);

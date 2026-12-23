@@ -25,6 +25,11 @@ pub struct RunInputs {
     pub brief: Brief,
     /// The mounts: container path and sha256 of the content.
     pub mounts: Vec<(String, String)>,
+    /// The files of the run's planning copy: path under the copy and sha256 of the file (TU-05.5:
+    /// what the run could read, verified from its record). Empty for a slicer, which works in a
+    /// clone of the planning repo instead.
+    #[serde(default)]
+    pub plan_files: Vec<(String, String)>,
 }
 
 /// One call of the worker's `ask_decider` tool, with its answer.
