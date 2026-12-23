@@ -99,7 +99,6 @@ async fn answers_every_question_with_the_constant() {
     assert_eq!(reply.decided_by, DecidedBy::StandIn);
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn approves_a_design_when_nothing_important_is_left() {
     let work = clone_with_check(Some("Fine. Nothing Important Left.")).expect("clone");
@@ -114,7 +113,6 @@ async fn approves_a_design_when_nothing_important_is_left() {
     assert_eq!(reply.decided_by, DecidedBy::StandIn);
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn returns_a_design_with_the_builders_questions() {
     let work = clone_with_check(Some("Gaps:\nWhat about errors?\nWho owns the cache?\nok"))
@@ -130,7 +128,6 @@ async fn returns_a_design_with_the_builders_questions() {
     assert_eq!(reply.reasons, ["What about errors?", "Who owns the cache?"]);
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn returns_a_design_without_a_builder_check() {
     let work = clone_with_check(None).expect("clone");
@@ -146,7 +143,6 @@ async fn returns_a_design_without_a_builder_check() {
     assert!(reply.reasons[0].contains("builder check"));
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn design_approval_without_a_clone_fails() {
     let err = StandIn::default()
@@ -159,7 +155,6 @@ async fn design_approval_without_a_clone_fails() {
     assert!(matches!(err, DeciderError::Failed(_)));
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn approves_a_plan_only_after_the_runs_design() {
     let work = clone_with_check(Some("nothing important left")).expect("clone");
@@ -184,7 +179,6 @@ async fn approves_a_plan_only_after_the_runs_design() {
     assert_eq!(after.outcome, Outcome::Approved);
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn a_design_named_like_a_planner_is_still_the_design() {
     let work = clone_with_check(Some("nothing important left")).expect("clone");
@@ -210,7 +204,6 @@ async fn a_design_named_like_a_planner_is_still_the_design() {
     assert_eq!(reply.outcome, Outcome::Approved);
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn an_unknown_document_is_returned() {
     let work = clone_with_check(Some("nothing important left")).expect("clone");
@@ -225,7 +218,7 @@ async fn an_unknown_document_is_returned() {
     assert!(reply.reasons[0].contains("docs/other.md"));
 }
 
-// AC: TU-05.1
+// AC: TU-05.6
 #[tokio::test]
 async fn slicing_follows_the_plan_check() {
     let decider = StandIn::default();
@@ -247,7 +240,6 @@ async fn slicing_follows_the_plan_check() {
     ));
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn both_intakes_accept() {
     let decider = StandIn::default();

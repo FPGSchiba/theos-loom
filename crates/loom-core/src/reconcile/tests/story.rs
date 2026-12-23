@@ -32,7 +32,6 @@ fn a_queued_story_free_to_start_gets_its_refiner() {
     assert_eq!(steps(vec![s]), vec![start("S1", Role::Refiner, 1)]);
 }
 
-// AC: TU-05.1
 #[test]
 fn a_queued_story_waits_for_its_dependencies() {
     let s = story("S1", "E")
@@ -41,7 +40,6 @@ fn a_queued_story_waits_for_its_dependencies() {
     assert_eq!(steps(vec![s]), vec![]);
 }
 
-// AC: TU-05.1
 #[test]
 fn a_queued_story_waits_while_its_component_may_not_start_it() {
     let paused = story("S1", "E")
@@ -56,7 +54,6 @@ fn a_queued_story_waits_while_its_component_may_not_start_it() {
     assert_eq!(steps(vec![compliance]), vec![start("S1", Role::Refiner, 1)]);
 }
 
-// AC: TU-05.1
 #[test]
 fn max_runs_counts_running_runs_and_the_starts_of_this_pass() {
     let a = story("S1", "E").story_at(StoryStatus::Queued);
@@ -77,7 +74,6 @@ fn max_runs_counts_running_runs_and_the_starts_of_this_pass() {
     );
 }
 
-// AC: TU-05.1
 #[test]
 fn a_paused_or_dropped_story_gets_no_run() {
     for mark in [Mark::Paused, Mark::Dropped] {
@@ -197,7 +193,6 @@ fn a_refiner_that_needed_its_retry_leaves_the_implementer_one_retry() {
     );
 }
 
-// AC: TU-05.4
 #[test]
 fn a_retry_waits_for_a_free_slot_and_a_component_that_may_start() {
     let s = story("S1", "E").story_at(StoryStatus::Refining).run(
@@ -236,7 +231,6 @@ fn a_rate_limited_run_starts_again_with_its_attempt_once_the_limit_resets() {
     );
 }
 
-// AC: TU-05.4
 #[test]
 fn no_run_of_any_item_starts_before_the_account_s_rate_limit_resets() {
     let limited = story("S1", "E").story_at(StoryStatus::Refining).run(

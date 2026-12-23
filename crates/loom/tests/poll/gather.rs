@@ -504,7 +504,6 @@ async fn auth_failed_counts_only_when_a_run_ended_so_since_the_server_started() 
     env.finish().await
 }
 
-// AC: TU-05.4
 #[tokio::test]
 async fn the_latest_rate_limit_holds_back_every_run_until_it_resets() -> TestResult {
     let env = Env::new().await?;

@@ -57,7 +57,6 @@ fn config_of(name: &str) -> Res<Config> {
     )?)?)
 }
 
-// AC: TU-05.1
 #[test]
 fn the_config_reads_every_key() -> Res<()> {
     let config = config_of("full.toml")?;
@@ -173,7 +172,6 @@ fn bad_values_are_errors() -> Res<()> {
     Ok(())
 }
 
-// AC: TU-05.1
 #[test]
 fn a_secret_is_never_in_debug_or_an_error() -> Res<()> {
     // The file holds names. A value written where a name belongs is refused without being said.
@@ -274,7 +272,6 @@ fn serve_needs_the_config_flag() -> Res<()> {
     Ok(())
 }
 
-// AC: TU-05.1
 #[test]
 fn without_the_apps_id_and_key_the_server_stops_with_p06s_error() -> Res<()> {
     let config = config_of("no-decider.toml")?;
@@ -364,7 +361,6 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) -> Res<()> {
     Err(format!("timed out waiting for {what}").into())
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn the_composition_runs_all_four_tasks_and_stops_on_cancel() -> Res<()> {
     let tmp = tempfile::tempdir()?;
@@ -468,7 +464,6 @@ async fn a_planning_url_without_owner_and_repo_is_refused_at_assembly() -> Res<(
     Ok(())
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn sigterm_and_sigint_cancel_the_server() -> Res<()> {
     for signal in ["-TERM", "-INT"] {
@@ -596,7 +591,6 @@ fn no_token() -> GitAuth {
     GitAuth::with_token_var("SHOP_PLANNING_TOKEN").with_env_source(|_| None)
 }
 
-// AC: TU-05.1
 #[tokio::test]
 async fn the_poller_and_the_state_sync_sign_in_with_the_planning_token() -> Res<()> {
     let tmp = tempfile::tempdir()?;
