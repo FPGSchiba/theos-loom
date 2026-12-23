@@ -228,6 +228,20 @@ impl RunStore {
         Ok(ended.map(|(ended_at,)| ended_at))
     }
 
+    /// Stores the verdict's report of an ended run; the end is stored first (see `end`), so that a
+    /// verdict that cannot be made leaves the run ended without one.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn set_verdict(&self, run: RunId, verdict: &Value) -> Result<(), StoreError> {
+        sqlx::query("update runs set verdict = $2 where id = $1")
+            .bind(run.0)
+            .bind(verdict)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Marks an ended run as interrupted: its work was lost with its clone in a restart (R-e).
     /// Only `interrupted_at` is set; the run's stop cause and verdict stay what they were. The
     /// facts read the run as `NotCounted::Interrupted`, so no retry is used and the step starts

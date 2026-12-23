@@ -407,6 +407,42 @@ async fn a_verdict_that_cannot_be_made_is_an_error_after_the_run_is_ended() -> R
     rig.finish().await
 }
 
+#[tokio::test]
+async fn a_run_whose_decider_calls_cannot_be_read_is_ended_all_the_same() -> Res<()> {
+    let rig = Rig::new().await?;
+    // Every recorded run gets a stored call that does not read back: `calls` fails at the end.
+    sqlx::query(
+        "create function corrupt_call() returns trigger language plpgsql as $$ begin \
+         insert into decider_calls (run_id, seq, ask, head, at) \
+         values (new.id, 999, '{\"not\": \"an ask\"}'::jsonb, 'h', now()); \
+         return new; end $$",
+    )
+    .execute(rig.db.pool())
+    .await?;
+    sqlx::query(
+        "create trigger corrupt_call after insert on runs \
+         for each row execute function corrupt_call()",
+    )
+    .execute(rig.db.pool())
+    .await?;
+
+    let error = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await
+        .expect_err("the calls do not read");
+
+    assert!(matches!(error, DriverError::Store(_)), "{error}");
+    // The end was stored before the read: no record is left open (it would read as running for
+    // ever), and it has no verdict.
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    let (verdict,): (Option<serde_json::Value>,) = sqlx::query_as("select verdict from runs")
+        .fetch_one(rig.db.pool())
+        .await?;
+    assert_eq!(verdict, None);
+    rig.finish().await
+}
+
 /// What `run` says when the run cannot be prepared, for the message that names `part`.
 fn prepare_error(error: &DriverError, part: &str) -> bool {
     matches!(error, DriverError::Prepare(why) if why.contains(part))

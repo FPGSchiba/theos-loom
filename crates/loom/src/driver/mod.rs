@@ -259,42 +259,36 @@ where
                 "the run ended before it was prepared".to_owned(),
             ));
         };
-        let calls = self.runs.calls(run).await?;
-        let escalated = calls.iter().any(DeciderCall::escalated);
-        let (report, failure) = if *cause == StopCause::Completed {
-            match self.verdict(role, &brief, &work, &calls).await {
-                Ok(report) => (Some(report), None),
-                Err(error) => (None, Some(error)),
-            }
-        } else {
-            (None, None)
-        };
         let head = loom_run::clone_git::run_str(&work, None, &["rev-parse", "HEAD"])
             .await
             .ok();
-        let verdict = report
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|e| StoreError::Corrupt {
-                item: format!("run {run}"),
-                detail: e.to_string(),
-            })?;
+        // The end is stored before anything that can fail: a run whose end is not stored stays
+        // open, and an open record of this server reads as running for ever. Its verdict follows.
         self.runs
             .end(
                 run,
                 &RunEnd {
                     stop_cause: cause.clone(),
-                    verdict,
+                    verdict: None,
                     cli_version: seen.cli_version.clone(),
                     image_id: seen.image_id.clone(),
                     head_commit: head.clone(),
                 },
             )
             .await?;
-        if let Some(error) = failure {
-            return Err(error.into());
-        }
+        let calls = self.runs.calls(run).await?;
+        let escalated = calls.iter().any(DeciderCall::escalated);
+        let report = if *cause == StopCause::Completed {
+            let report = self.verdict(role, &brief, &work, &calls).await?;
+            let value = serde_json::to_value(&report).map_err(|e| StoreError::Corrupt {
+                item: format!("run {run}"),
+                detail: e.to_string(),
+            })?;
+            self.runs.set_verdict(run, &value).await?;
+            Some(report)
+        } else {
+            None
+        };
         Ok(RunResult {
             run,
             cause: cause.clone(),
