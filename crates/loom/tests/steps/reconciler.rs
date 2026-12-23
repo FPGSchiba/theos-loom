@@ -594,7 +594,7 @@ async fn a_backlog_story_whose_intake_is_refused_ends_blocked_without_a_refiner(
         return Err("not blocked".into());
     };
     assert!(note.contains("which list?"), "{note}");
-    assert!(l.runs(&wish).await?.is_empty());
+    assert_eq!(l.runs(&wish).await?.len(), 0);
     let events = l
         .deps
         .stores
