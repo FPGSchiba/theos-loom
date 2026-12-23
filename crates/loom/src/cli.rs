@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use loom_core::kit::Role;
+use loom_core::run::RunId;
 
 /// Loom: the server and CLI.
 #[derive(Debug, Parser)]
@@ -149,6 +150,25 @@ pub enum KitCommand {
         /// The ask-decider log every call is appended to.
         #[arg(long)]
         log: PathBuf,
+    },
+    /// Turn the clone in the current directory into data: a git bundle with its `HEAD` and a
+    /// snapshot of its work tree, copies of the kit's logs and a manifest. Runs in the sandbox.
+    Capture {
+        /// The folder to write `run.bundle`, `logs/` and `capture.json` into; it must exist.
+        #[arg(long)]
+        out: PathBuf,
+        /// The base commit: the bundle's prerequisite; it must be an ancestor of `HEAD`.
+        #[arg(long)]
+        base: String,
+        /// The branch `HEAD` must be on.
+        #[arg(long)]
+        branch: String,
+        /// The run's id for the manifest; a new one when not given.
+        #[arg(long)]
+        run: Option<RunId>,
+        /// The most each log copied may hold, in bytes.
+        #[arg(long, default_value_t = 16 * 1024 * 1024)]
+        max_log_bytes: u64,
     },
 }
 

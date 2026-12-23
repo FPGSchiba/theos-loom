@@ -11,6 +11,7 @@ use loom::verdict::{self, Evidence, GhCli, Report};
 use loom_core::kit::{Brief, ENV_BRIEF, ENV_ROLE, Role};
 use loom_run::hook::{self, Event, HookEnv};
 
+use crate::capture_cmd::{self, CaptureArgs};
 use crate::plan_cmd::{FINDINGS, OK, UNREADABLE};
 use loom::cli::{HookEvent, KitCommand};
 
@@ -36,6 +37,22 @@ pub fn run(
         KitCommand::Provision { dir, kit } => provision(&dir, &kit, out, err),
         KitCommand::Schemas { dir } => schemas(&dir, out, err),
         KitCommand::Decider { socket, log } => decider(socket, log, err),
+        KitCommand::Capture {
+            out: dir,
+            base,
+            branch,
+            run,
+            max_log_bytes,
+        } => {
+            let args = CaptureArgs {
+                out: dir,
+                base,
+                branch,
+                run: run.unwrap_or_default(),
+                max_log_bytes,
+            };
+            capture_cmd::run(&args, out, err)
+        }
     }
 }
 

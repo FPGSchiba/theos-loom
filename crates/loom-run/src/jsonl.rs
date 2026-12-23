@@ -59,6 +59,37 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
         .collect()
 }
 
+/// A log copied up to a cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Capped {
+    /// The whole log.
+    Whole(Vec<u8>),
+    /// The first bytes of a log longer than the cap, cut after the last full line.
+    Cut(Vec<u8>),
+}
+
+/// The bytes of the log at `path`, at most `cap` of them: a longer log is cut after its last full
+/// line. `None` when the log does not exist. For copying a log without parsing it.
+///
+/// # Errors
+///
+/// When the log is not a regular file (a symlink, a FIFO, a device, a directory; the error is
+/// `InvalidData`) or cannot be read.
+pub fn read_capped(path: &Path, cap: u64) -> io::Result<Option<Capped>> {
+    let Some(file) = open_regular(path)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= cap {
+        return Ok(Some(Capped::Whole(bytes)));
+    }
+    bytes.truncate(usize::try_from(cap).unwrap_or(usize::MAX));
+    let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    bytes.truncate(end);
+    Ok(Some(Capped::Cut(bytes)))
+}
+
 /// Opens `path` for reading when it is a regular file; `None` when it does not exist.
 fn open_regular(path: &Path) -> io::Result<Option<File>> {
     let not_regular = || {
@@ -144,6 +175,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = read::<u32>(dir.path()).unwrap_err();
         assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn read_capped_cuts_at_the_last_full_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        assert_eq!(read_capped(&path, 8).unwrap(), None);
+        fs::write(
+            &path, "1
+2
+3
+",
+        )
+        .unwrap();
+        assert_eq!(
+            read_capped(&path, 6).unwrap(),
+            Some(Capped::Whole(
+                b"1
+2
+3
+"
+                .to_vec()
+            ))
+        );
+        assert_eq!(
+            read_capped(&path, 5).unwrap(),
+            Some(Capped::Cut(
+                b"1
+2
+"
+                .to_vec()
+            ))
+        );
+        assert_eq!(
+            read_capped(&path, 1).unwrap(),
+            Some(Capped::Cut(Vec::new()))
+        );
+        let err = read_capped(dir.path(), 5).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[cfg(unix)]

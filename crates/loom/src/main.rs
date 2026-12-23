@@ -1,5 +1,6 @@
 //! `loom`: the server and CLI: the `serve`, `plan`, `kit`, `audit` and `contract` commands.
 
+mod capture_cmd;
 mod kit_cmd;
 mod plan_cmd;
 mod report;
