@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use loom_run::capture::CaptureLimits;
+use loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES;
 use loom_run::config::{KitRef, RunConfig};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
@@ -158,9 +159,6 @@ struct CaptureSection {
     max_document_bytes: Option<u64>,
     image: Option<String>,
 }
-
-/// The default cap on an approved document's bytes (R-ab).
-const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
 impl CaptureSection {
     /// The capture's configuration; the image defaults to the worker image `run_image`.

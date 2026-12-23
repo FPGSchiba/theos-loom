@@ -9,6 +9,7 @@
 //! `loom-run::check` keeps P04's parts; this module is above `loom-gate`, which it needs.
 
 mod approvals;
+mod captured;
 mod evidence;
 mod pr;
 mod report;
@@ -17,14 +18,16 @@ mod rules;
 use std::path::Path;
 
 use loom_core::kit::{Brief, Role};
-use loom_run::check::{self, CheckError};
+use loom_run::check::{self, CheckError, CloneView, RepoView};
 
+pub use captured::{CapturedView, ViewCaps};
 pub use evidence::{Approval, Evidence};
 pub use pr::{BranchPrs, GhCli, OfBranch, PrFacts, PrView};
 pub use report::{Check, Finding, Report};
 
 /// The verdict on the work of a worker of `role` in `work` against its `brief`, with the decider's
-/// `evidence` and the run's pull request as `pr` finds it.
+/// `evidence` and the run's pull request as `pr` finds it. It reads the clone `work` with git
+/// ([`CloneView`]); [`verdict_on`] takes the view.
 ///
 /// # Errors
 ///
@@ -41,9 +44,35 @@ pub async fn verdict(
         Role::Implementer => pr.pr(work).await?,
         Role::Refiner | Role::Slicer => None,
     };
-    let seen = facts.clone();
-    let lookup = move |_: &Path| Ok(seen.clone());
-    let base = check::run_with(role, brief, work, Some(evidence.answered), &lookup)?;
+    let lookup = move |_: &Path| Ok(facts.clone());
+    // A slicer's clone is its output folder.
+    let dir = match role {
+        Role::Slicer => check::output_dir(brief, work)?,
+        Role::Refiner | Role::Implementer => work.to_path_buf(),
+    };
+    let view = CloneView::new(dir).with_pr(&lookup);
+    verdict_on(role, brief, &view, work, evidence).await
+}
+
+/// The verdict on the run `view` shows, of a worker of `role`, against its `brief` and the
+/// decider's `evidence`. The role checks read `view` only; R4, R8 and the approvals still read the
+/// clone `work` (until the verdict's rules are moved to the inspection repository).
+///
+/// # Errors
+///
+/// As [`verdict`].
+pub async fn verdict_on(
+    role: Role,
+    brief: &Brief,
+    view: &dyn RepoView,
+    work: &Path,
+    evidence: &Evidence,
+) -> Result<Report, CheckError> {
+    let facts = match role {
+        Role::Implementer => view.pr()?,
+        Role::Refiner | Role::Slicer => None,
+    };
+    let base = check::run_view(role, brief, view, Some(evidence.answered))?;
     let mut report = Report {
         failures: base
             .failures

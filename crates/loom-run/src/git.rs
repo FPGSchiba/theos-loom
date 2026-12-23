@@ -170,6 +170,105 @@ pub async fn run_capped(
     Ok(trimmed(&raw))
 }
 
+/// [`run_capped`] for a caller that is not async: the same caps and the same `prlimit` wrapper, the
+/// time cap held by polling the child and killing it past `caps.time` (git and the one or two
+/// processes it starts; there is no process group). Returns git's stdout as it is.
+///
+/// For reads of Loom's own repository that run in a check (`RepoView`), which is synchronous.
+///
+/// # Errors
+/// As [`run_capped`].
+pub fn run_capped_blocking(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    caps: Caps,
+) -> Result<Vec<u8>, GitError> {
+    use std::io::Read;
+
+    let line = capped_display(args);
+    let spawn_error = |source| GitError::Spawn {
+        command: line.clone(),
+        source,
+    };
+    let mut command = if cfg!(target_os = "linux") {
+        let mut command = std::process::Command::new("prlimit");
+        command
+            .arg(format!("--data={0}:{0}", caps.data_bytes))
+            .arg("--")
+            .arg("git");
+        command
+    } else {
+        std::process::Command::new("git")
+    };
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(spawn_error)?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                // A failed read leaves what was read: the exit status says whether git succeeded.
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + caps.time;
+    let mut pause = Duration::from_millis(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                if let Err(error) = child.kill() {
+                    tracing::warn!(%error, command = %line, "could not kill a timed-out git");
+                }
+                // Reaps git; the readers end when its pipes close.
+                let _ = child.wait();
+                let _ = (stdout.join(), stderr.join());
+                return Err(GitError::TimedOut {
+                    command: line,
+                    limit: caps.time,
+                });
+            }
+            Ok(None) => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(20));
+            }
+            Err(source) => return Err(spawn_error(source)),
+        }
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(GitError::Failed {
+            command: line,
+            status,
+            stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+        })
+    }
+}
+
 /// The command line of [`run_capped`] for messages: on Linux it names `prlimit`, so a host
 /// without it is told what is missing.
 fn capped_display(args: &[&OsStr]) -> String {

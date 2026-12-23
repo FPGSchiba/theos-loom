@@ -15,7 +15,7 @@ use loom_core::kit::Role;
 use super::input::{HookInput, read_brief};
 use super::output::block;
 use super::{EndCheck, HookEnv, HookOutput};
-use crate::check;
+use crate::check::{self, RepoView};
 use crate::dispatch::git_dir;
 
 /// After this many blocks the hook lets the run end.
@@ -86,9 +86,11 @@ fn failures(
                     .epic
                     .as_deref()
                     .ok_or_else(|| "the slicer brief has no epic".to_owned())?;
-                let new = check::new_paths(&dir)
-                    .map_err(|e| e.to_string())?
-                    .map_err(|why| format!("cannot tell which stories are new: {why}"))?;
+                let view = check::CloneView::new(&dir);
+                let base = view.base().map_err(|e| e.to_string())?.ok_or_else(|| {
+                    format!("cannot tell which stories are new: {}", check::NO_BASE)
+                })?;
+                let new = view.added_paths(&base).map_err(|e| e.to_string())?;
                 let repo = loom_plan::read(&dir).map_err(|e| e.to_string())?;
                 // An epic that is not in the repo has no stories; `assign_only` names it.
                 let to_key = check::slicer_stories(&repo, epic, &new)

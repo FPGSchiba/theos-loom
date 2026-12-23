@@ -15,7 +15,7 @@ mod skills;
 
 use serde::{Deserialize, Serialize};
 
-pub use log::{Entry, append, read};
+pub use log::{Entry, append, entries, read};
 pub(crate) use log::{git_dir, top_level};
 pub use openings::{DispatchError, Openings};
 pub use skills::{SDD_SKILL, SkillEntry, is_sdd, record as record_skill, sdd_loaded};

@@ -306,7 +306,13 @@ impl InspectRepo {
         let copy = tokio::task::spawn_blocking(move || bundle::copy(&source, &scratch, max))
             .await
             .map_err(|e| InspectError::Bundle(format!("the copy did not finish: {e}")))??;
-        let fetched = self.fetch_copy(manifest.run, copy.path()).await;
+        let fetched = self
+            .fetch_copy(
+                manifest.run,
+                copy.path(),
+                (manifest.head == manifest.base).then_some(manifest.base.as_str()),
+            )
+            .await;
         drop(copy);
         let checked = match fetched {
             Ok(()) => self.check_refs(manifest).await,
@@ -321,10 +327,24 @@ impl InspectRepo {
     }
 
     /// Fetches the two refs of the bundle at `copy` into `run`'s refs.
-    async fn fetch_copy(&self, run: RunId, copy: &Path) -> Result<(), InspectError> {
+    ///
+    /// A run that committed nothing has its head at the base, which the bundle holds only as a
+    /// prerequisite (`base..head` is empty, so git leaves `refs/loom/head` out). Then only the
+    /// snapshot is fetched and the head ref is set to the base, which the repository must have.
+    async fn fetch_copy(
+        &self,
+        run: RunId,
+        copy: &Path,
+        base_as_head: Option<&str>,
+    ) -> Result<(), InspectError> {
         let head = format!("refs/loom/head:{}", head_ref(run));
         let snapshot = format!("refs/loom/snapshot:{}", snapshot_ref(run));
-        let args = [
+        let refspecs: Vec<&str> = if base_as_head.is_some() {
+            vec![&snapshot]
+        } else {
+            vec![&head, &snapshot]
+        };
+        let mut args: Vec<&OsStr> = vec![
             "--git-dir".as_ref(),
             self.path.as_os_str(),
             "-c".as_ref(),
@@ -336,20 +356,27 @@ impl InspectRepo {
             "--no-auto-maintenance".as_ref(),
             "--".as_ref(),
             copy.as_os_str(),
-            OsStr::new(&head),
-            OsStr::new(&snapshot),
         ];
+        args.extend(refspecs.iter().map(OsStr::new));
         let caps = Caps {
             time: BUNDLE_FETCH_LIMIT,
             data_bytes: BUNDLE_DATA_BYTES,
         };
         match git::run_capped(None, &args, caps).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {}
             Err(error @ (GitError::Failed { .. } | GitError::TimedOut { .. })) => {
-                Err(InspectError::Bundle(error.to_string()))
+                return Err(InspectError::Bundle(error.to_string()));
             }
-            Err(error) => Err(error.into()),
+            Err(error) => return Err(error.into()),
         }
+        if let Some(base) = base_as_head {
+            self.git(&["update-ref", &head_ref(run), base])
+                .await
+                .map_err(|e| {
+                    InspectError::Bundle(format!("the base is not in the repository: {e}"))
+                })?;
+        }
+        Ok(())
     }
 
     /// Checks the fetched refs of `manifest.run` against the manifest.
@@ -471,6 +498,15 @@ impl InspectRepo {
         ];
         auth.network(None, &args, FETCH_LIMIT).await?;
         Ok(())
+    }
+
+    /// Runs `git <args>` on this repository, under [`CHECK_CAPS`], without waiting on the
+    /// runtime: for the synchronous reads of a role check (`verdict::CapturedView`). Returns git's
+    /// stdout as it is.
+    pub(crate) fn git_read(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
+        let mut all: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.path.as_os_str()];
+        all.extend(args.iter().map(OsStr::new));
+        git::run_capped_blocking(None, &all, CHECK_CAPS)
     }
 
     /// Runs `git <args>` on this repository, under [`CHECK_CAPS`].

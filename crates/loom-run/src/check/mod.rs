@@ -3,22 +3,33 @@
 //! [`run`] checks what a worker left behind against its brief and returns the failures, each a
 //! sentence naming the missing item. A failure is a finding about the work; a [`CheckError`] means
 //! the check itself could not be made (a brief of the wrong role, a path outside the work tree, a
-//! tool that did not run). One module per role; a new role is one module and one arm of [`run_with`].
+//! tool that did not run). One module per role; a new role is one module and one arm of [`run_view`].
+//!
+//! The checks read the run through a [`RepoView`] (decision 0058): [`CloneView`] inside the
+//! container, `loom::verdict::CapturedView` on Loom's side. [`run`] and [`run_with`] are the
+//! container's entry: they build the [`CloneView`].
 
+mod clone_view;
 mod gh;
 mod git;
 mod implementer;
 mod refiner;
 mod safe_path;
 mod slicer;
+mod view;
 
 use std::path::Path;
 
 use loom_core::kit::{Brief, Role};
 use thiserror::Error;
 
+pub(crate) use clone_view::not_clone_root;
+pub use clone_view::{CloneView, PrLookup};
 pub use gh::{PR_JSON_FIELDS, PrView, pr_view};
-pub(crate) use slicer::{new_paths, not_clone_root, output_dir, slicer_stories};
+pub use safe_path::relative as validate_repo_path;
+pub use slicer::output_dir;
+pub(crate) use slicer::{NO_BASE, slicer_stories};
+pub use view::{DEFAULT_MAX_DOCUMENT_BYTES, PlanTree, RepoView, Rev};
 
 /// One thing the worker left undone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,22 +91,41 @@ pub enum CheckError {
     /// `gh` did not run or failed in a way that is not a finding.
     #[error("gh: {0}")]
     Gh(String),
-    /// The dispatch log could not be read.
-    #[error("dispatch log: {0}")]
-    Dispatch(#[source] std::io::Error),
+    /// A document is bigger than the cap on documents (`[capture] max_document_bytes`).
+    #[error("{path} is bigger than {cap} bytes, the cap on documents (max_document_bytes)")]
+    DocumentTooBig {
+        /// The document, repo-relative.
+        path: String,
+        /// The cap.
+        cap: u64,
+    },
+    /// A log of the kit (the dispatch log, the ask-decider log) could not be read.
+    #[error("{name}: {reason}")]
+    Log {
+        /// The log's file name.
+        name: String,
+        /// Why not.
+        reason: String,
+    },
     /// The ask-decider log could not be read.
     #[error("ask-decider log: {0}")]
     DeciderLog(#[source] std::io::Error),
+    /// A fact the view needs was never loaded into it: its builder did not ask for it (the pull
+    /// request, the branch's tip on the remote, the planning tree).
+    #[error("{0} was not loaded into the view")]
+    NotLoaded(&'static str),
     /// The planning copy could not be read.
     #[error(transparent)]
     Plan(#[from] loom_plan::ReadError),
 }
 
-/// Checks the work of a worker of `role` in `work` against its `brief`.
+/// Checks the work of a worker of `role` in `work` against its `brief`, with git and files on the
+/// clone ([`CloneView`]).
 ///
 /// The implementer check asks `gh` for the pull request; see [`run_with`] to ask something else.
 /// `answered` is the number of questions the decider answered, which the refiner check holds the
-/// design's decisions section to; `None` counts them in the clone's ask-decider log.
+/// design's decisions section to; `None` counts them in the clone's ask-decider log. A slicer's
+/// clone is its output folder, not `work`.
 ///
 /// # Errors
 ///
@@ -122,7 +152,33 @@ pub fn run_with(
     brief: &Brief,
     work: &Path,
     answered: Option<usize>,
-    pr: &dyn Fn(&Path) -> Result<Option<PrView>, CheckError>,
+    pr: PrLookup<'_>,
+) -> Result<Report, CheckError> {
+    if brief.role != role {
+        return Err(CheckError::RoleMismatch {
+            expected: role,
+            got: brief.role,
+        });
+    }
+    let dir = match role {
+        Role::Slicer => slicer::output_dir(brief, work)?,
+        Role::Refiner | Role::Implementer => work.to_path_buf(),
+    };
+    run_view(role, brief, &CloneView::new(dir).with_pr(pr), answered)
+}
+
+/// Checks the work of a worker of `role` as `view` shows it, against its `brief`. The one entry of
+/// the checks: the container passes a [`CloneView`], Loom a `CapturedView`.
+///
+/// # Errors
+///
+/// [`CheckError`] when the brief is not for `role` or lacks a field, a path escapes the repository,
+/// or the view cannot be read.
+pub fn run_view(
+    role: Role,
+    brief: &Brief,
+    view: &dyn RepoView,
+    answered: Option<usize>,
 ) -> Result<Report, CheckError> {
     if brief.role != role {
         return Err(CheckError::RoleMismatch {
@@ -131,8 +187,28 @@ pub fn run_with(
         });
     }
     match role {
-        Role::Refiner => refiner::check(brief, work, answered),
-        Role::Implementer => implementer::check(work, pr),
-        Role::Slicer => slicer::check(brief, work),
+        Role::Refiner => refiner::check(brief, view, answered),
+        Role::Implementer => implementer::check(view),
+        Role::Slicer => slicer::check(brief, view),
+    }
+}
+
+/// What a document the checks read came to: its text, or the failure to report instead.
+pub(crate) enum Document {
+    /// The file is not there.
+    Missing,
+    /// The file is over the cap on documents.
+    TooBig(String),
+    /// The file's bytes.
+    Bytes(Vec<u8>),
+}
+
+/// The file `path` at `rev`, with a missing file and one over the cap told apart from an error.
+pub(crate) fn document(view: &dyn RepoView, rev: Rev, path: &str) -> Result<Document, CheckError> {
+    match view.blob_at(rev, path) {
+        Ok(Some(bytes)) => Ok(Document::Bytes(bytes)),
+        Ok(None) => Ok(Document::Missing),
+        Err(error @ CheckError::DocumentTooBig { .. }) => Ok(Document::TooBig(error.to_string())),
+        Err(error) => Err(error),
     }
 }

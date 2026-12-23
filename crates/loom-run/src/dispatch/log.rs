@@ -103,7 +103,17 @@ pub fn append(work: &Path, entry: &Entry) -> io::Result<()> {
 ///
 /// When git cannot name the git directory, or the log cannot be read or holds a bad line.
 pub fn read(work: &Path) -> io::Result<Vec<Entry>> {
-    read_lines(work)?
+    entries(read_lines(work)?)
+}
+
+/// The subagent starts among the `lines` of a dispatch log (a copy of it, such as a capture's),
+/// in order; the recorded answers of subagents are skipped.
+///
+/// # Errors
+///
+/// When a line is not an [`Entry`].
+pub fn entries(lines: Vec<serde_json::Value>) -> io::Result<Vec<Entry>> {
+    lines
         .into_iter()
         .filter(|line| line.get("answer").is_none())
         .map(|line| serde_json::from_value(line).map_err(io::Error::other))
