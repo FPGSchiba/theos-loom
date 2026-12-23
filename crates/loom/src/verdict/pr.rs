@@ -14,7 +14,8 @@ pub use loom_run::check::PrView as PrFacts;
 
 /// Finds the pull request of the branch checked out in a work tree.
 pub trait PrView: Send + Sync {
-    /// The pull request of the branch checked out in `work`; `None` when it has none.
+    /// The run's pull request; `None` when it has none. [`GhCli`] reads it from the branch checked
+    /// out in `work`, [`OfBranch`] from the run's branch by name and ignores `work`.
     fn pr<'a>(&'a self, work: &'a Path) -> BoxFuture<'a, Result<Option<PrFacts>, CheckError>>;
 }
 

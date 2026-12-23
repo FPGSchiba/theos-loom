@@ -69,11 +69,20 @@ App is checked, and only then the database, the network and the containers are r
 - **The decider seam** (`loom_core::decider`): every question and approval goes through the
   `Decider` trait. P05 ships no production decider, so `serve` refuses to start without one; P11
   brings the first. The test stand-in (`tests/support/stand_in.rs`) is for tests only (decision 0043).
-- **The loop**: `poll` gathers the facts (planning repo, PostgreSQL, GitHub), `reconciler` calls
-  `loom_core::reconcile::next_steps`, and `step/` runs each step in its own module (intake, review
-  and merge of the slicing PR, start, finish of slicer, refiner and implementer, PR state, block).
-  `driver/` runs one worker: it prepares the clone and the planning copy, starts the run, records
-  its events and discards the run directory on any error. A restart marks open runs interrupted
+- **The loop**: `poll` reads the planning repo (its own clone, kept whole by `whole_clone`: a
+  clone a kill left half-made is cloned again), `facts` gathers the facts of a pass from the poll
+  and PostgreSQL, `reconciler` calls `loom_core::reconcile::next_steps`, and `step/` runs each
+  step in its own module (intake, review and merge of the slicing PR, start, finish of slicer,
+  refiner and implementer, PR state, block). An epic's content is its file, its `tickets.toml`
+  and the set of its stories; when Loom's slicing merge is recorded, `step/slicing_seen.rs` marks
+  the new content seen unless Jann changed the epic meanwhile.
+- **GitHub**: `github.rs` runs `gh` with `--repo` on every call, in `<data_dir>/gh` (never a
+  clone), with a cleared environment (`PATH`, `HOME`, `GH_CONFIG_DIR`, `GH_TOKEN`). The planning
+  repo's calls use the planning token (`StepDeps::gh_for`), the component repositories' the
+  workers' token.
+  `driver/` runs one worker: it prepares the clone and the planning copy (its files and their
+  hashes go into the run record, TU-05.5), starts the run, records its events, stores the run's
+  end before its verdict, and discards the run directory on any error. A restart marks open runs interrupted
   (recorded, not counted against the item).
 - **The decider's socket** (`decider_socket.rs`, `decider_mcp.rs`): each run has a socket; the
   `loom` binary in the worker image is the MCP shim that forwards `ask_decider` calls to it.

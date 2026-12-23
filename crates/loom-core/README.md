@@ -61,8 +61,11 @@ P05 (story loop) added:
 
 - `reconcile`: the reconciler's rules as one pure function. `Facts` (the epics, stories, runs,
   pull requests and verdicts of a pass) go into `next_steps`, which returns the `Step`s that move
-  items on (`rules/epic.rs`, `rules/story.rs`); `failure` counts failed runs per role since the
-  last pass or escalation and decides block or escalate. It does no I/O and reads no clock.
+  items on (`rules/epic.rs`, `rules/story.rs`), at most one step per item and pass. `failure`
+  reads a role's runs since its last pass or escalation and decides start, wait, retry or block;
+  an escalation is an input to it (the run's `Escalated` outcome), never its decision. A rate limit
+  holds back every start until it resets (`Facts::rate_limited_until`). It does no I/O and reads
+  no clock.
 - `decider`: the seam for the human or the decider. The `Decider` trait, `DeciderContext` (with the
   run's brief), and the `Verdict`s for intake and slicing review.
 - `state::Target`: what a step moves (epic or story), re-exported by `loom-store`.

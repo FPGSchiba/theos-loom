@@ -162,7 +162,9 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
   `fetch_from`). The clone is untrusted, so its config is blanked and only an allow-list is read;
   includes and alternates are refused. Every check and step that touches a clone uses it.
 - `decider_log`: the run's log of decider calls (`append`, `read`, `answered`), which the refiner's
-  check reads to count answered questions. `clone_hooks` writes the `commit-msg` hook that adds the `Loom-Story` and `Loom-Run` trailers.
+  check reads to count answered questions. It and the dispatch log are read through `jsonl`, which
+  opens only a regular file (no symlink, FIFO or device) and reads at most 16 MiB: the logs are in
+  the worker's clone. `clone_hooks` writes the `commit-msg` hook that adds the `Loom-Story` and `Loom-Run` trailers.
 - Checks: the refiner's check also needs a `Decisions during refinement` section that matches the
   decider's answers and a `What exists` section (decision 0048) (`check/refiner/`); `check::gh` and
   `check::git` take the pull-request and clone views the loop needs.
