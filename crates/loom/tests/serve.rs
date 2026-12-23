@@ -158,6 +158,18 @@ fn bad_values_are_errors() -> Res<()> {
     let message = Config::from_toml(&no_image).err().ok_or("it parsed")?;
     assert!(message.to_string().contains("[run]"), "{message}");
     assert!(Config::from_toml("project =").is_err());
+    // A zero would never let a run start, or panic the loop's timer.
+    for key in ["poll_interval_secs", "max_runs"] {
+        let text = base.replace(
+            "project = \"shop\"",
+            &format!("project = \"shop\"\n{key} = 0"),
+        );
+        let error = Config::from_toml(&text).err().ok_or("it parsed")?;
+        assert!(
+            matches!(&error, ConfigError::Invalid { message, .. } if message.contains(key)),
+            "{error}"
+        );
+    }
     Ok(())
 }
 

@@ -238,6 +238,18 @@ impl Config {
                     + 1
             }),
         })?;
+        // Zero would panic the loop's timer, or never let a run start.
+        for (key, value) in [
+            ("poll_interval_secs", raw.poll_interval_secs),
+            ("max_runs", u64::try_from(raw.max_runs).unwrap_or(u64::MAX)),
+        ] {
+            if value == 0 {
+                return Err(ConfigError::Invalid {
+                    message: format!("{key} must be at least 1"),
+                    line: None,
+                });
+            }
+        }
         let mut run = raw.run;
         if run.contains_key("data_dir") {
             return Err(ConfigError::RunDataDir);
