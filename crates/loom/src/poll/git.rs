@@ -3,9 +3,10 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use loom_run::git::{CLONE_LIMIT, FETCH_LIMIT, GitError, run};
+use loom_run::git::{FETCH_LIMIT, GitError, run};
 
 use crate::git_auth::{AuthError, GitAuth};
+use crate::whole_clone::{self, CloneSpec};
 
 /// Config every command of the poller runs with: the user's line-ending setting never changes the
 /// bytes that are hashed, and no maintenance outlives a call.
@@ -24,23 +25,25 @@ fn pinned<'a>(args: &'a [&'a str]) -> Vec<&'a OsStr> {
     PINNED.iter().chain(args).map(OsStr::new).collect()
 }
 
-/// Whether `clone` is a git work tree already.
-pub(super) fn is_clone(clone: &Path) -> bool {
-    clone.join(".git").exists()
-}
-
-/// `git clone --branch <branch> <remote> <clone>`.
-pub(super) async fn clone_remote(
+/// Makes `clone` a whole clone of `remote`'s `branch` unless it is one (`whole_clone`); returns
+/// whether it cloned.
+pub(super) async fn ensure_clone<E>(
     auth: &GitAuth,
     remote: &str,
     branch: &str,
     clone: &Path,
-) -> Result<(), AuthError> {
-    let words = ["clone", "--branch", branch, "--", remote];
-    let mut args = pinned(&words);
-    args.push(clone.as_os_str());
-    auth.network(None, &args, CLONE_LIMIT).await?;
-    Ok(())
+) -> Result<bool, E>
+where
+    E: From<std::io::Error> + From<AuthError> + From<GitError>,
+{
+    let spec = CloneSpec {
+        remote,
+        branch,
+        clone,
+        options: &PINNED,
+        config: &[],
+    };
+    whole_clone::ensure(auth, &spec).await
 }
 
 /// Points `origin` at `remote`, fetches it, and resets the work tree to `origin/<branch>`: the

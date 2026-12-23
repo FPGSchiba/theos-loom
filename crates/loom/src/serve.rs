@@ -10,14 +10,13 @@
 //!
 //! Unix only, like the reconciler.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use loom_core::decider::Decider;
 use loom_gate::ports::GithubError;
 use loom_run::config::RunConfig;
-use loom_run::git::{CLONE_LIMIT, GitError, run};
+use loom_run::git::GitError;
 use loom_run::launcher::Launcher;
 use loom_run::prices::PriceBook;
 use loom_store::component::ComponentStore;
@@ -40,6 +39,7 @@ use crate::poll::{PollConfig, PollError, Poller, clone_path};
 use crate::reconciler::{Reconciler, ReconcilerConfig, ReconcilerError, Sweep};
 use crate::state_sync::{StateSync, SyncConfig, SyncError, SystemClock};
 use crate::step::{Identity, PlanningRepos, Remote, StepDeps, StepSettings, slug_of};
+use crate::whole_clone::{self, CloneSpec};
 
 /// What `loom serve` says when the configuration has no decider (spec R-b).
 pub const NO_DECIDER: &str = "no decider configured: Loom starts no worker without one (P11)";
@@ -484,8 +484,9 @@ async fn ends(
     result
 }
 
-/// Clones `remote` into `clone` unless it is a clone already; the state sync fetches and pushes
-/// through its `origin`, and commits as `identity` (git's own configuration when `None`).
+/// Makes `clone` a whole clone of `remote` unless it is one (`whole_clone`); the state sync
+/// fetches and pushes through its `origin`, and commits as `identity` (git's own configuration
+/// when `None`), set before the clone is put in place.
 async fn ensure_clone(
     clone: &Path,
     remote: &str,
@@ -493,25 +494,19 @@ async fn ensure_clone(
     identity: Option<&Identity>,
     auth: &GitAuth,
 ) -> Result<(), ServeError> {
-    if clone.join(".git").exists() {
-        return Ok(());
-    }
-    if let Some(parent) = clone.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let words = ["clone", "--branch", branch, "--", remote];
-    let mut args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-    args.push(clone.as_os_str());
-    auth.network(None, &args, CLONE_LIMIT).await?;
-    if let Some(Identity { name, email }) = identity {
-        for (key, value) in [("user.name", name), ("user.email", email)] {
-            run(
-                Some(clone),
-                &[OsStr::new("config"), OsStr::new(key), OsStr::new(value)],
-            )
-            .await?;
-        }
-    }
+    let config: Vec<(&str, &str)> = identity
+        .map(|Identity { name, email }| {
+            vec![("user.name", name.as_str()), ("user.email", email.as_str())]
+        })
+        .unwrap_or_default();
+    let spec = CloneSpec {
+        remote,
+        branch,
+        clone,
+        options: &[],
+        config: &config,
+    };
+    whole_clone::ensure::<ServeError>(auth, &spec).await?;
     Ok(())
 }
 

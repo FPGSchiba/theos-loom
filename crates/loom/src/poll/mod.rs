@@ -137,13 +137,9 @@ impl Poller {
             branch,
             clone,
         } = &self.config;
-        if git::is_clone(clone) {
+        // A clone made now is at the branch's head; one kept is fetched and reset to it.
+        if !git::ensure_clone::<PollError>(&self.auth, remote, branch, clone).await? {
             git::fetch_and_reset(&self.auth, clone, remote, branch).await?;
-        } else {
-            if let Some(parent) = clone.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            git::clone_remote(&self.auth, remote, branch, clone).await?;
         }
         let head = git::head(clone).await?;
         let (mut items, skipped) = {

@@ -79,6 +79,21 @@ async fn the_poller_clones_the_planning_repo_into_its_own_directory_and_reads_it
 }
 
 #[tokio::test]
+async fn a_clone_a_kill_left_half_made_is_cloned_again() -> TestResult {
+    let world = Planning::new()?;
+    let clone = clone_path(world.data());
+    // A `git clone` killed half-way: a `.git` that does not open.
+    std::fs::create_dir_all(clone.join(".git"))?;
+    std::fs::write(clone.join(".git/HEAD"), "not a ref")?;
+
+    let poll = poller(&world).poll().await?;
+
+    assert_eq!(poll.head, git(&clone, &["rev-parse", "HEAD"])?);
+    assert_eq!(keys(&poll), ["SH-1", "SH-2", "SH-3", "SH-4", "SH-5"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_second_poll_fetches_what_jann_pushed() -> TestResult {
     let world = Planning::new()?;
     let poller = poller(&world);
