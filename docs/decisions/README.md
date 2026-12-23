@@ -73,3 +73,4 @@ its precedents the same way (umbrella §5.4).
 | 2026-12-22 | Checks run inside the worker; new stage-1 phase P22: [0056](0056-checks-inside-the-worker.md). |
 | 2026-12-22 | Faster checks; new stage-2 phase P23: [0057](0057-faster-checks-in-stage-2.md). |
 | 2026-12-23 | Loom treats a worker's clone as data only: capture in a sandbox container, checks on its own repository, `gh` never in a clone: [0058](0058-the-worker-clone-is-data-only.md). |
+| 2026-12-23 | The worker's token is limited by GitHub: only the judged commit merges, a ruleset limits branches and tags; per-run credentials later: [0059](0059-the-workers-token-is-limited-on-github.md). |
