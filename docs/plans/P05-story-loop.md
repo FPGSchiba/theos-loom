@@ -558,3 +558,210 @@ records calls and serves PR state from a JSON file), `crates/loom/tests/github.r
 - [ ] **Step 4:** push, open the PR `feat(loom): the story loop end to end (P05)` with the filled
   template, every `Ruling:` of spec §4.2 and any new ones, and the trial record's link. Don't enable
   auto-merge (the review step decides).
+
+## Part C: the worker's clone is data only (decision 0058, spec §10)
+
+Added in the addendum's refine step (23 Dec 2026), built in a fresh implementation session on
+PR #50, before the review loop resumes at round 2. Read spec §10 whole first. The ACs don't change;
+each task names the TU-05 ACs its tests keep proving.
+
+**Order:** C1 → C2 → C3 → C4 → C5 → C6 → C7 → C8 → C9. C8 switches on the guard: only then must no
+host call on a worker's clone remain. Until C8, the old paths may coexist with the new ones.
+
+**Shared vocabulary (Part C):**
+- `loom_run::capture::{Capturer, CaptureSpec { run: RunId, work: &WorkerClone, out: PathBuf, base: String, branch: String, limits: CaptureLimits }, Capture { dir: PathBuf, manifest: Manifest }, CaptureError}`;
+  `PodmanCapturer` (Linux) and `LocalCapturer` (tests).
+- `loom_run::capture::Manifest { format: 1, run: RunId, base, head, snapshot, logs: Vec<LogEntry { name, state: Present | Cut | Absent }> }`.
+- `loom_run::UnstartedClone` (made by `Workspace::prepare`): `git(args)` for the setup before the
+  start; `start(self) -> WorkerClone`, called only by the launcher. `loom_run::WorkerClone`: no
+  `Deref`, no `as_path`, no git; `mount_source()` is `pub(crate)` to the launcher and the capturer.
+- `loom::inspect::{InspectRepo, Inspect}`: `InspectRepo::open(data_dir, repo: &RepoId) -> Result<Self, InspectError>`,
+  `refresh_from_mirror(&mirror)`, `fetch_bundle(&Capture) -> Result<RunRefs { head, snapshot }, InspectError>`,
+  `push(url, rev, branch, auth)`, `path()` (a Loom-owned bare repository).
+- `loom_run::check::RepoView` (trait): `head() -> String`, `is_clean() -> bool`,
+  `blob_at(rev, path) -> Option<Vec<u8>>` (capped), `added_paths(base) -> Vec<String>`,
+  `log<T>(name) -> Vec<T>`, `pr() -> Option<PrView>`; `CloneView` (container) and
+  `loom::verdict::CapturedView` (host).
+- `DeciderCall` gains `document_sha256: Option<String>` and `document: Option<Vec<u8>>`;
+  `Evidence.approvals: Vec<Approval { document: String, sha256: String }>`.
+- Config `[capture]`: `timeout` (120 s), `max_bundle_bytes` (1 GiB), `max_log_bytes` (16 MiB),
+  `max_document_bytes` (1 MiB).
+
+### Task C1: `loom kit capture` (inside the sandbox)
+
+**Files:** `crates/loom/src/kit_cmd.rs`, `crates/loom/src/capture_cmd.rs`, `crates/loom/src/cli.rs`,
+`crates/loom/tests/capture_cmd.rs`. **ACs:** TU-05.1.
+
+- [ ] **Step 1: tests** (temporary repos, the command run as a process): a clone with commits on top
+  of a base, an uncommitted change, an untracked file and a `.gitignore`d file → `run.bundle`
+  verifies (`git bundle verify` in a fresh repo holding the base) and holds `refs/loom/head` = HEAD
+  and `refs/loom/snapshot`, whose parent is HEAD and whose tree has the change and the untracked
+  file, not the ignored one; the clone's index and HEAD are unchanged afterwards; the three logs are
+  copied; a log over the cap is cut and marked `Cut`; a symlinked or FIFO log is `Absent` and not
+  followed; `capture.json` names base, head, snapshot; a base that isn't an ancestor of HEAD, or a
+  missing clone, exits non-zero with a reason.
+- [ ] **Step 2–5:** FAIL, implement (git CLI inside the sandbox: `GIT_INDEX_FILE` + `add -A` +
+  `write-tree` + `commit-tree -p HEAD`, then `bundle create <file> <base>..refs/loom/head refs/loom/snapshot`;
+  `HEAD` not on `--branch` exits non-zero)
+  after `update-ref` in the clone; logs copied with `loom_run::jsonl`'s regular-file rules), PASS,
+  commit `feat(cli): loom kit capture writes a run's data (P05)`. (H10: the branch check here only fails an honest worker early.)
+
+### Task C2: The capturer (`loom-run::capture`) and `WorkerClone`
+
+**Files:** `crates/loom-run/src/capture/{mod,podman,local,manifest}.rs`, `crates/loom-run/src/workspace.rs`,
+`crates/loom-run/src/runner/*`, `crates/loom-run/src/launcher/*`, `crates/loom-run/tests/capture.rs`.
+**ACs:** TU-05.1, TU-05.4.
+
+- [ ] **Step 1: tests:** `PodmanCapturer` (Linux; `buildpack-deps:trixie-scm` pinned by digest, this
+  build's `loom` mounted, spec R-ad; the config's `[capture] image` defaults to the worker image): the container runs
+  with `--network none`, no `--env`, `--read-only`, `--pids-limit`, `--memory`, the clone at `/work`
+  and the empty capture folder at `/out` as its only mounts (asserted from `podman inspect`), is
+  labelled `loom.run=<id>` and removed afterwards; a capture that exceeds `timeout` is stopped and
+  returns `CaptureError::Timeout`; the manifest is read with `jsonl`'s rules and a sha it names that
+  isn't in the bundle is `CaptureError::Invalid`. `LocalCapturer` runs the same command as a
+  process. `WorkerClone` exposes no path and no git outside the crate, and an `UnstartedClone` used
+  after `start` doesn't compile (compile-fail doc tests); P03's workspace setup, the `commit-msg`
+  hook and the base-commit read go through `UnstartedClone::git`.
+- [ ] **Step 1b: hardening tests (spec §10.10):** H8: `podman inspect` shows `--http-proxy=false`,
+  `cap-drop=all`, `no-new-privileges`, `nosuid,nodev,noexec` on both mounts, the ulimits, `:Z` only on
+  the per-run folders; a timeout kills and removes the container; the capture refuses to start while
+  the worker's container still runs. H3: the capture folder is read with `openat2`
+  (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`); a `logs/` that is a symlink to a host folder reads
+  nothing; a missing `capture.json` is `CaptureError::Invalid`. H5: a capture folder over its total
+  cap is refused before anything is read. H12: in the worker image, a `git push` over HTTPS to a test
+  server asks the credential helper, which answers from `GH_TOKEN`.
+- [ ] **Step 2–5:** FAIL, implement (generic `Podman::run_detached`/`wait`, not the worker
+  `Session`; the image's `credential.https://github.com.helper`), PASS, commit
+  `feat(run): a sandboxed capture of each run (P05)`.
+
+### Task C3: The inspection repository (`loom::inspect`)
+
+**Files:** `crates/loom/src/inspect.rs`, `crates/loom/tests/inspect.rs`. **ACs:** TU-05.1, TU-05.2.
+
+- [ ] **Step 1: tests:** `open` creates `<data_dir>/inspect/<owner>/<name>.git` bare, with
+  `transfer/fetch/receive.fsckObjects=true`, `core.hooksPath` and `core.fsmonitor` off, no
+  `info/attributes`; `refresh_from_mirror` fetches `refs/heads/*` into `refs/remotes/origin/*`;
+  `fetch_bundle` stores `refs/runs/<id>/{head,snapshot}` and refuses a bundle over
+  `max_bundle_bytes`, a corrupt object (fsck), and a manifest whose shas differ from the bundle's
+  refs; `push` sends `refs/runs/<id>/head` to a bare remote under the branch name.
+- [ ] **Step 1b: hardening tests (spec §10.10):** H1: a `run.bundle` that is a directory holding a
+  repository, a symlink, a FIFO, or a file without a v2/v3 bundle header is refused, and only Loom's
+  copy is ever passed to git. H2: `loom serve` refuses a host git older than 2.48; a bundle with a
+  bad tree (an entry named `.git`) is refused by fsck. H6: the refspec takes only `refs/loom/head`
+  and `refs/loom/snapshot` (a bundle with extra refs stores none of them); a snapshot whose parent
+  isn't head, or a head that doesn't descend from base, is refused; `refs/runs/<id>/*` are deleted at
+  finish; two fetches into one repository run one after the other. H5: the host git on bundle data
+  runs with a memory and time cap.
+- [ ] **Step 2–5:** FAIL, implement (all through `loom_run::git::command`), PASS, commit
+  `feat(loom): Loom's own repository for each run's data (P05)`.
+
+### Task C4: `RepoView` and the role checks on captured data
+
+**Files:** `crates/loom-run/src/check/{mod,view,refiner,implementer,slicer,git}.rs`,
+`crates/loom/src/verdict/{mod,captured}.rs`, `crates/loom/src/kit_cmd.rs`,
+`crates/loom-run/tests/kit_checks.rs`, `crates/loom/tests/verdict.rs`. **ACs:** TU-05.1, TU-05.6.
+
+- [ ] **Step 1: tests:** every existing role-check case runs against both views (one test body,
+  two fixtures): clean vs dirty (snapshot ≠ head), a document committed vs changed after its commit,
+  the slicer's added story paths (committed and untracked), dispatch counts from the log;
+  `CapturedView`'s "pushed" asks `Remote::tip` and fails when GitHub's tip differs from head even
+  if the clone's tracking ref says otherwise; a document blob over `max_document_bytes` is a
+  failure naming the cap. The container's `loom kit check` and stop hook use `CloneView`.
+- [ ] **Step 2–5:** FAIL, implement, PASS, commit `feat(run): role checks read a repository view (P05)`.
+
+### Task C5: Approvals bound to content
+
+**Files:** `crates/loom/src/decider_mcp.rs`, `crates/loom/src/decider_socket.rs`,
+`crates/loom-core/src/decider/context.rs`, `crates/loom-store/migrations/<next>_approval_content.sql`,
+`crates/loom-store/src/runs/decider_calls.rs`, `crates/loom/src/verdict/approvals.rs`,
+`crates/loom/tests/support/stand_in.rs`, `crates/loom/tests/{decider_socket,verdict}.rs`.
+**ACs:** TU-05.3.
+
+- [ ] **Step 1: tests:** the shim's approval line carries the document's bytes and the latest
+  builder-check answer; a document over 1 MiB or missing gets an error reply and is recorded; the
+  socket stores Loom's own sha-256 of the bytes (a line carrying a different hash field is
+  ignored) and hands the bytes to `Decider::approve`; `DeciderContext` has no clone path; the
+  stand-in approves from the call's builder-check answer; the verdict passes when the snapshot's
+  design and plan hash to approved hashes, and fails when either changed after its approval or was
+  never approved (`// AC: TU-05.3`).
+- [ ] **Step 1b (H9):** an approval is stored with its run, story, path and hash; the verdict compares
+  it with the blob at **head**; an approval from another run or story doesn't count; the builder-check
+  answer and the dispatch counts are stored and shown as the worker's claims, and no verdict rests on
+  them alone.
+- [ ] **Step 2–5:** FAIL, implement (remove `head_of`), PASS, commit
+  `feat(loom): approvals are bound to the document's content (P05)`.
+
+### Task C6: The verdict and the driver on captured data
+
+**Files:** `crates/loom/src/verdict/{mod,rules}.rs`, `crates/loom/src/driver/{mod,prepare}.rs`,
+`crates/loom/src/step/loom_section.rs`, `crates/loom/tests/{driver,verdict,steps}.rs`.
+**ACs:** TU-05.2, TU-05.4.
+
+- [ ] **Step 1: tests:** after the worker stops, the driver captures, fetches into the inspection
+  repository, records `head_commit` from the checked manifest, and computes the verdict with
+  `CapturedView`; R4 and R8 run on `Checkout::at(inspection repo)` with the run's refs and
+  `refs/remotes/origin/<base>` (`// AC: TU-05.2`); the PR body's dispatch counts come from the
+  capture's log; a failed capture makes the run `failed` with `capture: <what>` and uses the retry
+  (`// AC: TU-05.4`); the run directory is removed after the capture unless `keep_run_dirs`.
+- [ ] **Step 2–5:** FAIL, implement (the driver no longer forces `keep_run_dirs`), PASS, commit
+  `feat(loom): the verdict reads only captured data (P05)`.
+
+### Task C7: Pushes and the slicer's finish from Loom's repository
+
+**Files:** `crates/loom/src/step/{finish_refiner,finish_slicer,remote}.rs`,
+`crates/loom-gate/src/repo/export.rs` (onto `git::command`), `crates/loom/tests/steps.rs`.
+**ACs:** TU-05.1, TU-05.6.
+
+- [ ] **Step 1: tests:** a passed refiner and an escalated refiner's checkpoint are pushed from the
+  inspection repository (`refs/runs/<id>/head:refs/heads/story/<key>`); the slicer's snapshot is
+  exported (`export_tree`), keyed and checked there, committed in the inspection repository with a
+  temporary index under Jann's identity with the `Loom-Run` trailer, refused when anything outside
+  the epic's `tickets/` differs from the base, pushed and opened as a PR (`// AC: TU-05.6`); a
+  missing capture → interrupted, as before; `fetch_from` no longer exists.
+- [ ] **Step 1b: hardening tests (spec §10.10):** H4: a push Loom makes is refused, and the finish
+  blocked with the paths named, when head doesn't descend from base, when the range has a merge
+  commit, or when a path outside the role's list changed (refiner: its design and plan; slicer: the
+  epic's `tickets/`); P03's mirror fetches with `fetch.fsckObjects`. H11: the slicer's commit is built
+  with `hash-object -w --no-filters` and `update-index --index-info` from head, so an export with a
+  `.gitattributes` setting `eol` or `ident` commits the bytes unchanged and no mode outside `tickets/`
+  changes. H5: `export_tree` refuses a tree over its byte or entry cap (checked with
+  `cat-file --batch-check` first) and streams its blobs.
+- [ ] **Step 2–5:** FAIL, implement, PASS, commit `feat(loom): pushes and slicing from Loom's own repository (P05)`.
+
+### Task C8: The guard, the source check, and `clone_git` removed
+
+**Files:** `crates/loom-run/src/{git,jsonl,lib}.rs`, `crates/loom-run/src/clone_git.rs` (deleted),
+`crates/loom-run/tests/clone_git.rs` (deleted; cases move to C9), `crates/loom/tests/no_host_git.rs`.
+**ACs:** TU-05.1.
+
+- [ ] **Step 1: tests:** `git::command` with a working directory or `-C` inside the registered runs
+  root (also through a symlinked path) returns `GitError::WorkerClone`, outside it runs, and
+  `UnstartedClone::git` still runs there before the start. H7: the guard also refuses `--git-dir`,
+  `--work-tree`, a positional path, `-c include.path=` and a `file://` URL that resolve under the
+  runs root, and `git::command` passes only an allowlist of environment variables (an inherited
+  `GIT_DIR` or `GIT_CONFIG_COUNT` never reaches git);
+  `jsonl::read` refuses the same root; the source check scans every `.rs` file of the workspace
+  (excluding `target/`) and fails on any `Command::new` (std or tokio) outside an allowlist of modules that
+  includes `crates/loom-run/src/git.rs`, `crates/loom/src/github.rs`, `crates/loom/src/capture_cmd.rs`
+  and the Podman wrappers, each listed with why (H7).
+- [ ] **Step 2–5:** FAIL, implement (register the runs root in `Runner::new`), PASS with the whole
+  workspace's tests (any remaining host call on a clone now fails loudly), commit
+  `feat(run): no host git on a worker's clone, enforced (P05)`.
+
+### Task C9: The hostile clone, end to end
+
+**Files:** `crates/loom/tests/hostile_clone.rs`, `crates/loom/tests/support/fake_worker/*`, READMEs
+of `loom` and `loom-run`. **ACs:** TU-05.1, TU-05.2.
+
+- [ ] **Step 1: the test** (Linux, Podman capturer, fake loop with a scripted implementer): the
+  worker leaves a clone with `core.fsmonitor`, a `filter.<x>.clean`/`.smudge` with a matching
+  `.gitattributes` line, `core.hooksPath` to a hook directory, an `include.path`,
+  `objects/info/alternates`, a nested repository with its own hooks, `gpg.program` with
+  `commit.gpgsign`, and symlinked logs plus a FIFO in `.git/loom/`. Each program writes a marker
+  file under the test's host temp folder. The run is captured, judged (R4/R8 pass on its real
+  commits), its PR body completed; afterwards no marker exists on the host (`// AC: TU-05.1`,
+  `// AC: TU-05.2`).
+- [ ] **Step 2–4:** run, fix what it shows, update the READMEs (the capture, the inspection
+  repository, the guard), commit `test(loom): a hostile clone runs nothing on the host (P05)`.
+- [ ] **Step 5:** run the full local gate, push to PR #50, add Part C's Rulings (spec §10.9) to the
+  PR body, and watch the PR's checks until they finish; fix what fails.

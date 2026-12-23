@@ -1,6 +1,6 @@
 # P05 · Story loop end to end — phase spec
 
-Status: approved by Jann (decider approval, trial step 1) · 3 Dec 2026
+Status: approved by Jann (decider approval, trial step 1) · 3 Dec 2026; §10 (decision 0058) approved by Jann · 23 Dec 2026
 Source: `docs/specs/00-umbrella.md` §9 P05, with §3.1 (life of an epic), §3.2 (who writes what),
 §4 (workflow kit), T3–T6, T11 and T14, read at umbrella **version 11** (the edits of decision
 0043, in the protected PR of §3). Scope and acceptance criteria come from there; this spec decides how.
@@ -433,3 +433,276 @@ key, the kit carries the rules); the JSON line format on the socket; index choic
 `claude`'s script format; the sandbox fixtures' contents beyond one ready story without
 dependencies, one ready epic without stories (`slicing = auto`) and one with `slicing = review`; how
 the planning clone is locked against concurrent fetches; the log lines.
+
+## 10. Addendum: the worker's clone is data only (decision 0058)
+
+Status: approved by Jann (refine step of the addendum, 23 Dec 2026). Surfaced by the final
+review's round 1, which found six ways a worker reaches the host through its clone. The ACs are
+unchanged. This section changes how R-a (the approval head), R-g (the refiner's push), R-m (the
+verdict's R4/R8), R-o (the slicer's finish) and R-v (approvals) are built. Where it and §4–§5
+disagree, this section wins.
+
+### 10.1 The rule
+
+**Once a worker's container has started, Loom never runs `git` or `gh` on that clone on the host,
+and never reads a file from it.** Everything Loom needs from a run reaches it as data, made inside a
+sandbox and read as untrusted.
+
+Already built in round 1, not redone here:
+- `gh` always runs with `--repo`, in Loom's own folder, with a cleared environment, and with the
+  planning token for the planning repo;
+- the untrusted-file reader `loom_run::jsonl` (regular files only, `O_NOFOLLOW`, 16 MiB).
+
+Before the worker starts, the clone is still Loom's own: P03 clones it, P05 provisions the slicer's
+copy, writes the `commit-msg` hook and reads the base commit. That stays as it is, with plain
+`loom_run::git`.
+
+### 10.2 The capture
+
+When the worker's container has stopped, the driver runs a **capture container**:
+
+- **Sandbox:**
+  - the worker image, with `--network none`;
+  - **no environment** passed: no credential, no proxy;
+  - no `/kit`;
+  - `--userns=keep-id` as the worker, a `--read-only` root;
+  - `--pids-limit` and `--memory` caps, and a wall-time cap (default 120 s, `[capture] timeout`).
+- **Mounts:** the clone at `/work`, read-write, because git writes the snapshot's objects there.
+  The only other mount is a fresh, empty **capture folder** `<data_dir>/captures/<run id>/`, at
+  `/out`.
+- **Command:** `loom kit capture --out /out --base <base commit> --branch <story branch>`. The
+  image's `loom` is the server's own build. The capture fails unless the clone's `HEAD` is the story
+  branch (`--branch`), so every check, push and rule judges the same commit. It runs git **inside the sandbox**, where the worker's
+  configuration may do what it likes, but only to itself.
+
+`loom kit capture` writes:
+
+| File | Content |
+|---|---|
+| `run.bundle` | `git bundle create` of `refs/loom/head` (the clone's `HEAD`) and `refs/loom/snapshot`, with the base commit as prerequisite (`<base>..`) |
+| `refs/loom/snapshot` (in the bundle) | a commit whose parent is `HEAD` and whose tree is the work tree as `git add -A` sees it. It is built with a temporary index (`GIT_INDEX_FILE`), so uncommitted and untracked files are in it and the clone's index is untouched |
+| `logs/<name>.jsonl` | copies of `.git/loom/{dispatches,skills,ask-decider}.jsonl`: regular files only, each cut at 16 MiB |
+| `capture.json` | format 1, the run id, the base, head and snapshot shas, and which logs were cut or absent |
+
+The capture is not trusted output. Loom reads it like any other file a worker can influence:
+- `capture.json` and `logs/` with `loom_run::jsonl`'s rules: regular files, no links followed,
+  size caps;
+- the bundle is capped at `[capture] max_bundle_bytes` (default 1 GiB);
+- every sha the capture names is checked against the repository Loom fetched it into (§10.3).
+
+A capture that times out, fails, or leaves a missing or invalid file makes the run **failed**, with
+the cause `capture: <what>`. Under R-e it counts as an attempt: a worker that breaks its clone
+breaks its own run.
+
+After the capture, the run directory is removed: P03's `keep_run_dirs` decides again, and the
+driver no longer forces it on. The capture folder lives until the run's finish step is done.
+
+### 10.3 Loom's own repository
+
+For each repository (a component, or the planning repo), Loom keeps a bare **inspection repository**
+at `<data_dir>/inspect/<owner>/<name>.git`. Only Loom makes and configures it:
+- `transfer.fsckObjects`, `fetch.fsckObjects` and `receive.fsckObjects` on;
+- `core.hooksPath`, `core.fsmonitor` and attributes off;
+- no filters and no alternates.
+
+Each use goes in this order:
+1. It fetches the repository's P03 mirror (`refs/heads/*:refs/remotes/origin/*`), so the bundle's
+   prerequisite is present.
+2. It fetches the bundle (`refs/loom/*:refs/runs/<run id>/*`), with fsck.
+
+Every host-side check reads only this repository, and only these refs.
+
+The mirror itself is not used for this, because its `+refs/*:refs/*` fetch with prune would delete
+`refs/runs/*`. P06's `Checkout` (`loom-gate::repo`) already reads a bare repository by revs, and
+the verdict uses it on the inspection repository.
+
+### 10.4 Where each host-side git goes
+
+| Today (on the worker's clone) | After |
+|---|---|
+| `driver/mod.rs`: `rev-parse HEAD` at the run's end | `capture.json`'s head, checked against `refs/runs/<id>/head` |
+| `decider_socket.rs`: `head_of`, live, per call | gone: an approval is bound to the document's bytes (§10.5) |
+| `verdict/approvals.rs`: `changed_since` (`log head..HEAD -- doc`) | the sha-256 of the document in the snapshot equals the approved hash |
+| `verdict/rules.rs`: `Checkout::at(work)`, plain git, unfiltered (R4, R8) | `Checkout::at(inspection repo)`, with `refs/runs/<id>/head` and `refs/remotes/origin/<base>` |
+| Role checks (`check/{refiner,implementer,slicer}.rs`): `status --porcelain`, `log -1 -- <doc>`, `rev-parse @{u}` | **Clean:** head and snapshot have equal trees. **Committed:** a document's blob is the same at head and in the snapshot. **Pushed:** `Remote::tip(branch)` on GitHub equals head (`ls-remote` by Loom, not the clone's tracking ref) |
+| Slicer: new story paths (`diff --diff-filter=A`, `ls-files --others`) | the diff of base and snapshot in the inspection repository |
+| The refiner's and implementer's documents, read with `fs::read_to_string` | blobs read from the inspection repository (`cat-file`), capped |
+| `dispatch::read` and `loom_section`'s dispatch counts, from `.git/loom/` | the capture's `logs/dispatches.jsonl`, read with `loom_run::jsonl` |
+| `step/finish_slicer.rs`: `keys::assign` and a commit in the clone, `diff`, `rev-parse` | the snapshot is exported into a Loom scratch folder by P06's `export_tree` (which refuses escaping paths); `keys::assign` and `loom plan check` run there; the commit is made in the inspection repository from that export, with a temporary index (`git add -A -- <epic>/tickets`, `write-tree`, `commit-tree -p head`), under Jann's identity with the `Loom-Run` trailer; only the epic's `tickets/` may differ from the base |
+| `step/remote.rs`: `fetch_from(work)`, then a push (refiner, checkpoint, slicer) | `git push` from the inspection repository: `refs/runs/<id>/head:refs/heads/<branch>` (for the slicer, the commit above) |
+| `finish_refiner.rs` / `finish_slicer.rs`: `work_dir.is_dir()` | the capture folder and its refs exist; absent → interrupted, as before |
+
+### 10.5 Approvals bound to content
+
+- **The shim sends the document.** On each `kind: approval` call, `loom kit decider` (the shim
+  inside the container) sends the document's bytes, capped at 1 MiB (a bigger or missing document
+  gets an error reply). It also sends the latest builder-check answer from the dispatch log, if
+  there is one. These extra fields are the shim's, on the socket line; the model's `ask_decider`
+  input doesn't change.
+- **Loom hashes what it receives.** The socket server hashes the bytes itself (sha-256), stores
+  the hash and the bytes in `decider_calls`, and passes the bytes to `Decider::approve`. A decider
+  judges exactly what it approved.
+- **A decider never gets a clone path.** `DeciderContext.work` goes. The test stand-in reads the
+  builder-check answer from the call.
+- **The evidence changes.** `Evidence.approvals` become `{ document, sha256 }`. R-v now reads: the
+  design and the plan in the snapshot hash to an approved hash. "After the document's last change"
+  follows from that.
+
+### 10.6 One check, two places
+
+The role checks still run inside the container too, as the stop hook's nudge and as `loom kit
+check` (P04 R-j). There, git on `/work` is the worker's own business.
+
+The checks are written once, against a small trait `RepoView` (`loom-run::check`) with `head`,
+`is_clean`, `blob_at(rev, path)`, `added_paths(base)`, `log(name)` and `pr()`. It has two
+implementations:
+- **`CloneView`:** git and files on `/work`, used only in the container;
+- **`CapturedView`:** the inspection repository, the run's refs and the capture's logs, used on
+  the host.
+
+Loom's verdict uses only `CapturedView`.
+
+### 10.7 What remains of `clone_git`, and how the rule is enforced
+
+`clone_git` is removed: no host call on a worker's clone remains, and the container needs no
+overrides. Its test cases (fsmonitor, filters, signing, hooks, includes, alternates) move to the
+hostile-clone test below, where they prove that nothing of the clone runs on the host.
+
+The rule is enforced in code (directive 6):
+
+1. **Two types, before and after the start.** P03 makes the clone as an `UnstartedClone`
+   (`loom-run`). Only it can run git (`UnstartedClone::git`), and the setup of §10.1 uses that.
+   Starting the worker's container consumes it and leaves a `WorkerClone`, which has no `Deref`, no
+   `as_path` and no git: only the launcher's mount and the capturer can take its path. Host helpers
+   take paths of Loom's own folders.
+2. **A guard at the one entry for git and files.** `loom_run::git::command` refuses a working
+   directory or `-C` path inside `<data_dir>/runs/` with `GitError::WorkerClone`. Paths are
+   canonicalised, and the runs root is registered once, when the `Runner` is made. The only way
+   past it is `UnstartedClone::git`, which exists only until the start. `loom_run::jsonl::read`
+   refuses the same root.
+3. **A source check.** A test fails when `Command::new("git")` or `Command::new("gh")` appears
+   outside `loom_run::git`, `loom::github` and the capture command. P06's `export.rs` moves onto
+   `git::command` for this.
+4. **A hostile clone.** An end-to-end test on the fake loop gives the worker a clone that tries
+   every way in. Each of these points at a program that would write a marker file on the host:
+   - `core.fsmonitor`;
+   - a `filter` with a `.gitattributes` entry;
+   - `core.hooksPath`;
+   - an `include`;
+   - `objects/info/alternates`;
+   - a nested repository with its own hooks;
+   - symlinked logs and a FIFO in `.git/loom/`.
+
+   The run is captured, judged and pushed, and afterwards no marker exists.
+
+### 10.8 Tests and CI
+
+- **On Linux (CI):** the capture container needs Podman. The hostile-clone test runs with the
+  Podman capturer. The image is a config value, `[capture] image`, which defaults to the worker
+  image in production. The capture needs only `git` and `loom`, so CI uses the official
+  `buildpack-deps:trixie-scm` (Debian with git), pinned by digest, with this build's `loom`
+  mounted in. Container tests pull only pinned images (decision 0014), so no workflow changes.
+- **On the local launcher:** the fake loop uses a `LocalCapturer`, which runs the same
+  `loom kit capture` as a local process. The capture's logic is the same; only the sandbox is
+  missing, as with P03's `LocalLauncher` (R-p).
+
+### 10.9 Calls (Rulings, for Jann to check)
+
+- **R-x The status is derived, not captured as text.** Decision 0058's "the clone's status" is the
+  tree diff of head and snapshot in Loom's repository: one source, and no second parser. — Cost if
+  wrong: none; a status file can be added to the capture.
+- **R-y A failed capture is the run's failure,** and uses its retry. — Only the worker's own clone
+  can make it fail. — Cost if wrong: one arm of R-e.
+- **R-z "Pushed" is asked of GitHub,** not of the clone's remote-tracking ref. — The clone's refs
+  are the worker's. — Cost: one `ls-remote` per implementer verdict.
+- **R-aa The approved document travels in the call.** The shim sends its bytes, and Loom hashes
+  them. — This removes the live read of the clone and gives P11 the exact text it approves. —
+  Cost: up to 1 MiB per approval in `decider_calls`.
+- **R-ab Limits:** capture timeout 120 s, bundle 1 GiB, logs 16 MiB each, documents 1 MiB, all in
+  the server config. — Cost if wrong: a number.
+- **R-ad The capture's image is configurable, the worker image by default.** CI uses a pinned
+  Debian image with git and a mounted `loom`. — Building the full worker image in CI would need
+  network installs and a protected workflow change. — Cost if wrong: the CI capture runs on another
+  git version than production; the live test uses the real worker image.
+- **R-ae `HEAD` must be the story branch** at capture time, or the capture fails (R-y). — Cost:
+  none; the kit's rules already end every role on its branch.
+- **R-ac `clone_git` goes.** — No caller is left. Decision 0058 keeps it "only where Loom must still
+  run git on a clone it did not make", and there is no such place. — Cost: none.
+
+### 10.10 Hardening from the research
+
+A research pass checked §10.1–10.9 against git's own security model and comparable systems
+(23 Dec 2026). The approach matches git's documented boundary: an untrusted repository comes in
+"through the transport layer", and git commands never run inside it
+(https://git-scm.com/docs/gitsecurityboundary). The edges needed these fixes. Each is part of the
+task named in brackets.
+
+- **H1 The bundle is copied before git sees it** [C3]. `run.bundle` is opened without following
+  any link, must be a regular file under the cap, and is copied into a Loom temporary file. Its
+  first line must be a v2 or v3 bundle header. Only the copy is fetched. — Otherwise a directory or
+  link named `run.bundle` makes `git fetch` use the local transport and serve an attacker's
+  repository, with alternates into other repositories (CVE-2022-39253 class).
+- **H2 fsck on bundles is checked, not assumed** [C3]. `loom serve` refuses to start on a host git
+  older than 2.48, where fsck on bundle fetches is complete (release notes 2.46–2.48). A test fetches
+  a bundle with a bad tree (an entry named `.git`) and expects the refusal.
+- **H3 No link is followed anywhere in a capture path** [C2, C8]. The untrusted reader opens every
+  capture file from the capture folder with `openat2` and `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`
+  (rustix), so a linked `logs/` folder can't lead out. `capture.json` must exist; a missing log
+  reads as empty.
+- **H4 Every push Loom makes is limited in content** [C7]. Before any push made with Loom's token:
+  the head descends from the base (`merge-base --is-ancestor`), the range has no merge commit, and
+  the changed paths are on the role's list: for the refiner, its design and plan paths; for the
+  slicer, the epic's `tickets/`. Anything else blocks the run's finish with the paths named. P03's
+  mirror fetches with `fetch.fsckObjects` too.
+- **H5 Resource caps on the host side** [C2, C3, C7]. The capture folder's total size is checked
+  (walk without following links, capped at `max_bundle_bytes` plus the log caps) before anything is
+  read. The host git that reads bundle data runs with a memory and time cap. P06's `export_tree`
+  checks sizes and the entry count with `cat-file --batch-check` first, caps them, and streams the
+  blobs instead of holding them all in memory.
+- **H6 The fetch takes exactly the two refs** [C3]. The refspec names `refs/loom/head` and
+  `refs/loom/snapshot` only. Loom checks that the snapshot's only parent is head and that head
+  descends from base. A run's `refs/runs/<id>/*` are deleted when its finish is done, and fetches
+  into an inspection repository are serialised against each other and against `gc`.
+- **H7 The guard closes its gaps** [C8]. `git::command` clears the environment and passes only an
+  allowlist (no `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_*`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`), and
+  refuses any argument (positional path, `--git-dir`, `--work-tree`, `-c include.path=`, a
+  `file://` URL) that resolves under the runs root, not only the working directory. The source check
+  flags every `Command::new` (std and tokio) outside an allowlist of modules, not only the literal
+  `"git"`.
+- **H8 The capture container's Podman flags** [C2]: `--http-proxy=false` (Podman copies the host's
+  proxy variables by default), `--cap-drop=all`, `--security-opt no-new-privileges`,
+  `nosuid,nodev,noexec` on `/work` and `/out`, `--ulimit nofile` and `fsize`, `:Z` only on the
+  per-run folders, and on timeout a kill plus `rm`. Before it starts, Loom checks that nothing of the
+  worker's container is still running.
+- **H9 Approvals are bound to the run and to head** [C5]. An approval is stored as (run, story,
+  document path, sha-256). The verdict compares it with the blob at **head**, which is what gets
+  pushed, and a match from another run or story doesn't count. The builder-check answer and the
+  dispatch counts are the worker's claims: they are stored and shown labelled as such, and never
+  decide a verdict alone.
+- **H10 Checks inside the capture prove nothing** [C1, C6]. "`HEAD` is the story branch" runs in
+  the worker's sandbox, so it only helps an honest worker fail early. The host decides from its own
+  facts: for the implementer, GitHub's tip of `story/<key>` equals head; for the refiner and slicer,
+  Loom pushes head to the branch itself. Ignored files are not in the snapshot (git's own meaning of
+  "clean"), so a worker could hide uncommitted state behind `.gitignore`; that changes nothing that
+  gets pushed. Ruled, not fixed.
+- **H11 The slicer's commit changes only its files** [C7]. Loom writes each changed `tickets/` file
+  as a blob with `hash-object -w --no-filters` and puts it into an index built from head with
+  `update-index --index-info`. Every other entry stays head's, byte for byte. `add -A` on the export
+  would let the export's own `.gitattributes` (`eol`, `ident`, `working-tree-encoding`) change the
+  bytes, and would change modes outside `tickets/`.
+- **H12 The worker's push authenticates the standard way** [C2, image]. The worker image sets
+  `credential.https://github.com.helper` to `!gh auth git-credential`, which reads `GH_TOKEN` at push
+  time. This is the standard pattern, and it works for private repos. The capture container gets no
+  token, so the helper does nothing there.
+
+- **H13 The worker's token is limited by GitHub** (decision 0059, Jann). A worker can copy its
+  long-lived token out and use it after its verdict. P05 builds nothing for it: P07 merges only the
+  judged commit (`gh pr merge --match-head-commit`), and the repo contract's R3 gains a ruleset that
+  limits branches to `story/**` and `loom/**` and forbids tag changes. Short-lived per-run
+  credentials are later work (umbrella §11).
+
+Not adopted: running the worker without `--userns=keep-id`, so that its clone is owned by a sub-uid
+and git's own `safe.directory` check (CVE-2022-24765) refuses host git there for free. It is good
+defence in depth, but it changes P03's run model (cleanup through `podman unshare`, ownership of
+every run file). The type, the guard and the hostile-clone test cover the same ground in code. —
+Cost if wrong: one more layer missing; it can be added in its own story.

@@ -57,6 +57,23 @@ Fork PRs: #2 (kit 1.1.0), #3 (kit 1.2.0), both merged by Jann; gate PR #48 merge
 | Wall time | Process 1: 1 h 18 min (API 49 min), 23 Dec 2026 |
 | CI green on first push | no: after round 1's fixes, `coverage` failed (the instrumented fake `gh` saw its own `__LLVM_PROFILE_RT_*` variable; fixed in the fake's recorder) and `commit-msg` failed on three fix commits whose summary started upper-case. The fix subagent had reported `commit-msg` as passing; it was not. With Jann's approval (23 Dec 2026) the three messages were reworded (`filter-branch --msg-filter`, trees identical) and pushed with `--force-with-lease` |
 
+### Addendum (decision 0058): refine, 23 Dec 2026
+
+Spec §10 and plan Part C (C1–C9) written from a code map of every host-side git on a worker's
+clone. Builder check: 3 questions, 0 to Jann (the guard vs the setup before the start → two
+types; the CI capture image → a pinned Debian image with git, R-ad; `HEAD` vs the story branch →
+R-ae). Jann asked for research against existing practice (decision 0048 had been skipped): a
+research pass with web sources found 12 holes, fixed as H1–H12 in §10.10 (bundle opened as a
+path, fsck by git version, parent symlinks, unrestricted Loom pushes, resource bombs, loose
+refspec, guard gaps, Podman defaults, worker claims in approvals, in-sandbox checks, the slicer's
+`add -A`, the private-repo push). A missing credential helper for the worker's own push was found
+while answering Jann.
+
+| # | Question | Answer | Decision record |
+|---|---|---|---|
+| A2 | Approve the addendum (spec §10 with §10.10, plan Part C). | Approved ("Yes please"). | – |
+| A1 | The worker's long-lived token outlives its verdict: limit it on GitHub now (A: `--match-head-commit`, an R3 ruleset; per-run credentials later), or per-run tokens from a worker App now (B)? | A ("Sounds enough for now"). PR #54. | 0059 |
+
 ## Verdict
 
 - **Would Jann have merged it as is?** yes / with changes / no
