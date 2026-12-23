@@ -21,8 +21,12 @@
 //! Fetches into one inspection repository run one after the other: each holds
 //! [`InspectRepo::lock`], a lock of the repository's path shared by the whole process. Anything
 //! else that rewrites the repository's objects or refs (a `git gc`, a `maintenance run`) must hold
-//! it too. The automatic maintenance a mirror refresh starts runs attached, inside that fetch and
-//! so under the lock.
+//! it too. No fetch starts automatic maintenance (`--no-auto-maintenance`): a gc over objects a
+//! bundle brought would run outside the caps. Every git that runs on this repository runs under a
+//! time and data-memory cap (`loom_run::git::run_capped`), so none holds the lock forever.
+//!
+//! The lock is keyed by the repository's path as built from `data_dir`: every caller in the
+//! process must pass the server's one `data_dir`, spelt the same way (`Config.data_dir`).
 
 mod bundle;
 mod host_git;
@@ -53,6 +57,14 @@ pub const BUNDLE_FETCH_LIMIT: Duration = FETCH_LIMIT;
 /// The threads `index-pack` may use on a bundle: each holds its own delta cache, so a bounded
 /// count keeps an honest bundle within [`BUNDLE_DATA_BYTES`] on any machine.
 const BUNDLE_THREADS: &str = "pack.threads=2";
+/// The caps of every other git on this repository: reads of refs and commits, ref updates.
+const CHECK_CAPS: Caps = Caps {
+    time: Duration::from_secs(30),
+    data_bytes: BUNDLE_DATA_BYTES,
+};
+
+/// Set once the host passed [`check_host`] in this process.
+static HOST_CHECKED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
 /// The inspection repository could not be used, or a run's data in it is refused.
 #[derive(Debug, Error)]
@@ -139,8 +151,14 @@ impl InspectRepo {
     /// exist yet, and checks that it is as Loom makes it. The bundle cap is
     /// [`CaptureLimits::default`]'s until [`InspectRepo::with_limits`] sets the server's.
     ///
+    /// The first open in a process runs [`check_host`], so no caller fetches into a repository
+    /// on a git whose fsck skips bundles. Under the lock, the repository's scratch folder
+    /// (`<data_dir>/inspect/tmp/<owner>/<name>`) is emptied of copies a crash left.
+    ///
     /// # Errors
-    /// [`InspectError::Name`] for an owner or name that is no plain path part;
+    /// [`InspectError::HostGit`] (or [`InspectError::Git`]) when the host's git is too old or
+    /// can't run under its caps; [`InspectError::Name`] for an owner or name that is no plain
+    /// path part;
     /// [`InspectError::Config`] when the repository is not as Loom made it; [`InspectError::Git`]
     /// or [`InspectError::Io`] when making it fails.
     pub async fn open(data_dir: &Path, repo: &RepoId) -> Result<Self, InspectError> {
@@ -153,11 +171,12 @@ impl InspectRepo {
                 return Err(InspectError::Name(format!("repository part {part:?}")));
             }
         }
+        HOST_CHECKED.get_or_try_init(check_host).await?;
         let root = data_dir.join("inspect");
         let path = root.join(&repo.owner).join(format!("{}.git", repo.name));
         let made = Self {
             path,
-            scratch: root.join("tmp"),
+            scratch: root.join("tmp").join(&repo.owner).join(&repo.name),
             limits: CaptureLimits::default(),
         };
         {
@@ -166,6 +185,7 @@ impl InspectRepo {
                 made.create().await?;
             }
             setup::verify(&made.path).await?;
+            made.clear_scratch()?;
         }
         Ok(made)
     }
@@ -187,6 +207,16 @@ impl InspectRepo {
     /// else that rewrites its objects or refs (`git gc`).
     pub async fn lock(&self) -> OwnedMutexGuard<()> {
         locks::lock(&self.path).await
+    }
+
+    /// Removes what the scratch folder holds: copies of bundles a crash left. The caller holds the
+    /// lock, so no fetch of this repository is using one.
+    fn clear_scratch(&self) -> Result<(), InspectError> {
+        match std::fs::remove_dir_all(&self.scratch) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(InspectError::io("remove", &self.scratch)(e)),
+        }
     }
 
     /// Makes the repository in a temporary sibling and moves it into place, so a failure halfway
@@ -220,6 +250,7 @@ impl InspectRepo {
             "--prune".as_ref(),
             "--no-tags".as_ref(),
             "--no-write-fetch-head".as_ref(),
+            "--no-auto-maintenance".as_ref(),
             "--".as_ref(),
             mirror.as_os_str(),
             "+refs/heads/*:refs/remotes/origin/*".as_ref(),
@@ -240,7 +271,9 @@ impl InspectRepo {
     /// 3. the fetched head and snapshot must be the manifest's, the snapshot's only parent must be
     ///    head, and head must descend from the manifest's base (H6).
     ///
-    /// When a check after the fetch fails, the run's refs are deleted again.
+    /// When a check after the fetch fails, the run's refs are deleted again. A run is fetched
+    /// once: when `refs/runs/<run id>/` already holds a ref, the fetch is refused before anything
+    /// is fetched and those refs stay, so the refs a refused fetch deletes are always its own.
     ///
     /// # Errors
     /// [`InspectError::Bundle`] for each check that fails, the fsck included;
@@ -259,6 +292,12 @@ impl InspectRepo {
             }
         }
         let _guard = self.lock().await;
+        if !self.run_refs(manifest.run).await?.is_empty() {
+            return Err(InspectError::Bundle(format!(
+                "run {} was fetched already",
+                manifest.run
+            )));
+        }
         let (source, scratch, max) = (
             capture.clone(),
             self.scratch.clone(),
@@ -348,12 +387,19 @@ impl InspectRepo {
         Ok(RunRefs { head, snapshot })
     }
 
-    /// The commit `reference` points at.
+    /// The sha `reference` holds, which must name a commit itself (not a tag of one).
     async fn commit_of(&self, reference: &str) -> Result<String, InspectError> {
-        let commit = format!("{reference}^{{commit}}");
-        self.git(&["rev-parse", "--verify", "--quiet", &commit])
+        let not_commit = || InspectError::Bundle(format!("{reference} is not a commit"));
+        let sha = self
+            .git(&["rev-parse", "--verify", "--quiet", reference])
             .await
-            .map_err(|_| InspectError::Bundle(format!("{reference} is not a commit")))
+            .map_err(|_| not_commit())?;
+        let kind = self.git(&["cat-file", "-t", &sha]).await?;
+        if kind == "commit" {
+            Ok(sha)
+        } else {
+            Err(not_commit())
+        }
     }
 
     /// Deletes `run`'s refs (`refs/runs/<run id>/*`) once its finish is done. Holds this
@@ -368,14 +414,19 @@ impl InspectRepo {
 
     /// Deletes every ref under `refs/runs/<run id>/`; the caller holds the lock.
     async fn delete_refs(&self, run: RunId) -> Result<(), InspectError> {
+        for reference in self.run_refs(run).await? {
+            self.git(&["update-ref", "-d", &reference]).await?;
+        }
+        Ok(())
+    }
+
+    /// The refs under `refs/runs/<run id>/`.
+    async fn run_refs(&self, run: RunId) -> Result<Vec<String>, InspectError> {
         let prefix = format!("refs/runs/{run}/");
         let listed = self
             .git(&["for-each-ref", "--format=%(refname)", &prefix])
             .await?;
-        for reference in listed.lines() {
-            self.git(&["update-ref", "-d", reference]).await?;
-        }
-        Ok(())
+        Ok(listed.lines().map(str::to_owned).collect())
     }
 
     /// Pushes `rev` of this repository (such as [`head_ref`] of a run) to the branch `branch` of
@@ -422,10 +473,10 @@ impl InspectRepo {
         Ok(())
     }
 
-    /// Runs `git <args>` on this repository.
+    /// Runs `git <args>` on this repository, under [`CHECK_CAPS`].
     async fn git(&self, args: &[&str]) -> Result<String, GitError> {
         let mut all: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.path.as_os_str()];
         all.extend(args.iter().map(OsStr::new));
-        git::run(None, &all).await
+        git::run_capped(None, &all, CHECK_CAPS).await
     }
 }

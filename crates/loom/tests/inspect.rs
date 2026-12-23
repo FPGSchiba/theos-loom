@@ -191,7 +191,7 @@ impl World {
     }
 
     fn scratch_is_empty(&self) -> bool {
-        std::fs::read_dir(self.data().join("inspect/tmp"))
+        std::fs::read_dir(self.data().join("inspect/tmp/acme/shop"))
             .map_or(true, |mut entries| entries.next().is_none())
     }
 }
@@ -706,6 +706,59 @@ async fn a_head_that_does_not_descend_from_the_base_is_refused() {
 
     assert!(why.contains("does not descend from the base"), "{why}");
     assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_ref_that_holds_a_tag_and_not_a_commit_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let head = world.commit_on(&world.base, "b.txt");
+    let snapshot = world.commit_on(&head, "c.txt");
+    git(&world.src, &["tag", "-a", "-m", "t", "loom-tag", &head]);
+    let tag = git(&world.src, &["rev-parse", "refs/tags/loom-tag"]);
+    let capture = world.capture(
+        run,
+        &[("refs/loom/head", &tag), ("refs/loom/snapshot", &snapshot)],
+        &tag,
+        &snapshot,
+    );
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("is not a commit"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_run_is_fetched_once_and_a_second_fetch_leaves_its_refs_alone() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, head, _) = world.honest(run);
+    world
+        .repo
+        .fetch_bundle(&capture)
+        .await
+        .expect("the first fetch");
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("fetched already"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), [head_ref(run), snapshot_ref(run)]);
+    assert_eq!(git(world.repo.path(), &["rev-parse", &head_ref(run)]), head);
+}
+
+#[tokio::test]
+async fn open_removes_the_copies_a_crash_left() {
+    let world = World::new().await;
+    let scratch = world.data().join("inspect/tmp/acme/shop");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    std::fs::write(scratch.join(".tmpLEFT"), "half a bundle").expect("write");
+
+    InspectRepo::open(&world.data(), &repo_id())
+        .await
+        .expect("reopen");
+
+    assert!(world.scratch_is_empty());
 }
 
 #[tokio::test]

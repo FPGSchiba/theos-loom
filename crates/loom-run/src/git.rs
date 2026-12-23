@@ -166,8 +166,18 @@ pub async fn run_capped(
 ) -> Result<String, GitError> {
     let mut command = capped_command(cwd, args, caps);
     procgroup::isolate(&mut command);
-    let raw = execute(command, &display(args), Some(caps.time)).await?;
+    let raw = execute(command, &capped_display(args), Some(caps.time)).await?;
     Ok(trimmed(&raw))
+}
+
+/// The command line of [`run_capped`] for messages: on Linux it names `prlimit`, so a host
+/// without it is told what is missing.
+fn capped_display(args: &[&OsStr]) -> String {
+    if cfg!(target_os = "linux") {
+        format!("prlimit -- {}", display(args))
+    } else {
+        display(args)
+    }
 }
 
 /// The command [`run_capped`] runs.
@@ -436,6 +446,18 @@ mod tests {
         };
         let ran = run_capped(None, &["version".as_ref()], tiny).await;
         assert!(matches!(ran, Err(GitError::Failed { .. })), "{ran:?}");
+        // A missing `prlimit` is named in the error.
+        let args = ["version".as_ref()];
+        let missing = Command::new("/nonexistent/prlimit");
+        let error = execute(missing, &capped_display(&args), None)
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.starts_with("could not start `prlimit -- git version`"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

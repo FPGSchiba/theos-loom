@@ -67,7 +67,8 @@ App is checked, and only then the database, the network and the containers are r
   URL, Claude token, GitHub token, planning token); a value in a name's place is an error and is
   never echoed. Secrets are read once at start (rotation needs a restart).
 - **The host's git** must be 2.48 or newer, and util-linux's `prlimit` must be installed: `serve`
-  checks both first and refuses to start otherwise (spec H2, H5).
+  checks both first and refuses to start otherwise (spec H2, H5). Debian trixie's stock git
+  (2.47) is refused, so a deployment there (P19) needs a newer git, from backports or source.
 - **The inspection repositories** (`inspect/`, spec §10.3): one bare repository of Loom's per
   GitHub repository, `<data_dir>/inspect/<owner>/<name>.git`, with fsck on and hooks, fsmonitor,
   attributes, filters and alternates off. A run's capture bundle is copied, fetched into

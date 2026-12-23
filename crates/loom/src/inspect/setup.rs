@@ -13,8 +13,8 @@ use super::InspectError;
 /// - no hooks (`core.hooksPath` names a path that can't hold any) and no fsmonitor;
 /// - no attributes: none from a global file, and none from a tree (a bare repository reads them
 ///   from `HEAD`'s tree by default; `attr.tree` names the empty tree instead);
-/// - automatic maintenance runs attached, inside the fetch that starts it and so under the
-///   repository's lock ([`super::InspectRepo::lock`]).
+/// - automatic maintenance, should any git start it, runs attached and so under the
+///   repository's lock ([`super::InspectRepo::lock`]); Loom's fetches start none.
 pub(super) const CONFIG: [(&str, &str); 9] = [
     ("transfer.fsckObjects", "true"),
     ("fetch.fsckObjects", "true"),
