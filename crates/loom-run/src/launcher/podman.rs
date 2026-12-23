@@ -4,7 +4,9 @@
 //! `podman exec` in it. Everything it creates carries the label `loom.run=<run id>`, so stopping
 //! or aborting a run removes exactly that run's containers and networks. Linux only (D2).
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use loom_core::run::{RunEvent, RunId};
@@ -13,9 +15,10 @@ use tokio::time::{Instant, timeout_at};
 
 use super::child::Children;
 use super::{BoxFuture, Exec, LaunchContext, LaunchError, Launcher, Session};
-use crate::config::{PROXY_VARS, RunConfig, is_env_name, is_reserved_env};
+use crate::config::{Mount, PROXY_VARS, RunConfig, is_env_name, is_reserved_env};
 use crate::egress::proxy::{Proxy, ProxySpec, proxy_name, proxy_url};
 use crate::podman::{Podman, PodmanError, within};
+use crate::worker_clone::WorkerClone;
 use crate::workspace::run_dir;
 
 /// The label key on everything of a run.
@@ -116,7 +119,7 @@ impl PodmanLauncher {
     }
 
     /// Creates the run's network, proxy and container; returns the started session.
-    async fn create(&self, ctx: &LaunchContext) -> Result<PodmanSession, LaunchError> {
+    async fn create(&self, ctx: Launch) -> Result<PodmanSession, LaunchError> {
         let label = run_label(ctx.run);
         let network = network_name(ctx.run);
         // No route out; names on it resolve through Podman's own resolver. A DNS channel that
@@ -138,11 +141,12 @@ impl PodmanLauncher {
             },
         )
         .await?;
-        let owner = tokio::fs::metadata(&ctx.workspace).await.map_err(|e| {
-            LaunchError::Other(format!("cannot read {}: {e}", ctx.workspace.display()))
-        })?;
+        let work = ctx.work.mount_source();
+        let owner = tokio::fs::metadata(work)
+            .await
+            .map_err(|e| LaunchError::Other(format!("cannot read {}: {e}", work.display())))?;
         let args = run_args(&RunArgs {
-            ctx,
+            ctx: &ctx,
             label: &label,
             network: &network,
             user: (owner.uid(), owner.gid()),
@@ -155,6 +159,7 @@ impl PodmanLauncher {
         Ok(PodmanSession {
             podman: self.podman.clone(),
             run: ctx.run,
+            work: ctx.work,
             id,
             image,
             children: Children::new(),
@@ -168,16 +173,17 @@ impl PodmanLauncher {
 impl Launcher for PodmanLauncher {
     /// Refuses unless Podman runs rootless (spec §5.3 step 1); on a failure after the check,
     /// removes whatever of the run it created before it returns the error.
-    async fn start(&self, ctx: &LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
+    async fn start(&self, ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
         if !self.podman.is_rootless().await? {
             return Err(LaunchError::NotRootless);
         }
-        match self.create(ctx).await {
+        let run = ctx.run;
+        match self.create(Launch::start(ctx)).await {
             Ok(session) => Ok(Box::new(session)),
             Err(error) => {
                 let deadline = Instant::now() + CLEANUP_LIMIT;
-                if let Err(cleanup) = teardown(&self.podman, ctx.run, deadline).await {
-                    tracing::warn!(error = %cleanup, run = %ctx.run, "could not clean up a failed start");
+                if let Err(cleanup) = teardown(&self.podman, run, deadline).await {
+                    tracing::warn!(error = %cleanup, %run, "could not clean up a failed start");
                 }
                 Err(error)
             }
@@ -190,9 +196,34 @@ impl Launcher for PodmanLauncher {
     }
 }
 
+/// A [`LaunchContext`] whose clone has started.
+#[derive(Clone)]
+struct Launch {
+    run: RunId,
+    work: WorkerClone,
+    kit: PathBuf,
+    env: Vec<String>,
+    vars: BTreeMap<String, String>,
+    mounts: Vec<Mount>,
+}
+
+impl Launch {
+    /// Starts the clone of `ctx`: from here on it is the worker's.
+    fn start(ctx: LaunchContext) -> Self {
+        Self {
+            run: ctx.run,
+            work: ctx.workspace.start(),
+            kit: ctx.kit,
+            env: ctx.env,
+            vars: ctx.vars,
+            mounts: ctx.mounts,
+        }
+    }
+}
+
 /// What one `podman run` is made of.
 struct RunArgs<'a> {
-    ctx: &'a LaunchContext,
+    ctx: &'a Launch,
     label: &'a str,
     network: &'a str,
     user: (u32, u32),
@@ -219,7 +250,7 @@ fn run_args(a: &RunArgs<'_>) -> Result<Vec<String>, LaunchError> {
         "--network".into(),
         a.network.into(),
         "-v".into(),
-        format!("{}:{WORK_DIR}:z", a.ctx.workspace.display()),
+        format!("{}:{WORK_DIR}:z", a.ctx.work.mount_source().display()),
         "-w".into(),
         WORK_DIR.into(),
         "-v".into(),
@@ -349,6 +380,7 @@ async fn remove_labelled(
 struct PodmanSession {
     podman: Podman,
     run: RunId,
+    work: WorkerClone,
     id: String,
     image: String,
     children: Children,
@@ -419,6 +451,10 @@ impl Session for PodmanSession {
         self.events.take()
     }
 
+    fn worker_clone(&self) -> &WorkerClone {
+        &self.work
+    }
+
     fn image_id(&self) -> Option<String> {
         Some(self.image.clone())
     }
@@ -449,16 +485,12 @@ impl Drop for PodmanSession {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
     use super::*;
-    use crate::config::Mount;
 
-    fn ctx(env: &[&str]) -> LaunchContext {
-        LaunchContext {
+    fn ctx(env: &[&str]) -> Launch {
+        Launch {
             run: RunId::new(),
-            workspace: PathBuf::from("/data/runs/r/work"),
+            work: WorkerClone::at("/data/runs/r/work"),
             kit: PathBuf::from("/data/kits/k"),
             env: env.iter().map(|&n| n.to_owned()).collect(),
             vars: BTreeMap::new(),
@@ -466,7 +498,7 @@ mod tests {
         }
     }
 
-    fn args(ctx: &LaunchContext, env: &[String]) -> Result<Vec<String>, LaunchError> {
+    fn args(ctx: &Launch, env: &[String]) -> Result<Vec<String>, LaunchError> {
         run_args(&RunArgs {
             ctx,
             label: "loom.run=r",

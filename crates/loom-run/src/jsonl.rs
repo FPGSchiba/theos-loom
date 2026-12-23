@@ -53,6 +53,18 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
             format!("{} is longer than {MAX_BYTES} bytes", path.display()),
         ));
     }
+    parse(text.as_bytes())
+}
+
+/// Every non-empty line of `bytes`, each a `T`, in order: a log already read, such as the copy
+/// in a capture.
+///
+/// # Errors
+///
+/// When `bytes` are not UTF-8 or a line is not a `T`.
+pub fn parse<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<Vec<T>> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).map_err(io::Error::other))

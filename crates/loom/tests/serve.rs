@@ -96,6 +96,11 @@ fn the_config_reads_every_key() -> Res<()> {
     assert_eq!(config.env.github_token.as_str(), "SHOP_WORKER_GITHUB_TOKEN");
     assert_eq!(config.env.planning_token.as_str(), "SHOP_PLANNING_TOKEN");
     assert!(config.decider.is_some());
+    assert_eq!(config.capture.limits.timeout, Duration::from_secs(90));
+    assert_eq!(config.capture.limits.max_bundle_bytes, 2048);
+    assert_eq!(config.capture.limits.max_log_bytes, 512);
+    assert_eq!(config.capture.max_document_bytes, 256);
+    assert_eq!(config.capture.image, "ghcr.io/example/worker:2");
     Ok(())
 }
 
@@ -109,6 +114,16 @@ fn the_smallest_config_has_defaults() -> Res<()> {
     assert_eq!(config.env.database_url.as_str(), "LOOM_DATABASE_URL");
     assert!(config.decider.is_none());
     assert!(config.identity.is_none());
+    // R-ab and R-ad: the capture's caps, and the worker image.
+    assert_eq!(
+        config.capture.limits,
+        loom_run::capture::CaptureLimits::default()
+    );
+    assert_eq!(config.capture.limits.timeout, Duration::from_secs(120));
+    assert_eq!(config.capture.limits.max_bundle_bytes, 1024 * 1024 * 1024);
+    assert_eq!(config.capture.limits.max_log_bytes, 16 * 1024 * 1024);
+    assert_eq!(config.capture.max_document_bytes, 1024 * 1024);
+    assert_eq!(config.capture.image, config.run.image);
     Ok(())
 }
 
@@ -127,6 +142,7 @@ fn an_unknown_key_is_an_error_with_its_line() -> Res<()> {
         ("[run]", "[audit]\nextra = 1\n\n[run]"),
         ("[run]", "[env]\nextra = \"X\"\n\n[run]"),
         ("[run]", "[caps.refiner]\nextra = 1\n\n[run]"),
+        ("[run]", "[capture]\nextra = 1\n\n[run]"),
     ] {
         let text = fixture("no-decider.toml", Path::new("/d"), "u/p")?.replace(from, to);
         assert!(Config::from_toml(&text).is_err(), "{to}");
@@ -157,6 +173,14 @@ fn bad_values_are_errors() -> Res<()> {
     let message = Config::from_toml(&no_image).err().ok_or("it parsed")?;
     assert!(message.to_string().contains("[run]"), "{message}");
     assert!(Config::from_toml("project =").is_err());
+    for bad in ["timeout_secs = 0", "max_bundle_bytes = 0", "image = \"\""] {
+        let text = base.replace("[run]", &format!("[capture]\n{bad}\n\n[run]"));
+        let message = Config::from_toml(&text)
+            .err()
+            .ok_or("it parsed")?
+            .to_string();
+        assert!(message.contains("capture."), "{bad}: {message}");
+    }
     // A zero would never let a run start, or panic the loop's timer.
     for key in ["poll_interval_secs", "max_runs"] {
         let text = base.replace(

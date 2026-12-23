@@ -6,18 +6,19 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use loom_core::run::RunId;
 
-/// Writes `commit-msg` into the hooks directory git uses for the clone or work tree `work`.
+use crate::worker_clone::UnstartedClone;
+
+/// Writes `commit-msg` into the hooks directory git uses for `clone`, before its worker starts.
 ///
 /// # Errors
 ///
 /// When git cannot name the hooks directory or the hook cannot be written.
-pub fn install_commit_msg(work: &Path, story: &str, run: RunId) -> io::Result<()> {
-    let dir = hooks_dir(work)?;
+pub async fn install_commit_msg(clone: &UnstartedClone, story: &str, run: RunId) -> io::Result<()> {
+    let dir = hooks_dir(clone).await?;
     fs::create_dir_all(&dir)?;
     let path = dir.join("commit-msg");
     fs::write(&path, script(story, run))?;
@@ -29,22 +30,14 @@ pub fn install_commit_msg(work: &Path, story: &str, run: RunId) -> io::Result<()
     Ok(())
 }
 
-/// The hooks directory of `work` (`git rev-parse --git-path hooks`): the shared one for a linked
+/// The hooks directory of `clone` (`git rev-parse --git-path hooks`): the shared one for a linked
 /// worktree, and `core.hooksPath` when it is set.
-fn hooks_dir(work: &Path) -> io::Result<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(work)
-        .args(["rev-parse", "--git-path", "hooks"])
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git rev-parse --git-path hooks in {}: {}",
-            work.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(work.join(String::from_utf8_lossy(&out.stdout).trim()))
+async fn hooks_dir(clone: &UnstartedClone) -> io::Result<PathBuf> {
+    let hooks = clone
+        .git(&["rev-parse", "--git-path", "hooks"])
+        .await
+        .map_err(io::Error::other)?;
+    Ok(clone.path().join(hooks))
 }
 
 /// The hook script; every value is single-quoted so a key cannot break out of it.
@@ -62,4 +55,126 @@ fn script(story: &str, run: RunId) -> String {
 /// `text` as one POSIX shell word.
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into())
+        }
+    }
+
+    /// A repository, and the same folder as an [`UnstartedClone`].
+    fn clone() -> Result<(tempfile::TempDir, UnstartedClone), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        git(dir.path(), &["init", "-q"])?;
+        for (key, value) in [
+            ("user.email", "t@example.com"),
+            ("user.name", "T"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(dir.path(), &["config", key, value])?;
+        }
+        let clone = UnstartedClone::new(dir.path().to_owned(), dir.path().to_owned());
+        Ok((dir, clone))
+    }
+
+    fn commit(dir: &Path, message: &str) -> TestResult {
+        git(dir, &["commit", "-q", "--allow-empty", "-m", message])?;
+        Ok(())
+    }
+
+    fn message(dir: &Path, rev: &str) -> Result<String, Box<dyn std::error::Error>> {
+        git(dir, &["log", "-1", "--format=%B", rev])
+    }
+
+    // AC: TU-05.2
+    #[tokio::test]
+    async fn a_commit_gets_both_trailers_once() -> TestResult {
+        let (dir, clone) = clone()?;
+        let run = RunId::new();
+        install_commit_msg(&clone, "ED-12", run).await?;
+        commit(dir.path(), "feat: x")?;
+        let text = message(dir.path(), "HEAD")?;
+        let trailers = format!(
+            "Loom-Story: ED-12
+Loom-Run: {run}"
+        );
+        assert!(
+            text.starts_with(
+                "feat: x
+"
+            ),
+            "{text}"
+        );
+        assert!(text.contains(&trailers), "{text}");
+        assert_eq!(text.matches("Loom-Story:").count(), 1, "{text}");
+        assert_eq!(text.matches("Loom-Run:").count(), 1, "{text}");
+        Ok(())
+    }
+
+    // AC: TU-05.2
+    #[tokio::test]
+    async fn trailers_already_present_are_not_added_twice() -> TestResult {
+        let (dir, clone) = clone()?;
+        let run = RunId::new();
+        install_commit_msg(&clone, "ED-12", run).await?;
+        let message_with = format!(
+            "feat: y
+
+Loom-Story: ED-12
+Loom-Run: {run}
+"
+        );
+        commit(dir.path(), &message_with)?;
+        let text = message(dir.path(), "HEAD")?;
+        assert_eq!(text.matches("Loom-Story:").count(), 1, "{text}");
+        assert_eq!(text.matches("Loom-Run:").count(), 1, "{text}");
+        // A second commit gets its own, once.
+        commit(dir.path(), "fix: z")?;
+        let text = message(dir.path(), "HEAD")?;
+        assert_eq!(text.matches("Loom-Story:").count(), 1, "{text}");
+        Ok(())
+    }
+
+    // AC: TU-05.2
+    #[tokio::test]
+    async fn the_hook_goes_where_git_looks_in_a_linked_worktree() -> TestResult {
+        let (dir, _) = clone()?;
+        commit(dir.path(), "init")?;
+        let linked = tempfile::tempdir()?;
+        let work = linked.path().join("wt");
+        git(
+            dir.path(),
+            &["worktree", "add", "-q", "-b", "b", &work.to_string_lossy()],
+        )?;
+        let run = RunId::new();
+        let clone = UnstartedClone::new(linked.path().to_owned(), work.clone());
+        install_commit_msg(&clone, "ED-13", run).await?;
+        commit(&work, "feat: w")?;
+        assert!(message(&work, "HEAD")?.contains("Loom-Story: ED-13"));
+        Ok(())
+    }
+
+    // AC: TU-05.2
+    #[tokio::test]
+    async fn a_key_with_a_quote_cannot_break_out_of_the_script() -> TestResult {
+        let (dir, clone) = clone()?;
+        install_commit_msg(&clone, "a'b; touch pwned", RunId::new()).await?;
+        commit(dir.path(), "feat: q")?;
+        assert!(message(dir.path(), "HEAD")?.contains("Loom-Story: a'b; touch pwned"));
+        assert!(!dir.path().join("pwned").exists());
+        Ok(())
+    }
 }

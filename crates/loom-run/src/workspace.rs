@@ -16,6 +16,7 @@ use crate::config::{RunConfig, RunSpec};
 use crate::git::{self, GitError};
 use crate::ident::short_hash;
 use crate::remove::remove_tree;
+use crate::worker_clone::UnstartedClone;
 use crate::{kit, locks};
 
 /// What a dropped mirror's name gets, before a unique suffix.
@@ -52,15 +53,14 @@ pub fn run_dir(config: &RunConfig, run: RunId) -> PathBuf {
     config.data_dir.join("runs").join(run.to_string())
 }
 
-/// A run's own clone of the story's repository.
+/// The runs' own clones of the stories' repositories: [`Workspace::prepare`] makes one,
+/// [`Workspace::sweep`] removes what a crashed Loom left.
 #[derive(Debug)]
-pub struct Workspace {
-    run_dir: PathBuf,
-    work: PathBuf,
-}
+pub struct Workspace;
 
 impl Workspace {
-    /// Fetches the mirror, clones it for `run` and checks out the story branch.
+    /// Fetches the mirror, clones it for `run` and checks out the story branch; the clone is
+    /// returned as an [`UnstartedClone`], Loom's own until its worker starts.
     ///
     /// The story branch is created from `origin/<default_branch>` when it does not exist yet.
     /// `origin` of the clone points at `spec.repo_url`, so a push goes to the real repository.
@@ -72,7 +72,7 @@ impl Workspace {
         config: &RunConfig,
         run: RunId,
         spec: &RunSpec,
-    ) -> Result<Self, WorkspaceError> {
+    ) -> Result<UnstartedClone, WorkspaceError> {
         if spec.repo_url.is_empty() || spec.repo_url.starts_with('-') {
             return Err(WorkspaceError::BadUrl(spec.repo_url.clone()));
         }
@@ -88,33 +88,15 @@ impl Workspace {
         let run_dir = run_dir(config, run);
         let work = run_dir.join("work");
 
-        if let Err(error) = clone_for_run(&mirror, &run_dir, &work, spec).await {
-            if let Err(cleanup) = remove_tree(&run_dir).await {
-                tracing::warn!(%cleanup, run_dir = %run_dir.display(), "could not remove a failed run directory");
+        match clone_for_run(&mirror, &run_dir, work, spec).await {
+            Ok(clone) => Ok(clone),
+            Err(error) => {
+                if let Err(cleanup) = remove_tree(&run_dir).await {
+                    tracing::warn!(%cleanup, run_dir = %run_dir.display(), "could not remove a failed run directory");
+                }
+                Err(error)
             }
-            return Err(error);
         }
-        Ok(Self { run_dir, work })
-    }
-
-    /// The clone's directory, the worktree of the run.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.work
-    }
-
-    /// Deletes the run directory, the clone included.
-    ///
-    /// # Errors
-    /// [`WorkspaceError::Io`] when it cannot be deleted.
-    pub async fn remove(self) -> Result<(), WorkspaceError> {
-        remove_tree(&self.run_dir)
-            .await
-            .map_err(|source| WorkspaceError::Io {
-                what: "remove",
-                path: self.run_dir.clone(),
-                source,
-            })
     }
 
     /// Removes what a Loom that crashed or restarted left in the data dir: every entry under
@@ -198,9 +180,9 @@ async fn remove_entry(path: &Path) -> Result<(), WorkspaceError> {
 async fn clone_for_run(
     mirror: &Path,
     run_dir: &Path,
-    work: &Path,
+    work: PathBuf,
     spec: &RunSpec,
-) -> Result<(), WorkspaceError> {
+) -> Result<UnstartedClone, WorkspaceError> {
     let parent = mirror.parent().unwrap_or(mirror);
     for dir in [parent, run_dir] {
         tokio::fs::create_dir_all(dir)
@@ -228,34 +210,26 @@ async fn clone_for_run(
         ];
         git::run(None, &args).await?;
     }
+    let clone = UnstartedClone::new(run_dir.to_owned(), work);
     let origin_branch = format!("refs/remotes/origin/{}", spec.story_branch);
-    let exists = git::run_str(
-        Some(work),
-        &["rev-parse", "--verify", "--quiet", &origin_branch],
-    )
-    .await
-    .is_ok();
+    let exists = clone
+        .git(&["rev-parse", "--verify", "--quiet", &origin_branch])
+        .await
+        .is_ok();
     if exists {
-        git::run_str(Some(work), &["switch", "--quiet", &spec.story_branch]).await?;
+        clone
+            .git(&["switch", "--quiet", &spec.story_branch])
+            .await?;
     } else {
         let start = format!("origin/{}", spec.default_branch);
-        git::run_str(
-            Some(work),
-            &["switch", "--quiet", "-c", &spec.story_branch, &start],
-        )
-        .await?;
+        clone
+            .git(&["switch", "--quiet", "-c", &spec.story_branch, &start])
+            .await?;
     }
-    git::run(
-        Some(work),
-        &[
-            "remote".as_ref(),
-            "set-url".as_ref(),
-            "origin".as_ref(),
-            url,
-        ],
-    )
-    .await?;
-    Ok(())
+    clone
+        .git(&["remote", "set-url", "origin", &spec.repo_url])
+        .await?;
+    Ok(clone)
 }
 
 /// Brings `mirror` up to date with `url`, or makes it: a fetch when it exists, else a first

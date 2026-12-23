@@ -28,4 +28,7 @@ mod remove;
 pub mod runner;
 pub mod stream;
 pub mod usage;
+mod worker_clone;
 pub mod workspace;
+
+pub use worker_clone::{UnstartedClone, WorkerClone};

@@ -13,13 +13,11 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use loom_core::run::RunId;
+use loom_run::capture::LOGS;
 use loom_run::capture::manifest::{FORMAT, LogEntry, LogState, Manifest};
 use loom_run::jsonl::{self, Capped};
 
 use crate::plan_cmd::{OK, UNREADABLE};
-
-/// The logs under the clone's `loom` git folder that are copied.
-const LOGS: [&str; 3] = ["dispatches.jsonl", "skills.jsonl", "ask-decider.jsonl"];
 
 /// The ref of the clone's `HEAD` in the bundle.
 const HEAD_REF: &str = "refs/loom/head";

@@ -165,6 +165,16 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
   check reads to count answered questions. It and the dispatch log are read through `jsonl`, which
   opens only a regular file (no symlink, FIFO or device) and reads at most 16 MiB: the logs are in
   the worker's clone. `clone_hooks` writes the `commit-msg` hook that adds the `Loom-Story` and `Loom-Run` trailers.
+- The clone before and after its start (decision 0058, spec §10.7): `Workspace::prepare` returns
+  an `UnstartedClone`, Loom's own; the setup before the start (P03's branch switch, the hook, the
+  base commit) runs through `UnstartedClone::git`. A launcher calls `start()`, which leaves a
+  `WorkerClone`: no path, no `Deref`, no git outside this crate (compile-fail doc tests); the
+  session hands it on (`Session::worker_clone`) for the capture.
+- `capture`: `PodmanCapturer` (Linux) runs `loom kit capture` on a `WorkerClone` in a container
+  with no network, environment or capability, a read-only root, process, memory and file caps,
+  and only `/work` and `/out` mounted (`nosuid,nodev,noexec`); `LocalCapturer` runs the same
+  command as a process. `capture::read` reads the capture folder as untrusted: its total size
+  first, then every file through `openat2` without following a link.
 - Checks: the refiner's check also needs a `Decisions during refinement` section that matches the
   decider's answers and a `What exists` section (decision 0048) (`check/refiner/`); `check::gh` and
   `check::git` take the pull-request and clone views the loop needs.

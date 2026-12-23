@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use loom_run::capture::CaptureLimits;
 use loom_run::config::{KitRef, RunConfig};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
@@ -147,6 +148,70 @@ impl AuditSection {
     }
 }
 
+/// `[capture]` as the file spells it; absent keys keep the defaults of R-ab.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureSection {
+    timeout_secs: Option<u64>,
+    max_bundle_bytes: Option<u64>,
+    max_log_bytes: Option<u64>,
+    max_document_bytes: Option<u64>,
+    image: Option<String>,
+}
+
+/// The default cap on an approved document's bytes (R-ab).
+const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
+
+impl CaptureSection {
+    /// The capture's configuration; the image defaults to the worker image `run_image`.
+    fn resolve(self, run_image: &str) -> Result<CaptureConfig, String> {
+        let defaults = CaptureLimits::default();
+        let limits = CaptureLimits {
+            timeout: self
+                .timeout_secs
+                .map_or(defaults.timeout, Duration::from_secs),
+            max_bundle_bytes: self.max_bundle_bytes.unwrap_or(defaults.max_bundle_bytes),
+            max_log_bytes: self.max_log_bytes.unwrap_or(defaults.max_log_bytes),
+        };
+        let max_document_bytes = self
+            .max_document_bytes
+            .unwrap_or(DEFAULT_MAX_DOCUMENT_BYTES);
+        for (key, value) in [
+            ("timeout_secs", limits.timeout.as_secs()),
+            ("max_bundle_bytes", limits.max_bundle_bytes),
+            ("max_log_bytes", limits.max_log_bytes),
+            ("max_document_bytes", max_document_bytes),
+        ] {
+            if value == 0 {
+                return Err(format!("capture.{key} must be at least 1"));
+            }
+        }
+        let image = match self.image {
+            Some(image) if image.is_empty() => {
+                return Err("capture.image must not be empty".to_owned());
+            }
+            Some(image) => image,
+            None => run_image.to_owned(),
+        };
+        Ok(CaptureConfig {
+            limits,
+            max_document_bytes,
+            image,
+        })
+    }
+}
+
+/// The capture of each run (spec §10.2): its caps (R-ab) and its image (R-ad).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureConfig {
+    /// The wall time (`timeout_secs`, 120 s), the bundle's cap (1 GiB) and each log's (16 MiB).
+    pub limits: CaptureLimits,
+    /// The most an approved document sent with an approval call may hold (1 MiB).
+    pub max_document_bytes: u64,
+    /// The image the capture runs in; the worker image (`[run] image`) unless set.
+    pub image: String,
+}
+
 /// The file as `serde` reads it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +237,8 @@ struct Raw {
     audit: AuditSection,
     #[serde(default)]
     env: EnvNames,
+    #[serde(default)]
+    capture: CaptureSection,
     decider: Option<toml::Table>,
 }
 
@@ -219,6 +286,8 @@ pub struct Config {
     pub audit: AuditConfig,
     /// The names of the secrets' variables.
     pub env: EnvNames,
+    /// The capture of each run.
+    pub capture: CaptureConfig,
     /// The `[decider]` table, when there is one (R-b).
     pub decider: Option<toml::Table>,
 }
@@ -272,6 +341,13 @@ impl Config {
                 message,
                 line: None,
             })?;
+        let capture = raw
+            .capture
+            .resolve(&run.image)
+            .map_err(|message| ConfigError::Invalid {
+                message,
+                line: None,
+            })?;
         Ok(Self {
             project: raw.project,
             data_dir: raw.data_dir,
@@ -287,6 +363,7 @@ impl Config {
             run,
             audit,
             env: raw.env,
+            capture,
             decider: raw.decider,
         })
     }

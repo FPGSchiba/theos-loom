@@ -82,26 +82,30 @@ impl Shared {
     }
 
     /// Prepares the run named by `ctx` and returns the launch with the run's mounts and variables.
-    async fn prepare(&self, ctx: &LaunchContext) -> Result<LaunchContext, PrepareError> {
+    async fn prepare(&self, ctx: LaunchContext) -> Result<LaunchContext, PrepareError> {
         let run = ctx.run;
         let dir = run_dir(&self.config, run);
-        let layout = Layout::new(self.settings.placement, &dir, &ctx.workspace);
+        let layout = Layout::new(self.settings.placement, &dir, ctx.workspace.path());
         self.note(|s| {
             s.run_dir = Some(dir.clone());
-            s.work = Some(ctx.workspace.clone());
+            s.work = Some(ctx.workspace.path().to_owned());
         });
-        let (brief, mut inputs) = self.assemble(ctx, &layout)?;
+        let (brief, mut inputs) = self.assemble(&ctx, &layout)?;
         self.note(|s| s.brief = Some(brief.clone()));
-        let base_commit = loom_run::git::run(
-            Some(&ctx.workspace),
-            &["rev-parse".as_ref(), "HEAD".as_ref()],
-        )
-        .await
-        .map_err(at("cannot read the clone's HEAD"))?;
+        if self.plan.role != Role::Slicer {
+            install_commit_msg(&ctx.workspace, &self.plan.item.key, run)
+                .await
+                .map_err(at("cannot install the commit-msg hook"))?;
+        }
+        let base_commit = ctx
+            .workspace
+            .git(&["rev-parse", "HEAD"])
+            .await
+            .map_err(at("cannot read the clone's HEAD"))?;
         let kit = Kit::prepare(&self.config, &self.plan.kit)
             .await
             .map_err(at("cannot prepare the kit"))?;
-        self.serve(ctx, &layout, &brief)?;
+        self.serve(&ctx, &layout, &brief)?;
         inputs.brief = brief;
         let hook = self
             .started
@@ -128,7 +132,7 @@ impl Shared {
             .await
             .map_err(at("cannot record the run"))?;
         let _ = self.recorded.send(Recorded::Yes);
-        let mut launch = ctx.clone();
+        let mut launch = ctx;
         launch
             .mounts
             .extend(layout.mounts(self.plan.role != Role::Slicer));
@@ -136,8 +140,8 @@ impl Shared {
         Ok(launch)
     }
 
-    /// The brief, the planning copy, the `commit-msg` hook and, for a slicer, the provisioned
-    /// clone; returns the brief and the run's inputs (the brief is filled in by the caller).
+    /// The brief, the planning copy and, for a slicer, the provisioned clone; returns the brief
+    /// and the run's inputs (the brief is filled in by the caller).
     fn assemble(
         &self,
         ctx: &LaunchContext,
@@ -149,7 +153,7 @@ impl Shared {
         let mut mounts = Vec::new();
         let mut plan_files = Vec::new();
         let mut brief = if plan.role == Role::Slicer {
-            loom_run::provision::provision(&ctx.workspace, &ctx.kit)
+            loom_run::provision::provision(ctx.workspace.path(), &ctx.kit)
                 .map_err(at("cannot provision the kit"))?;
             loom_plan::brief::for_slicer(&repo, &plan.item.key, &layout.work_seen, run)
                 .map_err(at("cannot build the brief"))?
@@ -174,10 +178,6 @@ impl Shared {
         let hash =
             content_hash(dir, &["brief.json".to_owned()]).map_err(at("cannot hash the brief"))?;
         mounts.insert(0, ("/loom/brief.json".to_owned(), hash));
-        if plan.role != Role::Slicer {
-            install_commit_msg(&ctx.workspace, &plan.item.key, run)
-                .map_err(at("cannot install the commit-msg hook"))?;
-        }
         let inputs = RunInputs {
             prompt: prompt(plan),
             brief: brief.clone(),
@@ -202,7 +202,7 @@ impl Shared {
                 project: self.plan.item.project.clone(),
                 item: self.plan.item.clone(),
                 run: Some(ctx.run),
-                work: Some(ctx.workspace.clone()),
+                work: Some(ctx.workspace.path().to_owned()),
                 brief: Some(brief.clone()),
             },
             store: self.runs.clone(),
@@ -241,11 +241,12 @@ pub(super) struct PrepLauncher<L> {
 }
 
 impl<L: Launcher + 'static> Launcher for PrepLauncher<L> {
-    async fn start(&self, ctx: &LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
+    async fn start(&self, ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
+        let run = ctx.run;
         match self.shared.prepare(ctx).await {
-            Ok(launch) => self.inner.start(&launch).await,
+            Ok(launch) => self.inner.start(launch).await,
             Err(error) => {
-                self.shared.fail(&error, ctx.run);
+                self.shared.fail(&error, run);
                 Err(LaunchError::Other(error.to_string()))
             }
         }
