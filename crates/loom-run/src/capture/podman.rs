@@ -32,6 +32,16 @@ const MEMORY: &str = "2g";
 const NOFILE: &str = "1024";
 /// How long removing the container may take after the capture.
 const CLEANUP_LIMIT: Duration = Duration::from_secs(10);
+/// The most of its output Podman keeps for a capture (conmon truncates the log file there):
+/// what the worker's configuration prints can't fill the host's disk.
+const LOG_MAX: &str = "1mb";
+/// The lines of the container's stderr read for an error message.
+const STDERR_LINES: usize = 50;
+/// The bytes of them read at most.
+const STDERR_BYTES: u64 = 16 * 1024;
+/// How long past the capture's own timeout Podman kills the container by itself, should Loom
+/// no longer be there to do it (a dropped capture).
+const BACKSTOP: Duration = Duration::from_secs(10);
 
 /// Runs `loom kit capture` in a locked-down container of `image` (the worker image in
 /// production, `[capture] image`; spec R-ad).
@@ -82,9 +92,13 @@ impl PodmanCapturer {
         if code == 0 {
             return Ok(());
         }
-        let stderr = self.podman.stderr_of(&id).await.unwrap_or_else(|error| {
-            format!("(its output could not be read: {error})").into_bytes()
-        });
+        let stderr = self
+            .podman
+            .stderr_of(&id, STDERR_LINES, STDERR_BYTES)
+            .await
+            .unwrap_or_else(|error| {
+                format!("(its output could not be read: {error})").into_bytes()
+            });
         Err(CaptureError::Failed {
             code: Some(code),
             stderr: stderr_head(&stderr),
@@ -121,14 +135,16 @@ impl Capturer for PodmanCapturer {
             volumes: &self.volumes,
         });
         let limit = spec.limits.timeout;
+        let mut removal = Removal {
+            podman: self.podman.clone(),
+            name: container_name(spec.run),
+            done: false,
+        };
         let ran = self.run(&args, Instant::now() + limit, limit).await;
-        let name = container_name(spec.run);
-        let removed = within(
-            Instant::now() + CLEANUP_LIMIT,
-            "podman rm",
-            self.podman.rm_force(&[name]),
-        )
-        .await;
+        let removed = removal.remove().await;
+        if let (Err(_), Err(cleanup)) = (&ran, &removed) {
+            tracing::warn!(%cleanup, run = %spec.run, "could not remove a failed capture's container");
+        }
         ran?;
         removed?;
         read(&spec.out, spec.run, &spec.base, &spec.limits)
@@ -137,6 +153,49 @@ impl Capturer for PodmanCapturer {
 
 fn container_name(run: RunId) -> String {
     format!("loom-capture-{run}")
+}
+
+/// Removes the capture's container: when asked, or in the background when the capture is
+/// dropped before it got there (a cancel), so none is left running.
+struct Removal {
+    podman: Podman,
+    name: String,
+    done: bool,
+}
+
+impl Removal {
+    async fn remove(&mut self) -> Result<(), PodmanError> {
+        self.done = true;
+        within(
+            Instant::now() + CLEANUP_LIMIT,
+            "podman rm",
+            self.podman.rm_force(std::slice::from_ref(&self.name)),
+        )
+        .await
+    }
+}
+
+impl Drop for Removal {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let podman = self.podman.clone();
+            let name = std::mem::take(&mut self.name);
+            runtime.spawn(async move {
+                let removed = within(
+                    Instant::now() + CLEANUP_LIMIT,
+                    "podman rm",
+                    podman.rm_force(&[name]),
+                )
+                .await;
+                if let Err(error) = removed {
+                    tracing::warn!(%error, "could not remove a dropped capture's container");
+                }
+            });
+        }
+    }
 }
 
 /// What one `podman run` of a capture is made of.
@@ -156,6 +215,7 @@ fn run_args(a: &RunArgs<'_>) -> Vec<String> {
     let per_run =
         |host: &Path, dir: &str| format!("{}:{dir}:rw,Z,nosuid,nodev,noexec", host.display());
     let fsize = a.spec.limits.max_bundle_bytes.to_string();
+    let backstop = (a.spec.limits.timeout + BACKSTOP).as_secs().to_string();
     let mut args: Vec<String> = vec![
         "--name".into(),
         container_name(a.spec.run),
@@ -166,8 +226,18 @@ fn run_args(a: &RunArgs<'_>) -> Vec<String> {
         format!("{uid}:{gid}"),
         "--network".into(),
         "none".into(),
-        // Podman copies the host's proxy variables into a container unless told not to.
+        // Podman copies the host's proxy variables, and with `env_host` in containers.conf its
+        // whole environment, into a container unless told not to.
         "--http-proxy=false".into(),
+        "--env-host=false".into(),
+        // A capped log: conmon truncates it at the size.
+        "--log-driver".into(),
+        "k8s-file".into(),
+        "--log-opt".into(),
+        format!("max-size={LOG_MAX}"),
+        // Podman's own kill, past Loom's, for a capture Loom dropped.
+        "--timeout".into(),
+        backstop,
         "--read-only".into(),
         "--cap-drop=all".into(),
         "--security-opt".into(),
@@ -226,7 +296,8 @@ mod tests {
             args,
             format!(
                 "--name loom-capture-{run} --label loom.run=r --userns=keep-id --user 1000:1001 \
-                 --network none --http-proxy=false --read-only --cap-drop=all \
+                 --network none --http-proxy=false --env-host=false --log-driver k8s-file \
+                 --log-opt max-size=1mb --timeout 130 --read-only --cap-drop=all \
                  --security-opt no-new-privileges --pids-limit 256 --memory 2g \
                  --ulimit nofile=1024:1024 --ulimit fsize=1073741824:1073741824 \
                  -v /data/runs/r/work:/work:rw,Z,nosuid,nodev,noexec \
@@ -236,6 +307,9 @@ mod tests {
                 "a".repeat(40)
             )
         );
-        assert!(!args.contains("--env"), "no environment: {args}");
+        let passes_env = args
+            .split(' ')
+            .any(|a| a == "--env" || a == "-e" || a.starts_with("--env=") || a == "--env-file");
+        assert!(!passes_env, "no environment: {args}");
     }
 }

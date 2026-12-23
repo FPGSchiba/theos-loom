@@ -197,6 +197,50 @@ async fn a_local_capture_past_its_timeout_is_killed() {
     assert!(started.elapsed() < Duration::from_secs(30));
 }
 
+// AC: TU-05.1
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_capture_gets_no_environment_beyond_what_git_needs() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new().await;
+    let seen = world.tmp.path().join("env.txt");
+    let stand_in = world.tmp.path().join("env-loom");
+    std::fs::write(
+        &stand_in,
+        format!(
+            "#!/bin/sh
+env > '{}'
+exit 3
+",
+            seen.display()
+        ),
+    )
+    .expect("write");
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let error = LocalCapturer::new(&stand_in)
+        .capture(&world.spec(CaptureLimits::default()))
+        .await
+        .expect_err("the stand-in fails");
+
+    assert!(
+        matches!(error, CaptureError::Failed { code: Some(3), .. }),
+        "{error}"
+    );
+    let env = std::fs::read_to_string(&seen).expect("the stand-in ran");
+    // The test process has CARGO_* and NEXTEST_* variables; none of them gets through.
+    let allowed = [
+        "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD",
+    ];
+    for line in env.lines() {
+        let name = line.split('=').next().unwrap_or_default();
+        assert!(
+            allowed.contains(&name),
+            "{line} reached the capture:\n{env}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod podman {
     //! The Podman capturer, on CI (Podman; the image is pulled by its digest).
@@ -334,18 +378,45 @@ mod podman {
         for limit in ["RLIMIT_NOFILE", "RLIMIT_FSIZE"] {
             assert!(ulimits.iter().any(|u| u == limit), "{limit}: {text}");
         }
-        // No environment of the host: no credential, no proxy.
+        // No environment of the host: only the image's own variables and the few Podman sets
+        // itself; no credential, no proxy.
+        let image_env: Value = serde_json::from_str(
+            &podman(&[
+                "image",
+                "inspect",
+                "--format",
+                "{{json .Config.Env}}",
+                IMAGE,
+            ])
+            .expect("image inspect"),
+        )
+        .expect("the image's env is JSON");
+        let own: Vec<String> = strings(&image_env)
+            .iter()
+            .chain(
+                ["container=", "HOME=", "HOSTNAME=", "TERM="]
+                    .map(str::to_owned)
+                    .iter(),
+            )
+            .filter_map(|var| var.split('=').next().map(str::to_owned))
+            .collect();
         for var in strings(&inspect["Config"]["Env"]) {
-            let name = var
-                .split('=')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
+            let name = var.split('=').next().unwrap_or_default();
             assert!(
-                !name.contains("PROXY") && !name.contains("TOKEN"),
-                "{var}: {text}"
+                own.iter().any(|o| o == name),
+                "{var} is from the host: {text}"
             );
         }
+        // A capped log, and Podman's own kill past Loom's timeout (120 s + 10 s).
+        assert_eq!(host["LogConfig"]["Type"], "k8s-file", "{text}");
+        assert!(
+            !matches!(
+                host["LogConfig"]["Size"].as_str(),
+                None | Some("" | "0B" | "-1B")
+            ),
+            "{text}"
+        );
+        assert_eq!(inspect["Config"]["Timeout"], 130, "{text}");
         // The clone at /work and the capture folder at /out, both per-run and locked; besides
         // them only this build's `loom` and its wrapper, read-only (CI, R-ad).
         let mounts = inspect["Mounts"].as_array().expect("mounts");

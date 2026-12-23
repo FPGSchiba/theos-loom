@@ -13,7 +13,23 @@ use super::{
     stderr_head,
 };
 
-/// Runs `program kit capture …` as a local process, in the run's clone, with Loom's environment.
+/// The variables a local capture keeps: what git needs to start and find its own files. No
+/// credential, no proxy (spec §10.2: no environment).
+const KEPT: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "SYSTEMROOT",
+    "USERPROFILE",
+    "TEMP",
+    "TMP",
+    "PATHEXT",
+];
+
+/// Runs `program kit capture …` as a local process, in the run's clone, with only the variables
+/// of [`KEPT`] from Loom's environment.
 #[derive(Debug, Clone)]
 pub struct LocalCapturer {
     program: PathBuf,
@@ -40,6 +56,11 @@ impl Capturer for LocalCapturer {
         command
             .args(command_args(spec, &out))
             .current_dir(spec.work.mount_source())
+            .env_clear()
+            .envs(
+                KEPT.iter()
+                    .filter_map(|&name| Some((name, std::env::var_os(name)?))),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

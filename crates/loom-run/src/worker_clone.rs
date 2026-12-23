@@ -98,10 +98,16 @@ impl UnstartedClone {
 }
 
 /// A run's clone after its worker started: data only. Its folder reaches the launcher's mount
-/// and the capturer, nothing else.
-#[derive(Debug, Clone)]
+/// and the capturer, nothing else; its `Debug` doesn't show it either.
+#[derive(Clone)]
 pub struct WorkerClone {
     work: PathBuf,
+}
+
+impl std::fmt::Debug for WorkerClone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerClone").finish_non_exhaustive()
+    }
 }
 
 impl WorkerClone {
@@ -117,5 +123,16 @@ impl WorkerClone {
     /// A clone at `work`, for the unit tests of the launchers and the capturers.
     pub(crate) fn at(work: impl Into<PathBuf>) -> Self {
         Self { work: work.into() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_clone_shows_no_path() {
+        let text = format!("{:?}", WorkerClone::at("/data/runs/r/work"));
+        assert_eq!(text, "WorkerClone { .. }");
     }
 }

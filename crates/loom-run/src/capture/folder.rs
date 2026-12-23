@@ -64,6 +64,10 @@ mod linux {
                 Err(Errno::LOOP | Errno::XDEV) => {
                     return Err(invalid(format!("{rel} goes through a link")));
                 }
+                // A file where a folder belongs, or a socket or device: shapes the capture made.
+                Err(Errno::NOTDIR | Errno::NXIO) => {
+                    return Err(invalid(format!("{rel} is not a regular file")));
+                }
                 Err(errno) => return Err(errno.into()),
             };
             let file = File::from(fd);
@@ -242,6 +246,10 @@ mod tests {
         assert!(folder.open_file("logs/b.jsonl").expect("open").is_none());
         assert!(folder.open_file("none/b.jsonl").expect("open").is_none());
         let err = folder.open_file("logs").expect_err("a folder");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        let err = folder
+            .open_file("logs/a.jsonl/x")
+            .expect_err("a file where a folder belongs");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
     }
 

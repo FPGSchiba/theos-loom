@@ -107,17 +107,8 @@ mod tests {
         install_commit_msg(&clone, "ED-12", run).await?;
         commit(dir.path(), "feat: x")?;
         let text = message(dir.path(), "HEAD")?;
-        let trailers = format!(
-            "Loom-Story: ED-12
-Loom-Run: {run}"
-        );
-        assert!(
-            text.starts_with(
-                "feat: x
-"
-            ),
-            "{text}"
-        );
+        let trailers = format!("Loom-Story: ED-12\nLoom-Run: {run}");
+        assert!(text.starts_with("feat: x\n"), "{text}");
         assert!(text.contains(&trailers), "{text}");
         assert_eq!(text.matches("Loom-Story:").count(), 1, "{text}");
         assert_eq!(text.matches("Loom-Run:").count(), 1, "{text}");
@@ -130,13 +121,7 @@ Loom-Run: {run}"
         let (dir, clone) = clone()?;
         let run = RunId::new();
         install_commit_msg(&clone, "ED-12", run).await?;
-        let message_with = format!(
-            "feat: y
-
-Loom-Story: ED-12
-Loom-Run: {run}
-"
-        );
+        let message_with = format!("feat: y\n\nLoom-Story: ED-12\nLoom-Run: {run}\n");
         commit(dir.path(), &message_with)?;
         let text = message(dir.path(), "HEAD")?;
         assert_eq!(text.matches("Loom-Story:").count(), 1, "{text}");

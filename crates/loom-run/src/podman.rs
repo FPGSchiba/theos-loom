@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use thiserror::Error;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time::{Instant, timeout_at};
 
@@ -185,30 +186,51 @@ impl Podman {
         })
     }
 
-    /// What the container `id` wrote to stderr (`podman logs`), lossily decoded.
+    /// The first `cap` bytes of what the container `id` wrote to stderr in its last `lines`
+    /// lines (`podman logs --tail`). The rest is never read: Podman is killed once `cap` bytes
+    /// are in.
     ///
     /// # Errors
-    /// The call's error.
-    pub async fn stderr_of(&self, id: &str) -> Result<Vec<u8>, PodmanError> {
-        let args = ["logs", id];
+    /// [`PodmanError::Spawn`] when Podman can't start, [`PodmanError::Failed`] when it fails
+    /// without writing anything.
+    pub async fn stderr_of(
+        &self,
+        id: &str,
+        lines: usize,
+        cap: u64,
+    ) -> Result<Vec<u8>, PodmanError> {
+        let tail = lines.to_string();
+        let args = ["logs", "--tail", &tail, id];
         let line = self.line(&args);
-        let output = self
+        let spawn = |source| PodmanError::Spawn {
+            command: line.clone(),
+            source,
+        };
+        let mut child = self
             .command(&args)
-            .output()
-            .await
-            .map_err(|source| PodmanError::Spawn {
-                command: line.clone(),
-                source,
-            })?;
-        if output.status.success() {
-            Ok(output.stderr)
-        } else {
-            Err(PodmanError::Failed {
-                command: line,
-                code: output.status.code(),
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            })
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(spawn)?;
+        let mut bytes = Vec::new();
+        if let Some(stderr) = child.stderr.take() {
+            stderr
+                .take(cap)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(spawn)?;
         }
+        // What is left stays unread: end a Podman that still writes.
+        let _ = child.start_kill();
+        let status = child.wait().await.map_err(spawn)?;
+        if bytes.is_empty() && !status.success() {
+            return Err(PodmanError::Failed {
+                command: line,
+                code: status.code(),
+                stderr: String::new(),
+            });
+        }
+        Ok(bytes)
     }
 
     /// The ids of the running containers with `label` (`key=value`).
@@ -463,14 +485,25 @@ mod tests {
                 .display()
                 .to_string(),
         );
-        let err = podman.stderr_of("c1").await.expect("logs runs");
-        assert_eq!(
-            err,
-            b"loom: capture: no
-"
-        );
+        let err = podman.stderr_of("c1", 20, 1000).await.expect("logs runs");
+        assert_eq!(err, b"loom: capture: no\n");
+        let cut = podman.stderr_of("c1", 20, 5).await.expect("logs runs");
+        assert_eq!(cut, b"loom:");
+        let calls = std::fs::read_to_string(tmp.path().join("calls.log")).expect("log");
+        assert_eq!(calls.lines().next(), Some("logs --tail 20 c1"));
         let failing = Podman::new(stand_in(tmp.path(), "exit 1").display().to_string());
-        assert!(failing.stderr_of("c1").await.is_err());
+        assert!(failing.stderr_of("c1", 20, 5).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_container_that_writes_without_end_is_read_only_up_to_the_cap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let podman = Podman::new(stand_in(tmp.path(), "yes x >&2").display().to_string());
+        let read = tokio::time::timeout(Duration::from_secs(20), podman.stderr_of("c1", 20, 4096))
+            .await
+            .expect("it ends")
+            .expect("logs runs");
+        assert_eq!(read.len(), 4096);
     }
 
     #[test]
