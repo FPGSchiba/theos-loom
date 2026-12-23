@@ -48,7 +48,7 @@ Fork PRs: #2 (kit 1.1.0), #3 (kit 1.2.0), both merged by Jann; gate PR #48 merge
 
 | Round | Critical | Important | Minor | Notes |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | 0 | 11 | 11 | Five fresh reviewers in parallel (four by crate, one on the spec and the ACs); the diff (~25k lines) is too large for one context. Fixed 17 in one fix wave: one step per item per pass (an escalation never blocked and the loop spun; a refused backlog story was refined); `gh` never in a clone, `--repo`, a cleared environment, the planning token for the planning repo (§3.2); untrusted logs read only from regular files, capped; a rate limit holds every start, and an unknown reset waits a poll; `ended_at` from the database's clock; an epic's content is its stories' paths, and its own slicing merge is marked seen; zero config values refused; a run's end stored before the verdict; one escalation predicate; the TU-05.5 planning files stored in the run record and asserted from it; AC tags retagged; README lines; TU-05.4 end to end with a failed attempt's PR; blocked-epic moves; whole poller clones. **Class, directive 3:** six findings of host-side `git`/`gh`/reads on the worker's clone → decision 0058 (PR #53), a capture container; its `git` half needs a spec and plan addition, then implementation. Ruled: one reviewer split into five (diff size); the live test leaves the `review` epic and the TU-05.4 failure injection to the fake loop; Git LFS filters blanked for Loom's own commits (moot under 0058); ~15 deferred minors from the SDD ledger (no behaviour change, or covered by fixes) |
 
 | | |
 |---|---|
