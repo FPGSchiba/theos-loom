@@ -20,6 +20,7 @@ use loom::step::{Identity, PlanningRepos, Remote, RoleCaps, StepDeps, StepSettin
 use loom_core::decider::Decider;
 use loom_core::state::{ItemKind, ItemRef};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::loop_world::{Loop, fake_ghs};
 use crate::support::stand_in::StandIn;
@@ -210,11 +211,7 @@ impl Sandbox {
             Reconciler::new(
                 deps.clone(),
                 rig.db.pool(),
-                ReconcilerConfig {
-                    poll_interval: Duration::from_secs(3600),
-                    max_runs: 1,
-                    shutdown_grace: Duration::from_secs(120),
-                },
+                config(Duration::from_secs(3600)),
                 no_sweep(),
             )
             .await?,
@@ -261,6 +258,47 @@ impl Sandbox {
             format!("the loop did not reach: {what}; states {states:?}; last steps {last:?}")
                 .into(),
         )
+    }
+
+    /// Runs the loop as the server does (`Reconciler::run`: a poll every `poll_interval`, a pass on
+    /// every step's end) until `done` holds, then shuts it down.
+    pub async fn run_until(
+        &self,
+        poll_interval: Duration,
+        what: &str,
+        mut done: impl AsyncFnMut(&Self) -> Res<bool>,
+    ) -> Res<()> {
+        let rec = Reconciler::new(
+            self.l.deps.clone(),
+            self.l.rig.db.pool(),
+            config(poll_interval),
+            no_sweep(),
+        )
+        .await?;
+        let cancel = CancellationToken::new();
+        let running = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { rec.run(cancel).await }
+        });
+        let mut reached = false;
+        for _ in 0..600 {
+            reached = done(self).await?;
+            if reached {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        cancel.cancel();
+        running.await??;
+        if reached {
+            return Ok(());
+        }
+        let mut states = Vec::new();
+        for s in self.l.deps.stores.state.snapshot(PROJECT).await? {
+            let runs = self.l.runs(&s.item).await?.len();
+            states.push(format!("{} {} ({runs} runs)", s.item.key, s.status.name()));
+        }
+        Err(format!("the running loop did not reach: {what}; states {states:?}").into())
     }
 
     /// `passes` passes, each after the steps of the one before have ended.
@@ -336,6 +374,15 @@ impl Sandbox {
     /// Drops the throwaway database.
     pub async fn finish(self) -> Res<()> {
         self.l.finish().await
+    }
+}
+
+/// The configuration of the sandbox's reconcilers.
+fn config(poll_interval: Duration) -> ReconcilerConfig {
+    ReconcilerConfig {
+        poll_interval,
+        max_runs: 1,
+        shutdown_grace: Duration::from_secs(120),
     }
 }
 

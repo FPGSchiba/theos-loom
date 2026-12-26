@@ -343,6 +343,36 @@ async fn paused_and_dropped_items_are_marked() -> TestResult {
     Ok(())
 }
 
+// P01 §5.4: a ready epic makes its unmarked stories ready; a story's own mark wins.
+#[tokio::test]
+async fn a_story_without_a_mark_is_ready_in_a_ready_epic_only() -> TestResult {
+    let world = Planning::new()?;
+    let unmarked = world.read(ADD)?.replace(
+        "loom: ready
+",
+        "",
+    );
+    assert!(!unmarked.contains("loom:"));
+    world.write(ADD, &unmarked)?;
+    let paused = world.read(REMOVE)?.replace("loom: ready", "loom: paused");
+    world.write(REMOVE, &paused)?;
+    let dropped = world.read(CLEAR)?.replace("loom: ready", "status: dropped");
+    world.write(CLEAR, &dropped)?;
+    world.push("docs: marks")?;
+    let poller = poller(&world);
+    let poll = poller.poll().await?;
+    assert_eq!(find!(&poll, "SH-2").mark, Mark::Ready);
+    assert_eq!(find!(&poll, "SH-3").mark, Mark::Paused);
+    assert_eq!(find!(&poll, "SH-4").mark, Mark::Dropped);
+
+    let epic = world.read(EPIC)?.replace("loom: ready", "loom: paused");
+    world.write(EPIC, &epic)?;
+    world.push("docs: pause the epic")?;
+    let poll = poller.poll().await?;
+    assert_eq!(find!(&poll, "SH-2").mark, Mark::Paused);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_story_waits_for_what_the_dependency_graph_says() -> TestResult {
     let world = Planning::new()?;

@@ -9,9 +9,9 @@ use std::path::Path;
 use loom_core::reconcile::{Mark, SlicingMode};
 use loom_core::state::{ItemKind, ItemRef};
 use loom_plan::graph::{DependencyGraph, NodeId};
-use loom_plan::model::{LoomMark, Origin, Slicing};
+use loom_plan::model::{Origin, Slicing};
 use loom_plan::repo::{Component, Epic, Initiative, PlanningRepo, Story};
-use loom_plan::{Finding, Severity};
+use loom_plan::{Finding, Item, Severity, StoryAt, StoryHome, is_ready};
 
 use super::hash::{content_and_names_hash, content_hash};
 
@@ -99,16 +99,21 @@ impl Walk<'_> {
                 Slicing::Review => SlicingMode::Review,
             });
         for story in &component.backlog {
-            self.story(&component.id, settings, story, None);
+            let at = StoryAt {
+                component,
+                home: StoryHome::Backlog,
+                story,
+            };
+            self.story(settings, &at, None);
         }
         if let Some(initiative) = &component.initiative {
-            self.initiative(&component.id, settings, initiative);
+            self.initiative(component, settings, initiative);
         }
     }
 
-    fn initiative(&mut self, component: &str, settings: Settings, initiative: &Initiative) {
+    fn initiative(&mut self, component: &Component, settings: Settings, initiative: &Initiative) {
         for epic in &initiative.epics {
-            self.epic(component, settings, epic);
+            self.epic(component, settings, initiative, epic);
         }
         // Stories directly in an initiative without epics are not Loom's to run in P05 (D4 takes
         // backlog stories only).
@@ -187,7 +192,13 @@ impl Walk<'_> {
         (!found.is_empty()).then(|| format!("`loom plan check` reports {}", found.join("; ")))
     }
 
-    fn epic(&mut self, component: &str, settings: Settings, epic: &Epic) {
+    fn epic(
+        &mut self,
+        component: &Component,
+        settings: Settings,
+        initiative: &Initiative,
+        epic: &Epic,
+    ) {
         let key = epic.key().map(ToString::to_string);
         let breakdown = format!("{}/tickets/tickets.toml", epic.path);
         let (Some(key), Some(file)) = (&key, &epic.file) else {
@@ -226,10 +237,10 @@ impl Walk<'_> {
                 project: self.project.to_owned(),
                 kind: ItemKind::Epic,
                 key: key.clone(),
-                component: component.to_owned(),
+                component: component.id.clone(),
                 epic: None,
             },
-            mark: mark(epic.is_dropped(), epic.loom()),
+            mark: mark(epic.is_dropped(), Item::Epic(epic)),
             hash,
             slicing,
             compliance: false,
@@ -237,7 +248,12 @@ impl Walk<'_> {
             scope: epic.path.clone(),
         });
         for story in &epic.stories {
-            self.story(component, settings, story, Some(key));
+            let at = StoryAt {
+                component,
+                home: StoryHome::Epic(initiative, epic),
+                story,
+            };
+            self.story(settings, &at, Some(key));
         }
     }
 
@@ -255,7 +271,8 @@ impl Walk<'_> {
         }
     }
 
-    fn story(&mut self, component: &str, settings: Settings, story: &Story, epic: Option<&str>) {
+    fn story(&mut self, settings: Settings, at: &StoryAt<'_>, epic: Option<&str>) {
+        let story: &Story = at.story;
         let path = story.path();
         let Some(key) = story.key().map(ToString::to_string) else {
             let reason = self
@@ -294,10 +311,10 @@ impl Walk<'_> {
                 project: self.project.to_owned(),
                 kind: ItemKind::Story,
                 key,
-                component: component.to_owned(),
+                component: at.component.id.clone(),
                 epic: epic.map(str::to_owned),
             },
-            mark: mark(story.is_dropped(), story.loom()),
+            mark: mark(story.is_dropped(), Item::Story(at)),
             hash,
             slicing: SlicingMode::Auto,
             compliance: file.front.origin == Some(Origin::Compliance),
@@ -307,10 +324,14 @@ impl Walk<'_> {
     }
 }
 
-fn mark(dropped: bool, loom: Option<LoomMark>) -> Mark {
-    match (dropped, loom) {
-        (true, _) => Mark::Dropped,
-        (false, Some(LoomMark::Ready)) => Mark::Ready,
-        (false, _) => Mark::Paused,
+/// The mark of an item: `loom_plan::is_ready` says whether it is ready, so a story without a mark
+/// of its own is ready in a ready epic (P01 §5.4).
+fn mark(dropped: bool, item: Item<'_>) -> Mark {
+    if dropped {
+        Mark::Dropped
+    } else if is_ready(item) {
+        Mark::Ready
+    } else {
+        Mark::Paused
     }
 }

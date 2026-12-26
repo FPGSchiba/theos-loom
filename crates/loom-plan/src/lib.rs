@@ -16,9 +16,10 @@ mod read;
 pub mod repo;
 pub mod schema;
 
-pub use check::check;
+pub use check::{Item, check, is_ready};
 pub use directives::{Layer, ResolvedDirective};
 pub use finding::{Finding, Rule, Severity};
+pub use index::{StoryAt, StoryHome};
 pub use parse::body::{
     Criterion, EpicBody, RequirementLine, Section, Sections, criteria, requirement_lines,
 };

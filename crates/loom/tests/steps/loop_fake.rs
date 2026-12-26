@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::process::Command;
+use std::time::Duration;
 
 use loom::run_lookup::StoreRunLookup;
 use loom_core::kit::Role;
@@ -806,6 +807,31 @@ async fn an_auto_epic_is_sliced_and_merged_by_loom_and_becomes_active() -> Res<(
         "a story's text sent the epic back"
     );
     assert_eq!(sb.l.state(&epic).await?, "active");
+    sb.finish().await
+}
+
+/// The timer of a running loop that a test waits for.
+const SHORT_POLL: Duration = Duration::from_millis(500);
+
+// The kit's slicer writes no `loom` key into a story: the ready epic makes it ready (P01 §5.4).
+// AC: TU-05.6
+#[tokio::test]
+async fn a_sliced_story_without_a_mark_reaches_its_refiner_in_the_running_loop() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_BARE_EPIC).await?;
+
+    sb.run_until(SHORT_POLL, "a refiner run of a sliced story", async |s| {
+        for story in stories_of(s, BARE_EPIC).await? {
+            if !s.l.runs(&story).await?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .await?;
+
+    let tickets = format!("{WITHOUT_STORIES}/tickets/story-first.md");
+    let first = Sandbox::show(&sb.l.rig.world.planning_remote, "main", &tickets)?;
+    assert!(!first.contains("loom:"), "{first}");
     sb.finish().await
 }
 

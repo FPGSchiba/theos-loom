@@ -8,7 +8,7 @@ use crate::repo::Epic;
 
 /// An item whose readiness is asked.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Item<'a> {
+pub enum Item<'a> {
     /// An epic.
     Epic(&'a Epic),
     /// A story, spike or bug with its place.
@@ -18,7 +18,11 @@ pub(crate) enum Item<'a> {
 /// True when Loom may work on `item`: it carries `loom: ready` itself, or its epic does, and it
 /// is not dropped. A story outside an epic is ready only by its own mark (R-q). `paused` is not
 /// ready, and a story's own `paused` wins over its epic's `ready`.
-pub(crate) fn is_ready(item: Item<'_>) -> bool {
+///
+/// The one definition of ready: the checks use it, and Loom's poller decides with it which items
+/// may run.
+#[must_use]
+pub fn is_ready(item: Item<'_>) -> bool {
     match item {
         Item::Epic(epic) => epic_is_ready(epic),
         Item::Story(at) => {

@@ -59,9 +59,9 @@ pub struct ItemFacts {
 /// Whether Loom may start work on an item (its `loom` key and `status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
-    /// `loom: ready`.
+    /// `loom: ready`, its own or, for a story without a mark, its epic's.
     Ready,
-    /// `loom: paused`, or no `loom` key: no new intake and no new run; running ones finish.
+    /// `loom: paused`, or no `loom` key anywhere: no new intake and no new run; running ones finish.
     Paused,
     /// `status: dropped`, or gone from the planning repo: as paused, and never queued.
     Dropped,
