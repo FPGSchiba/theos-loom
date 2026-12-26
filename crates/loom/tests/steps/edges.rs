@@ -194,7 +194,7 @@ async fn a_recorded_pull_request_of_the_failed_attempt_is_marked_closed() -> Res
 }
 
 /// Makes the bare repository `remote` refuse every push.
-fn refuse_pushes(remote: &Path) -> Res<()> {
+pub fn refuse_pushes(remote: &Path) -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
     let hook = remote.join("hooks/pre-receive");
     fs::create_dir_all(remote.join("hooks"))?;
@@ -492,32 +492,50 @@ async fn the_loom_section_counts_the_dispatches_that_were_denied() -> Res<()> {
     l.finish().await
 }
 
+// Jann is faster than Loom's finish: the story is in review all the same, and the poll of its pull
+// request says what he did.
+// AC: TU-05.1
 #[tokio::test]
-async fn only_an_open_pull_request_completes_an_implementer_run() -> Res<()> {
-    let l = Loop::new().await?;
-    refined(&l).await?;
-    let run = implemented(&l).await?;
-    l.gh_pr(
-        "story/SH-2",
-        &json!({"number": 42, "state": "CLOSED", "title": "t", "body": "b",
-                "headRefName": "story/SH-2", "headRefOid": "h", "baseRefName": "main"}),
-    )?;
+async fn a_pull_request_jann_closed_or_merged_before_the_finish_still_completes_the_run() -> Res<()>
+{
+    for (gone, stored) in [("CLOSED", PrState::Closed), ("MERGED", PrState::Merged)] {
+        let l = Loop::new().await?;
+        refined(&l).await?;
+        let run = implemented(&l).await?;
+        let pr = json!({"number": 42, "state": gone, "title": "t", "body": "b",
+                "headRefName": "story/SH-2", "headRefOid": "h", "baseRefName": "main"});
+        l.gh_pr("story/SH-2", &pr)?;
+        l.gh_pr("42", &pr)?;
 
-    let closed = step(
-        &l,
-        Step::Finish {
-            item: l.story(),
-            run,
-        },
-    )
-    .await;
+        step(
+            &l,
+            Step::Finish {
+                item: l.story(),
+                run,
+            },
+        )
+        .await?;
 
-    assert!(
-        matches!(closed, Err(StepError::NoPullRequest { .. })),
-        "{closed:?}"
-    );
-    assert_eq!(l.state(&l.story()).await?, "implementing");
-    l.finish().await
+        assert_eq!(l.state(&l.story()).await?, "in-review");
+        step(
+            &l,
+            Step::PollPr {
+                item: l.story(),
+                pr: 42,
+            },
+        )
+        .await?;
+        let row = l
+            .deps
+            .stores
+            .runs
+            .pr_for(COMPONENT_SLUG, 42)
+            .await?
+            .ok_or("no pull request is recorded")?;
+        assert_eq!((row.run, row.state), (run, stored));
+        l.finish().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

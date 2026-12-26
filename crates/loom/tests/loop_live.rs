@@ -410,6 +410,7 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
             poll_interval: Duration::from_secs(3600),
             max_runs: 1,
             shutdown_grace: Duration::from_secs(120),
+            finish_patience: Duration::from_hours(1),
         },
         no_sweep(),
     )

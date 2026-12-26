@@ -139,6 +139,7 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
         cli_version: Some("2.0".into()),
         image_id: Some("img".into()),
         head_commit: Some("head".into()),
+        remote_tip: None,
     };
     let ended = store.end(run.id, &end).await.unwrap().unwrap();
 
@@ -224,6 +225,7 @@ async fn open_lists_runs_without_an_end() {
                 cli_version: None,
                 image_id: None,
                 head_commit: None,
+                remote_tip: None,
             },
         )
         .await
@@ -282,6 +284,7 @@ fn end_completed() -> RunEnd {
         cli_version: None,
         image_id: None,
         head_commit: None,
+        remote_tip: None,
     }
 }
 
@@ -565,6 +568,7 @@ async fn the_latest_rate_limit_is_the_last_run_that_ended_on_one() {
         cli_version: None,
         image_id: None,
         head_commit: None,
+        remote_tip: None,
     };
     let first = new_run("ED-1");
     store.start(&first).await.unwrap();
@@ -608,6 +612,7 @@ async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
         cli_version: None,
         image_id: None,
         head_commit: None,
+        remote_tip: None,
     };
     assert!(!store.auth_failed_since(at(0)).await.unwrap());
     store

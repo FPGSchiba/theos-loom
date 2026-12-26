@@ -60,7 +60,7 @@ impl Remote {
             .await
             .map_err(|e| match e {
                 AuthError::MissingToken { var } => StepError::MissingToken { var },
-                AuthError::Git(e) => stale_or(e, args),
+                AuthError::Git(e) => StepError::Git(e),
             })
     }
 
@@ -74,9 +74,11 @@ impl Remote {
     /// Pushes `rev` of the inspection repository `repo` (a run's [`crate::inspect::head_ref`], or
     /// Loom's commit on it) to the branch `branch` of the repository at `url`, which is Loom's own
     /// configuration, never the clone's. The push is checked against `limits` first (H4); returns
-    /// the paths it changes against the base.
+    /// the paths it changes against the base. With a `lease` it may replace the branch, but only
+    /// while that is at this commit (an empty lease: while it does not exist).
     ///
     /// # Errors
+    /// [`StepError::StaleBranch`] when the branch is not where the lease says;
     /// [`StepError::Inspect`] with [`InspectError::Refused`] when `rev` is not within `limits`;
     /// [`StepError`] when git fails or the token is missing.
     pub async fn push(
@@ -86,10 +88,11 @@ impl Remote {
         rev: &str,
         branch: &str,
         limits: &PushLimits<'_>,
+        lease: Option<&str>,
     ) -> Result<Vec<String>, StepError> {
-        repo.push(url, rev, branch, limits, &self.auth)
+        repo.push(url, rev, branch, limits, lease, &self.auth)
             .await
-            .map_err(of_inspect)
+            .map_err(|e| of_inspect(e, branch))
     }
 
     /// The commit the branch `branch` of the repository at `url` points at; `None` when it has no
@@ -195,15 +198,19 @@ impl Remote {
         self.git_in(repo, &["push", "-q", &lease, url, &spec])
             .await
             .map(drop)
+            .map_err(|e| match e {
+                StepError::Git(e) => stale_or(e, branch),
+                other => other,
+            })
     }
 }
 
 /// An error of the inspection repository as a step's: a missing token and a failing git keep
-/// their own variants.
-fn of_inspect(error: InspectError) -> StepError {
+/// their own variants, and a refused lease on `branch` is a [`StepError::StaleBranch`].
+fn of_inspect(error: InspectError, branch: &str) -> StepError {
     match error {
         InspectError::Auth(AuthError::MissingToken { var }) => StepError::MissingToken { var },
-        InspectError::Auth(AuthError::Git(e)) | InspectError::Git(e) => StepError::Git(e),
+        InspectError::Auth(AuthError::Git(e)) | InspectError::Git(e) => stale_or(e, branch),
         other => StepError::Inspect(other),
     }
 }
@@ -217,21 +224,16 @@ fn guard(url: &str) -> Result<(), StepError> {
 }
 
 /// A push git refused because of `--force-with-lease` is a [`StepError::StaleBranch`].
-fn stale_or(error: GitError, args: &[&OsStr]) -> StepError {
-    if let GitError::Failed { stderr, .. } = &error
-        && stderr.contains("stale info")
-    {
-        let branch = args
-            .iter()
-            .find_map(|a| a.to_str()?.strip_prefix("--force-with-lease="))
-            .and_then(|lease| lease.split(':').next())
-            .unwrap_or_default();
-        return StepError::StaleBranch {
-            branch: branch.to_owned(),
-            detail: stderr.clone(),
-        };
+fn stale_or(error: GitError, branch: &str) -> StepError {
+    match error {
+        GitError::Failed { stderr, .. } if stderr.contains("stale info") => {
+            StepError::StaleBranch {
+                branch: branch.to_owned(),
+                detail: stderr,
+            }
+        }
+        other => StepError::Git(other),
     }
-    StepError::Git(error)
 }
 
 #[cfg(test)]
@@ -254,11 +256,12 @@ mod tests {
 
     #[test]
     fn an_inspection_error_keeps_the_step_s_own_variants() {
-        let missing = of_inspect(InspectError::Auth(AuthError::MissingToken {
-            var: "T".into(),
-        }));
+        let missing = of_inspect(
+            InspectError::Auth(AuthError::MissingToken { var: "T".into() }),
+            "b",
+        );
         assert!(matches!(missing, StepError::MissingToken { var } if var == "T"));
-        let refused = of_inspect(InspectError::Refused("no".into()));
+        let refused = of_inspect(InspectError::Refused("no".into()), "b");
         assert!(matches!(
             refused,
             StepError::Inspect(InspectError::Refused(why)) if why == "no"

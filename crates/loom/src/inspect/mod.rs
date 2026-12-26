@@ -529,6 +529,9 @@ impl InspectRepo {
     /// in an argument or a message), and returns the paths it changes against the base. The push
     /// runs here, in Loom's own repository, never in a worker's clone; no hook runs.
     ///
+    /// With a `lease` the push may replace what the branch holds, but only while it is at that
+    /// commit (`git push --force-with-lease`; an empty one: only while it does not exist).
+    ///
     /// Before git pushes anything, `rev` is checked against `limits` ([`InspectRepo::check_push`],
     /// H4): every push Loom makes is limited in what it carries.
     ///
@@ -542,6 +545,7 @@ impl InspectRepo {
         rev: &str,
         branch: &str,
         limits: &PushLimits<'_>,
+        lease: Option<&str>,
         auth: &GitAuth,
     ) -> Result<Vec<String>, InspectError> {
         if url.is_empty() || url.starts_with('-') {
@@ -572,14 +576,15 @@ impl InspectRepo {
             .map_err(|_| InspectError::Name(format!("rev {rev:?}: not a commit here")))?;
         let changed = self.check_push(&sha, limits).await?;
         let spec = format!("{sha}:{target}");
-        let args = [
+        let lease = lease.map(|at| format!("--force-with-lease={branch}:{at}"));
+        let mut args = vec![
             "--git-dir".as_ref(),
             self.path.as_os_str(),
             "push".as_ref(),
             "--quiet".as_ref(),
-            OsStr::new(url),
-            OsStr::new(&spec),
         ];
+        args.extend(lease.as_ref().map(OsStr::new));
+        args.extend([OsStr::new(url), OsStr::new(&spec)]);
         auth.network(None, &args, FETCH_LIMIT).await?;
         Ok(changed)
     }

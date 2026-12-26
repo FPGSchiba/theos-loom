@@ -524,6 +524,75 @@ async fn an_implementer_that_fails_twice_blocks_the_story_naming_both_runs() -> 
     sb.finish().await
 }
 
+/// Drives the story to review under `script`; exactly the runs `roles` (role, attempt) led there.
+async fn reviewed_after(script: &Value, roles: &[(Role, u8)]) -> Res<(Sandbox, Vec<RunRow>)> {
+    let sb = Sandbox::new(&ONLY_THE_STORY).await?;
+    sb.l.rig.script(script)?;
+    until_state(&sb, &story(), "in-review").await?;
+    let runs = runs_of(&sb, &story()).await?;
+    let shape: Vec<_> = runs.iter().map(|r| (r.role, r.attempt)).collect();
+    assert_eq!(shape, roles, "{runs:?}");
+    Ok((sb, runs))
+}
+
+/// A refiner, an implementer that fails and its retry.
+const IMPLEMENTER_TWICE: [(Role, u8); 3] = [
+    (Role::Refiner, 1),
+    (Role::Implementer, 1),
+    (Role::Implementer, 2),
+];
+
+// What the run pushed is Loom's own, also when no capture says so (R-y, R-f).
+// AC: TU-05.4
+#[tokio::test]
+async fn an_implementer_whose_capture_fails_after_its_push_is_retried() -> Res<()> {
+    let script = json!({"break_clone_first": {"implementer": 1}});
+    let (sb, runs) = reviewed_after(&script, &IMPLEMENTER_TWICE).await?;
+    assert_eq!(runs[1].head_commit, None);
+    assert!(runs[1].remote_tip.is_some());
+    assert_eq!(Some(&runs[2].base_commit), runs[0].head_commit.as_ref());
+    sb.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn an_implementer_that_committed_after_its_push_is_retried() -> Res<()> {
+    let script = json!({"rewrite_first": {"implementer": 1}});
+    let (sb, runs) = reviewed_after(&script, &IMPLEMENTER_TWICE).await?;
+    assert_ne!(runs[1].head_commit, runs[1].remote_tip);
+    assert_eq!(Some(&runs[2].base_commit), runs[0].head_commit.as_ref());
+    sb.finish().await
+}
+
+// A refiner has the credentials to push, though Loom does it. What it pushed and then rewrote does
+// not hold back its checked work.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_refiner_that_pushed_and_then_rewrote_its_branch_is_refined_at_its_checked_head()
+-> Res<()> {
+    let script = json!({"push_first": {"refiner": 1}, "rewrite_first": {"refiner": 1}});
+    let roles = [(Role::Refiner, 1), (Role::Implementer, 1)];
+    let (sb, runs) = reviewed_after(&script, &roles).await?;
+    assert_ne!(runs[0].head_commit, runs[0].remote_tip);
+    assert_eq!(Some(&runs[1].base_commit), runs[0].head_commit.as_ref());
+    sb.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_refiner_s_retry_does_not_start_from_what_the_failed_one_pushed() -> Res<()> {
+    let script = json!({"push_first": {"refiner": 1}, "fail_after_first": {"refiner": 1}});
+    let roles = [
+        (Role::Refiner, 1),
+        (Role::Refiner, 2),
+        (Role::Implementer, 1),
+    ];
+    let (sb, runs) = reviewed_after(&script, &roles).await?;
+    assert_ne!(runs[0].remote_tip.as_ref(), Some(&runs[0].base_commit));
+    assert_eq!(runs[1].base_commit, runs[0].base_commit);
+    sb.finish().await
+}
+
 /// The assistant texts and the message ids of a stored transcript, and its session id.
 fn transcript(raw: &[u8]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let (mut texts, mut ids, mut sessions) = (Vec::new(), Vec::new(), Vec::new());

@@ -132,6 +132,14 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         }
         git::commit(&work, &paths, "chore: more than the role asks")?;
     }
+    if ctx.script.pushes_first(&role.to_string())? {
+        let work = std::env::current_dir().map_err(|e| e.to_string())?;
+        git::run(&work, &["push", "-q", "origin", "HEAD"])?;
+    }
+    if ctx.script.rewrites_first(&role.to_string())? {
+        let work = std::env::current_dir().map_err(|e| e.to_string())?;
+        git::amend(&work, "docs: said better")?;
+    }
     if ctx.script.breaks_clone_first(&role.to_string())? {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         git::run(&work, &["checkout", "-q", "--detach"])?;

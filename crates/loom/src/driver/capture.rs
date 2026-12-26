@@ -29,6 +29,7 @@ use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
 use loom_run::WorkerClone;
 use loom_run::capture::{Capture, CaptureError, CaptureSpec, Capturer};
+use loom_run::check::CheckError;
 use loom_run::dispatch;
 use loom_run::workspace::mirror_path;
 
@@ -99,9 +100,14 @@ impl Capturing {
         &self.config
     }
 
-    /// How Loom asks the component repositories for a tip.
-    pub(super) fn remote(&self) -> &Remote {
-        &self.remote
+    /// The tip of `branch` of the repository at `url`, asked of the remote itself (R-z).
+    pub(super) async fn tip(&self, url: &str, branch: &str) -> Result<Option<String>, CheckError> {
+        self.backoff
+            .read("the tip of the run's branch", || {
+                self.remote.tip(url, branch)
+            })
+            .await
+            .map_err(|e| CheckError::Git(e.to_string()))
     }
 
     /// Captures the clone `worker` of the run `run` of `plan`, whose base commit is `base`, and

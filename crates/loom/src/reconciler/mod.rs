@@ -9,11 +9,12 @@
 //! Unix only, like the steps and the driver it runs.
 
 mod flight;
+mod patience;
 mod recovery;
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use loom_core::reconcile::{Step, next_steps};
 use loom_core::run::RunId;
@@ -25,10 +26,12 @@ use tokio::sync::Notify;
 use tokio::time::{MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
+use crate::config::Config;
 use crate::facts::{FactsError, GatherInput, gather};
 use crate::poll::{Poll, PollError};
-use crate::step::{StepDeps, execute};
+use crate::step::{StepDeps, StepError, execute};
 use flight::Flights;
+use patience::Patience;
 
 pub use recovery::{Sweep, no_sweep, workspace_sweep};
 
@@ -42,6 +45,25 @@ pub struct ReconcilerConfig {
     /// How long a shutdown waits for steps in progress; after it the loop returns and leaves them
     /// to the next start's recovery.
     pub shutdown_grace: Duration,
+    /// How long the finish of a run may fail in the same way before its item is blocked with it.
+    pub finish_patience: Duration,
+}
+
+/// How long the server lets a finish fail in the same way: longer than an outage of GitHub that a
+/// person would wait out.
+const FINISH_PATIENCE: Duration = Duration::from_hours(1);
+
+impl ReconcilerConfig {
+    /// What the server's configuration says of the loop.
+    #[must_use]
+    pub fn of(config: &Config) -> Self {
+        Self {
+            poll_interval: config.poll_interval,
+            max_runs: config.max_runs,
+            shutdown_grace: config.shutdown_grace,
+            finish_patience: FINISH_PATIENCE,
+        }
+    }
 }
 
 /// Why the loop could not go on.
@@ -83,6 +105,8 @@ pub struct Reconciler {
     flights: Arc<Flights>,
     /// Held by the pass that runs.
     passing: tokio::sync::Mutex<()>,
+    /// The finishes that fail, and since when.
+    patience: Arc<Patience>,
     /// Woken when a step ends.
     wake: Arc<Notify>,
 }
@@ -116,6 +140,7 @@ impl Reconciler {
             server_started,
             flights: Arc::default(),
             passing: tokio::sync::Mutex::default(),
+            patience: Arc::new(Patience::new(config.finish_patience)),
             wake: Arc::default(),
         })
     }
@@ -218,8 +243,9 @@ impl Reconciler {
                 continue;
             };
             let (deps, wake, task) = (self.deps.clone(), Arc::clone(&self.wake), step.clone());
+            let patience = Arc::clone(&self.patience);
             tokio::spawn(async move {
-                let result = execute(&deps, &task).await;
+                let result = finish_or_block(&deps, &patience, &task).await;
                 drop(flight);
                 match result {
                     // Polling a PR changes nothing a pass could act on again at once.
@@ -244,6 +270,36 @@ impl Reconciler {
         }
         Ok(self.deps.poller.poll().await?)
     }
+}
+
+/// Executes `step`. A finish that keeps failing in the same way blocks its item with the cause and
+/// drops the run's capture (`patience`): no item stays in its working state for ever over it.
+async fn finish_or_block(
+    deps: &StepDeps,
+    patience: &Patience,
+    step: &Step,
+) -> Result<(), StepError> {
+    let result = execute(deps, step).await;
+    let Step::Finish { item, run } = step else {
+        return result;
+    };
+    let error = match result {
+        Err(error) if patience.is_over(*run, &error.to_string(), Instant::now()) => error,
+        Err(error) => return Err(error),
+        Ok(()) => {
+            patience.forget(*run);
+            return Ok(());
+        }
+    };
+    let block = Step::Block {
+        item: item.clone(),
+        runs: vec![*run],
+        note: format!("Loom could not finish run {run}: {error}"),
+    };
+    execute(deps, &block).await?;
+    patience.forget(*run);
+    deps.driver.discard(*run).await;
+    Ok(())
 }
 
 /// The item a step is about.

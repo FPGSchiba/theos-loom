@@ -3,12 +3,15 @@
 //! and the story moves to `blocked` with the escalation as its cause (R-e), in this same step.
 //!
 //! The push carries only the refiner's design and plan, on top of the run's base (H4): anything
-//! else blocks the story with the paths named. A capture lost in a restart interrupts the run
+//! else blocks the story with the paths named. A refiner has the credentials to push, so the branch
+//! may already hold what it pushed itself, on another line than its checked head: that is Loom's to
+//! replace, under a lease; a commit no run of Loom made blocks the story (`story_branch`). A capture lost in a restart interrupts the run
 //! instead (R-e); an escalated one blocks the story, its checkpoint lost.
 
 use loom_core::state::{Cause, ItemRef, StoryState, Target};
 use loom_store::runs::RunRow;
 
+use super::story_branch::{self, Lease};
 use super::{StepDeps, StepError, block, transition};
 use crate::inspect::{InspectError, PushLimits, PushPaths, head_ref};
 
@@ -23,6 +26,10 @@ pub(super) async fn run(
         return lost(deps, item, row, escalated).await;
     };
     let repo = deps.repos.find(&item.component).await?;
+    let lease = match story_branch::lease(deps, item, row, &repo).await? {
+        Lease::At(tip) => tip,
+        Lease::Foreign(why) => return refuse(deps, item, row, escalated, &why).await,
+    };
     let brief = &row.inputs.brief;
     let files: Vec<&str> = [&brief.design_path, &brief.plan_path]
         .into_iter()
@@ -40,20 +47,13 @@ pub(super) async fn run(
             &head_ref(row.id),
             &row.branch,
             &limits,
+            Some(&lease),
         )
         .await;
     match pushed {
         Ok(_) => {}
         Err(StepError::Inspect(InspectError::Refused(why))) => {
-            let refused = format!("Loom did not push run {}: {why}", row.id);
-            let note = if escalated {
-                format!("{}; {refused}", escalated_note(row))
-            } else {
-                refused
-            };
-            block::block(deps, item, Some(row.id), &note).await?;
-            deps.driver.discard(row.id).await;
-            return Ok(());
+            return refuse(deps, item, row, escalated, &why).await;
         }
         Err(other) => return Err(other),
     }
@@ -63,6 +63,25 @@ pub(super) async fn run(
         let to = Target::Story(StoryState::Refined);
         transition::apply(deps, item, to, Cause::RunSucceeded { run: row.id }).await?;
     }
+    deps.driver.discard(row.id).await;
+    Ok(())
+}
+
+/// Blocks the story because the run's work is not pushed, and drops its capture.
+async fn refuse(
+    deps: &StepDeps,
+    item: &ItemRef,
+    row: &RunRow,
+    escalated: bool,
+    why: &str,
+) -> Result<(), StepError> {
+    let refused = format!("Loom did not push run {}: {why}", row.id);
+    let note = if escalated {
+        format!("{}; {refused}", escalated_note(row))
+    } else {
+        refused
+    };
+    block::block(deps, item, Some(row.id), &note).await?;
     deps.driver.discard(row.id).await;
     Ok(())
 }

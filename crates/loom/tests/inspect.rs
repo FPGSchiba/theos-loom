@@ -508,7 +508,7 @@ async fn push_sends_a_runs_head_to_the_branch_of_a_remote() {
 
     let changed = world
         .repo
-        .push(&url, &head_ref(run), "story/ED-12", &limits, &auth)
+        .push(&url, &head_ref(run), "story/ED-12", &limits, None, &auth)
         .await
         .expect("the push");
 
@@ -526,7 +526,10 @@ async fn push_sends_a_runs_head_to_the_branch_of_a_remote() {
         // A rev that names no commit here.
         (url.as_str(), "refs/runs/none/head", "b"),
     ] {
-        let pushed = world.repo.push(url, rev, branch, &limits, &auth).await;
+        let pushed = world
+            .repo
+            .push(url, rev, branch, &limits, None, &auth)
+            .await;
         assert!(
             matches!(pushed, Err(InspectError::Name(_))),
             "{url} {rev} {branch}: {pushed:?}"
@@ -915,7 +918,7 @@ async fn a_push_outside_its_limits_is_refused_and_pushes_nothing() {
     let why = refused_push(
         world
             .repo
-            .push(&url, &head_ref(run), "outside", &only_design, &auth)
+            .push(&url, &head_ref(run), "outside", &only_design, None, &auth)
             .await,
     );
     assert!(why.contains("outside") && why.contains("b.txt"), "{why}");
@@ -970,7 +973,10 @@ async fn a_push_outside_its_limits_is_refused_and_pushes_nothing() {
         why.contains("merge commits") && why.contains(&merge),
         "{why}"
     );
-    let refused = world.repo.push(&url, &merge, "merged", &all, &auth).await;
+    let refused = world
+        .repo
+        .push(&url, &merge, "merged", &all, None, &auth)
+        .await;
     assert!(
         matches!(refused, Err(InspectError::Refused(_))),
         "{refused:?}"
@@ -1043,18 +1049,19 @@ async fn a_folder_commit_keeps_the_bytes_and_every_other_entry_of_head() {
     std::fs::write(export.join("e/tickets/new/story.md"), "new\n").expect("new");
     std::fs::write(export.join("e/tickets/tool.sh"), "#!/bin/sh\necho\n").expect("tool");
 
-    let made = world
-        .repo
-        .commit_folder(&FolderCommit {
-            run,
-            head: &head,
-            export: &export,
-            folder: "e/tickets/",
-            message: &["feat: slice", "Loom-Run: 1"],
-            identity: Some(("Loom Test", "loom@example.test")),
-        })
-        .await
-        .expect("the commit");
+    let keys = FolderCommit {
+        run,
+        head: &head,
+        export: &export,
+        folder: "e/tickets/",
+        message: &["feat: slice", "Loom-Run: 1"],
+        identity: Some(("Loom Test", "loom@example.test")),
+    };
+    let made = world.repo.commit_folder(&keys).await.expect("the commit");
+    // A finish that is repeated a moment later pushes the same commit, not a sibling of it.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let again = world.repo.commit_folder(&keys).await.expect("the same");
+    assert_eq!(again, made);
 
     let repo = world.repo.path();
     assert_eq!(git(repo, &["rev-parse", &made_ref(run)]), made);
@@ -1135,6 +1142,15 @@ async fn a_folder_commit_keeps_the_bytes_and_every_other_entry_of_head() {
         .await
         .expect("nothing to commit");
     assert_eq!(unchanged, head);
+    // Other content is another commit.
+    std::fs::write(
+        export.join("e/tickets/new/story.md"),
+        "newer
+",
+    )
+    .expect("newer");
+    let other = world.repo.commit_folder(&keys).await.expect("another");
+    assert_ne!(other, made);
 }
 
 /// A tree in `dir` that nests one subtree `width` times on each of `depth` levels: a few KiB of

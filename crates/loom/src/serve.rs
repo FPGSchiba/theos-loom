@@ -457,17 +457,7 @@ where
             identity: config.identity.clone(),
         },
     };
-    let reconciler = Reconciler::new(
-        deps,
-        &pool,
-        ReconcilerConfig {
-            poll_interval: config.poll_interval,
-            max_runs: config.max_runs,
-            shutdown_grace: config.shutdown_grace,
-        },
-        sweep,
-    )
-    .await?;
+    let reconciler = Reconciler::new(deps, &pool, ReconcilerConfig::of(config), sweep).await?;
     let sync_clone = config.data_dir.join(SYNC_CLONE);
     let sync = StateSync::new(
         StateStore::new(pool.clone()),

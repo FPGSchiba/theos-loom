@@ -13,6 +13,10 @@
 //! `break_clone_first` does the same for a worker that leaves its clone detached from the story
 //! branch after its work, so that the capture of the clone fails (and the run still completes).
 //!
+//! `push_first` does it for a worker that pushes its branch itself after its work (the refiner should
+//! not), and `rewrite_first` for one that then amends its last commit, so that its head is on another
+//! line than what is on the remote.
+//!
 //! `hostile` leaves the clone armed after the work with every way into whoever runs git in it
 //! next (see `hostile.rs`): `{"hostile": {"markers": "<dir>", "borrowed": "<objects dir>",
 //! "secret_log": "<file>"}}`. Every trap writes a marker file into `markers` when it runs.
@@ -43,6 +47,10 @@ pub struct Script {
     pub fail_after_first: BTreeMap<String, u32>,
     /// How many of the first runs of a role leave their clone off the story branch at the end.
     pub break_clone_first: BTreeMap<String, u32>,
+    /// How many of the first runs of a role push their branch after their work.
+    pub push_first: BTreeMap<String, u32>,
+    /// How many of the first runs of a role amend their last commit at the end, after any push.
+    pub rewrite_first: BTreeMap<String, u32>,
     /// Files the run writes and commits after its work, by clone-relative path.
     pub commit_files: BTreeMap<String, String>,
     /// The final answer of the refiner's builder check; the stand-in approves a design whose
@@ -92,6 +100,18 @@ impl Script {
     /// counted like [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.broken-<role>`.
     pub fn breaks_clone_first(&self, role: &str) -> Result<bool, String> {
         counted(&self.break_clone_first, role, "broken")
+    }
+
+    /// Whether this run of `role` is one of the first that push their branch themselves: counted
+    /// like [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.pushed-<role>`.
+    pub fn pushes_first(&self, role: &str) -> Result<bool, String> {
+        counted(&self.push_first, role, "pushed")
+    }
+
+    /// Whether this run of `role` is one of the first that amend their last commit at the end:
+    /// counted like [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.rewritten-<role>`.
+    pub fn rewrites_first(&self, role: &str) -> Result<bool, String> {
+        counted(&self.rewrite_first, role, "rewritten")
     }
 
     /// Whether the run does the step `name`.

@@ -390,6 +390,7 @@ fn config(poll_interval: Duration) -> ReconcilerConfig {
         poll_interval,
         max_runs: 1,
         shutdown_grace: Duration::from_secs(120),
+        finish_patience: Duration::from_hours(1),
     }
 }
 

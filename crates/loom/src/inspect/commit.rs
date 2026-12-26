@@ -47,6 +47,9 @@ pub struct FolderCommit<'a> {
 impl InspectRepo {
     /// Commits the export's files of `commit.folder` on top of `commit.head` and returns the new
     /// commit, which [`made_ref`] holds; `commit.head` itself when the folder is as head has it.
+    /// Asked again for a run, it returns the commit it made when that has the same content on the
+    /// same head: a finish that is repeated pushes the commit it may have pushed already, never a
+    /// sibling of it that the branch would refuse.
     ///
     /// # Errors
     /// [`InspectError::Refused`] for a file name git's line-based input can't carry, or a folder at
@@ -100,10 +103,27 @@ impl InspectRepo {
         .await?;
         let tree = self.git_with(&["write-tree"], with_index(None)).await?;
         let tree = String::from_utf8_lossy(&tree).trim().to_owned();
+        if let Some(made) = self.made_before(commit, &tree).await {
+            return Ok(made);
+        }
         let made = self.commit_tree(commit, &tree).await?;
         self.git(&["update-ref", &made_ref(commit.run), &made])
             .await?;
         Ok(made)
+    }
+
+    /// The commit [`made_ref`] holds for the run, when it is `tree` on `commit.head`.
+    async fn made_before(&self, commit: &FolderCommit<'_>, tree: &str) -> Option<String> {
+        let reference = format!("{}^{{commit}}", made_ref(commit.run));
+        let made = self
+            .git(&["rev-parse", "--verify", "--quiet", &reference])
+            .await
+            .ok()?;
+        let has = self
+            .git(&["show", "--no-patch", "--format=%T %P", &made])
+            .await
+            .ok()?;
+        (has == format!("{tree} {}", commit.head)).then_some(made)
     }
 
     /// Writes each of `files` (repo-relative, under `export`) as a blob, with no filter.

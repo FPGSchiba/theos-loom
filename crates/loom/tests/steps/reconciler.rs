@@ -20,7 +20,7 @@ use loom_core::decider::BoxFuture;
 use loom_core::kit::{BRIEF_FORMAT, Brief, PLAN_ROOT, Role};
 use loom_core::reconcile::Step;
 use loom_core::run::{RunId, StopCause};
-use loom_core::state::{EpicState, ItemRef, StoryState, Target};
+use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
 use loom_run::config::RunConfig;
 use loom_store::runs::{NewRun, RunEnd, RunInputs};
 use tokio::sync::{Notify, Semaphore};
@@ -91,6 +91,7 @@ fn config(shutdown_grace: Duration) -> ReconcilerConfig {
         poll_interval: Duration::from_secs(3600),
         max_runs: 4,
         shutdown_grace,
+        finish_patience: Duration::from_hours(1),
     }
 }
 
@@ -294,6 +295,45 @@ async fn two_passes_at_once_start_a_story_s_run_once_and_a_later_pass_waits_for_
     l.finish().await
 }
 
+// A finish that fails for a cause that stays must not leave its item working for ever.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_finish_that_keeps_failing_in_the_same_way_blocks_its_item_with_the_cause() -> Res<()> {
+    let l = Loop::new().await?;
+    epic_left_alone(&l).await?;
+    l.seed(&l.story(), &[Target::Story(StoryState::Queued)])
+        .await?;
+    crate::edges::refuse_pushes(&l.rig.world.component)?;
+    let rec = Reconciler::new(
+        l.deps.clone(),
+        l.rig.db.pool(),
+        ReconcilerConfig {
+            finish_patience: Duration::ZERO,
+            ..config(Duration::from_secs(120))
+        },
+        no_sweep(),
+    )
+    .await?;
+
+    // The run, the finish that fails, and the finish that fails with the same again.
+    for state in ["refining", "refining", "blocked"] {
+        rec.pass(PollSource::Fresh).await?;
+        rec.idle().await;
+        assert_eq!(l.state(&l.story()).await?, state);
+    }
+
+    let run = l.last_run(&l.story()).await?;
+    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
+        return Err("not blocked".into());
+    };
+    assert!(
+        note.contains(&run.to_string()) && note.contains("refused"),
+        "{note}"
+    );
+    assert!(l.deps.driver.captured(run).is_none());
+    l.finish().await
+}
+
 #[tokio::test]
 async fn a_step_in_progress_takes_one_place_and_leaves_the_others_to_other_stories() -> Res<()> {
     let l = Loop::new().await?;
@@ -439,6 +479,7 @@ async fn a_pass_after_an_auth_failed_run_starts_no_run() -> Res<()> {
                 cli_version: None,
                 image_id: None,
                 head_commit: None,
+                remote_tip: None,
             },
         )
         .await?;

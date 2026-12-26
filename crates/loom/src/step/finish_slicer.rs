@@ -49,9 +49,9 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
         let note = format!("the slicing (run {}) cannot be read: {why}", row.id);
         return refuse(deps, epic, row, &note).await;
     }
-    if !keyed_and_clean(export.path(), &folder).await? {
+    if let Err(why) = keyed_and_clean(export.path(), &folder).await? {
         let note = format!(
-            "the slicing (run {}) leaves the planning repo with errors in `loom plan check`",
+            "the slicing (run {}) leaves the planning repo with errors in `loom plan check`: {why}",
             row.id
         );
         return refuse(deps, epic, row, &note).await;
@@ -64,7 +64,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
     let url = deps.poller.config().remote.clone();
     let pushed = deps
         .planning_remote
-        .push(captured.repo(), &url, &made, &row.branch, &limits)
+        .push(captured.repo(), &url, &made, &row.branch, &limits, None)
         .await;
     let files = match pushed {
         Ok(files) => files,
@@ -110,20 +110,21 @@ async fn exported(captured: &Captured, into: &Path) -> Result<Option<String>, St
     }
 }
 
-/// Gives the new stories their keys and reads the tree back; whether `loom plan check` finds no
-/// error.
-async fn keyed_and_clean(export: &Path, folder: &str) -> Result<bool, StepError> {
+/// Gives the new stories their keys and reads the tree back. The inner `Err` is what is wrong with
+/// the slicing: it cannot be keyed or read, or `loom plan check` finds an error. The same tree gives
+/// the same answer, so it blocks the epic instead of failing the step again and again.
+async fn keyed_and_clean(export: &Path, folder: &str) -> Result<Result<(), String>, StepError> {
     let (export, folder) = (export.to_path_buf(), folder.to_owned());
     tokio::task::spawn_blocking(move || {
-        loom_plan::keys::assign(&export, Some(&folder))
-            .map_err(|e| StepError::Plan(e.to_string()))?;
-        let repo = loom_plan::read(&export).map_err(|e| StepError::Plan(e.to_string()))?;
-        Ok(!loom_plan::check(&repo)
-            .iter()
-            .any(|f| f.severity == Severity::Error))
+        loom_plan::keys::assign(&export, Some(&folder)).map_err(|e| e.to_string())?;
+        let repo = loom_plan::read(&export).map_err(|e| e.to_string())?;
+        let error = loom_plan::check(&repo)
+            .into_iter()
+            .find(|f| f.severity == Severity::Error);
+        error.map_or(Ok(()), |f| Err(format!("{}: {}", f.path, f.message)))
     })
     .await
-    .map_err(|e| StepError::Plan(e.to_string()))?
+    .map_err(|e| StepError::Plan(e.to_string()))
 }
 
 /// Commits what the export's `tickets/` folder has that the run's head has not: a Conventional

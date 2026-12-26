@@ -34,3 +34,8 @@ pub fn commit(cwd: &Path, paths: &[&str], message: &str) -> Result<(), String> {
     run(cwd, &add)?;
     run(cwd, &["commit", "-q", "-m", message]).map(drop)
 }
+
+/// Rewrites the last commit of `work` with another message.
+pub fn amend(work: &Path, message: &str) -> Result<(), String> {
+    run(work, &["commit", "-q", "--amend", "-m", message]).map(drop)
+}

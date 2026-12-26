@@ -533,6 +533,7 @@ async fn an_implementer_loom_could_not_judge_keeps_its_pull_request_and_uses_no_
             poll_interval: std::time::Duration::from_secs(3600),
             max_runs: 1,
             shutdown_grace: std::time::Duration::from_secs(60),
+            finish_patience: std::time::Duration::from_hours(1),
         },
         no_sweep(),
     )

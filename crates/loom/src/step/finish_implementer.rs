@@ -1,5 +1,6 @@
 //! `finish` of an implementer (R-n): records the pull request the verdict found, appends the
-//! "Loom" section to its body, and moves the story to `in-review`.
+//! "Loom" section to its body, and moves the story to `in-review`. Jann may have merged or closed it
+//! since the verdict: that is recorded like an open one, and `poll_pr` reads what became of it.
 
 use loom_core::state::{Cause, ItemRef, StoryState, Target};
 use loom_store::runs::RunRow;
@@ -14,7 +15,6 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result
         .gh_for(&repo.slug)
         .find(&repo.slug, &row.branch)
         .await?
-        .filter(|pr| pr.state == "OPEN")
         .ok_or_else(|| StepError::NoPullRequest {
             key: item.key.clone(),
             branch: row.branch.clone(),
