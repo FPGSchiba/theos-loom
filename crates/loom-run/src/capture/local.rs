@@ -15,7 +15,7 @@ use super::{
 
 /// The variables a local capture keeps: what git needs to start and find its own files. No
 /// credential, no proxy (spec §10.2: no environment).
-const KEPT: [&str; 10] = [
+const KEPT: [&str; 11] = [
     "PATH",
     "HOME",
     "LANG",
