@@ -26,6 +26,9 @@ pub trait RunDriver: Send + Sync {
 
     /// Removes the capture of `run`, once its work is pushed or dropped.
     fn discard(&self, run: RunId) -> BoxFuture<'_, ()>;
+
+    /// Cancels every run, for the server's shutdown; no run started afterwards gets anywhere.
+    fn stop(&self);
 }
 
 impl<L, S> RunDriver for Driver<L, S>
@@ -51,5 +54,9 @@ where
 
     fn discard(&self, run: RunId) -> BoxFuture<'_, ()> {
         Box::pin(Driver::discard(self, run))
+    }
+
+    fn stop(&self) {
+        Driver::stop(self);
     }
 }

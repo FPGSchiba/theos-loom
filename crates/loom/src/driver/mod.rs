@@ -42,6 +42,7 @@ use loom_store::StoreError;
 use loom_store::runs::{DeciderCall, RunEnd, RunStore};
 use thiserror::Error;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use loom_gate::repo::RepoId;
 
@@ -151,6 +152,8 @@ pub struct Driver<L, S> {
     capturing: Capturing,
     /// The captures of the runs whose finish is not done.
     captured: Mutex<HashMap<RunId, Captured>>,
+    /// Cancelled when the server stops: every run ends with it.
+    stopping: CancellationToken,
 }
 
 impl<L, S> Driver<L, S>
@@ -181,6 +184,7 @@ where
             settings: Settings::default(),
             capturing,
             captured: Mutex::new(HashMap::new()),
+            stopping: CancellationToken::new(),
         }
     }
 
@@ -246,7 +250,16 @@ where
         let (handle, rx) = runner.start(spec)?;
         let run = handle.id;
         let stored = tokio::spawn(events::store(self.runs.clone(), run, rx, watching));
-        let cause = handle.join().await;
+        let cancel = handle.canceller();
+        let joined = handle.join();
+        tokio::pin!(joined);
+        let cause = tokio::select! {
+            cause = &mut joined => cause,
+            () = self.stopping.cancelled() => {
+                cancel.cancel();
+                joined.await
+            }
+        };
         shared.settle();
         let seen = stored.await.unwrap_or_else(|e| {
             tracing::error!(%run, "the event writer failed: {e}");
@@ -401,6 +414,10 @@ where
         let (Some(worker), Some(base)) = (&state.worker, &state.base) else {
             return Taken::None;
         };
+        if *cause == StopCause::Cancelled {
+            // Loom stopped it: its work is not judged or pushed, and the server is going down.
+            return Taken::None;
+        }
         let completed = *cause == StopCause::Completed;
         match self
             .capturing
@@ -422,6 +439,12 @@ where
                 }
             }
         }
+    }
+
+    /// Cancels every run that runs or starts in this driver from now on: the server stops, and no
+    /// worker may go on with nobody watching its caps. A cancelled run is not counted (R-e).
+    pub fn stop(&self) {
+        self.stopping.cancel();
     }
 
     /// The capture of `run`, while its finish is not done; `None` after a restart.

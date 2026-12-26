@@ -128,6 +128,12 @@ impl RunHandle {
         self.cancel.cancel();
     }
 
+    /// The token that cancels the run, for a caller that waits for it in [`RunHandle::join`].
+    #[must_use]
+    pub fn canceller(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
     /// Waits for the run to end and returns its cause.
     pub async fn join(self) -> StopCause {
         match self.task.await {

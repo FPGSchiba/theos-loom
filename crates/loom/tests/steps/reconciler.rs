@@ -83,6 +83,12 @@ impl RunDriver for Gate {
     fn discard(&self, run: RunId) -> BoxFuture<'_, ()> {
         self.inner.discard(run)
     }
+
+    /// A held run goes on into the driver, which cancels it.
+    fn stop(&self) {
+        self.inner.stop();
+        self.release.add_permits(1);
+    }
 }
 
 /// The loop's configuration: the timer never fires within a test.
@@ -518,11 +524,48 @@ async fn a_shutdown_gives_a_step_in_progress_its_grace_and_returns() -> Res<()> 
 
     cancel.cancel();
 
-    // The run is held and never ends within the grace: the loop returns without it.
+    // The run is held and never ends within the grace: it is cancelled and the loop returns.
     let ended = tokio::time::timeout(Duration::from_secs(60), task).await??;
     assert!(ended.is_ok(), "{ended:?}");
-    gate.release.add_permits(1);
     rec.idle().await;
+    l.finish().await
+}
+
+// No worker goes on when the server is gone: nobody would watch its caps.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_shutdown_cancels_a_run_that_outlasts_the_grace_and_it_uses_no_retry() -> Res<()> {
+    let l = Loop::new().await?;
+    epic_left_alone(&l).await?;
+    l.seed(&l.story(), &[Target::Story(StoryState::Queued)])
+        .await?;
+    l.rig.script(&serde_json::json!({"hang": true}))?;
+    let rec = Arc::new(
+        Reconciler::new(
+            l.deps.clone(),
+            l.rig.db.pool(),
+            config(Duration::from_millis(100)),
+            no_sweep(),
+        )
+        .await?,
+    );
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn({
+        let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
+        async move { rec.run(cancel).await }
+    });
+    eventually("the run to hang", || async {
+        Ok(l.rig.world.file("script.json.hanging").exists())
+    })
+    .await?;
+
+    cancel.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(60), task).await??;
+
+    assert!(ended.is_ok(), "{ended:?}");
+    let runs = l.runs(&l.story()).await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].stop_cause, Some(StopCause::Cancelled));
     l.finish().await
 }
 

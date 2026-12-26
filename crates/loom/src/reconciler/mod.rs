@@ -42,8 +42,8 @@ pub struct ReconcilerConfig {
     pub poll_interval: Duration,
     /// How many runs may run at once (R-d).
     pub max_runs: usize,
-    /// How long a shutdown waits for steps in progress; after it the loop returns and leaves them
-    /// to the next start's recovery.
+    /// How long a shutdown waits for steps in progress; after it the runs still going are cancelled
+    /// (they use no retry), and what does not end then is left to the next start's recovery.
     pub shutdown_grace: Duration,
     /// How long the finish of a run may fail in the same way before its item is blocked with it.
     pub finish_patience: Duration,
@@ -52,6 +52,9 @@ pub struct ReconcilerConfig {
 /// How long the server lets a finish fail in the same way: longer than an outage of GitHub that a
 /// person would wait out.
 const FINISH_PATIENCE: Duration = Duration::from_hours(1);
+
+/// How long a shutdown waits for cancelled runs: their containers are stopped within ten seconds.
+const STOP_LIMIT: Duration = Duration::from_secs(30);
 
 impl ReconcilerConfig {
     /// What the server's configuration says of the loop.
@@ -165,7 +168,8 @@ impl Reconciler {
     }
 
     /// Runs the loop until `cancel`: recovery, then a pass on every poll tick and every wake.
-    /// On cancel no step is started; steps in progress get `shutdown_grace` to end.
+    /// On cancel no step is started; steps in progress get `shutdown_grace` to end. Then the runs
+    /// still going are cancelled, so that no worker goes on without anyone watching its caps.
     ///
     /// Do not call it again in the same process after a shutdown that timed out: the steps it
     /// left would still be running, and its recovery would close their run records as interrupted.
@@ -199,7 +203,14 @@ impl Reconciler {
             .await
             .is_err()
         {
-            tracing::warn!("steps are still in progress at shutdown; the next start recovers them");
+            tracing::warn!("steps are still in progress at shutdown; their runs are cancelled");
+            self.deps.driver.stop();
+            if tokio::time::timeout(STOP_LIMIT, self.flights.idle())
+                .await
+                .is_err()
+            {
+                tracing::warn!("steps did not end when cancelled; the next start recovers them");
+            }
         }
         Ok(())
     }

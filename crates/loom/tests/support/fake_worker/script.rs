@@ -39,6 +39,8 @@ use serde::Deserialize;
 pub struct Script {
     /// Exit 1 before doing anything.
     pub fail: bool,
+    /// Never end by itself; says so in the file `FAKE_CLAUDE_SCRIPT` + `.hanging`.
+    pub hang: bool,
     /// The steps to leave out.
     pub skip: Vec<String>,
     /// How many of the first runs of a role fail, by role name.
@@ -82,6 +84,20 @@ impl Script {
         };
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
         serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Waits for whoever kills the run, when the script says so.
+    pub fn hang(&self) -> Result<(), String> {
+        let Ok(script) = std::env::var("FAKE_CLAUDE_SCRIPT") else {
+            return Ok(());
+        };
+        if !self.hang {
+            return Ok(());
+        }
+        std::fs::write(format!("{script}.hanging"), "").map_err(|e| e.to_string())?;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
     }
 
     /// Whether this run of `role` is one of the first it fails: counts the run in a file beside

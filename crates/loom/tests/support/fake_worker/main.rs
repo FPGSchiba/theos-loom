@@ -101,6 +101,7 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
     let brief = Brief::parse(&text).map_err(|e| format!("{brief_path}: {e}"))?;
     let script = Script::load()?;
     stream::init(&brief.run_id.to_string())?;
+    script.hang()?;
     let mut ctx = Ctx {
         report: Report::new(role, &args, &stdin, &brief),
         brief,
