@@ -146,7 +146,7 @@ impl Capturing {
         let out = data_dir.join(CAPTURES).join(run.to_string());
         let taken = self.fetch(data_dir, run, plan, worker, base, &out).await;
         if taken.is_err() {
-            remove_folder(&out);
+            remove_folder(&out, "capture folder").await;
         }
         taken
     }
@@ -188,12 +188,13 @@ impl Capturing {
     }
 }
 
-/// Removes a capture folder; one that is not there is fine.
-pub(super) fn remove_folder(dir: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(dir)
+/// Removes a folder a worker could write to (`what` names it in the log), directories it closed
+/// included; one that is not there is fine.
+pub(super) async fn remove_folder(dir: &Path, what: &str) {
+    if let Err(e) = loom_run::remove_tree(dir).await
         && e.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(dir = %dir.display(), "cannot remove the capture folder: {e}");
+        tracing::warn!(dir = %dir.display(), "cannot remove the {what}: {e}");
     }
 }
 

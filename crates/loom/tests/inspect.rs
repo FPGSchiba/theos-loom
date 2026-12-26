@@ -842,6 +842,46 @@ async fn the_sweep_after_a_restart_drops_every_runs_refs_and_capture_folder() {
     assert_ne!(world.refs("refs/remotes/origin/"), Vec::<String>::new());
 }
 
+// A capture folder is the worker's to write: a directory closed to its owner stops no sweep.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_sweep_removes_a_capture_folder_with_a_closed_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().expect("tempdir");
+    let closed = data.path().join("captures/run/closed");
+    std::fs::create_dir_all(closed.join("inner")).expect("folder");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+
+    loom::inspect::sweep_runs(data.path()).await.expect("sweep");
+
+    assert!(!data.path().join("captures").exists());
+}
+
+// The repository is a cache: what a killed git left in it is no reason for a manual repair.
+#[tokio::test]
+async fn the_sweep_deletes_an_inspection_repository_it_cannot_open_or_clean() {
+    let world = World::new().await;
+    let (capture, _, _) = world.honest(RunId::new());
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+    let path = world.repo.path().to_owned();
+    std::fs::write(path.join("packed-refs.lock"), "").expect("lock");
+
+    loom::inspect::sweep_runs(&world.data())
+        .await
+        .expect("sweep");
+
+    assert!(!path.exists(), "a repository that cannot be cleaned");
+    std::fs::create_dir_all(&path).expect("folder");
+    std::fs::write(path.join("config"), "[broken").expect("config");
+    loom::inspect::sweep_runs(&world.data())
+        .await
+        .expect("sweep");
+    assert!(!path.exists(), "a repository that does not open");
+    InspectRepo::open(&world.data(), &repo_id())
+        .await
+        .expect("it is made again");
+}
+
 #[tokio::test]
 async fn a_sweep_that_cannot_remove_the_captures_says_so() {
     let data = tempfile::tempdir().expect("tempdir");

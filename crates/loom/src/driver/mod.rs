@@ -23,7 +23,7 @@ mod prepare;
 mod spec;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -272,7 +272,7 @@ where
             // By the run's id, not by what the preparation noted: a run that failed before its
             // launcher was asked (a bad spec, a failed clone) has noted nothing, and the runner
             // keeps run directories for this driver. Nothing reads the clone after the capture.
-            discard_dir(&run_dir(&self.config, run));
+            capture::remove_folder(&run_dir(&self.config, run), "run directory").await;
         }
         if finished.is_err() {
             self.release(run).await;
@@ -490,7 +490,7 @@ where
         if let Err(e) = captured.repo().drop_run(run).await {
             tracing::warn!(%run, "cannot drop the run's refs: {e}");
         }
-        capture::remove_folder(&captured.capture().dir);
+        capture::remove_folder(&captured.capture().dir, "capture folder").await;
     }
 }
 
@@ -522,14 +522,5 @@ async fn cleanup(state: State) {
             tracing::warn!(socket = %socket.display(), "cannot remove the decider socket: {e}");
         }
         plan_copy::discard(&dir.join("plan"));
-    }
-}
-
-/// Removes a run's directory; one that is not there is fine.
-fn discard_dir(dir: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(dir)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(dir = %dir.display(), "cannot remove the run directory: {e}");
     }
 }

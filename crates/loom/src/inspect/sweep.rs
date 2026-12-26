@@ -28,7 +28,8 @@ pub async fn sweep_runs(data_dir: &Path) -> Result<(), InspectError> {
         }
     };
     let captures = data_dir.join(CAPTURES);
-    match std::fs::remove_dir_all(&captures) {
+    // A worker could write there, also directories that Loom cannot enter as they are.
+    match loom_run::remove_tree(&captures).await {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => note(Err(InspectError::io("remove", &captures)(e))),
@@ -39,8 +40,26 @@ pub async fn sweep_runs(data_dir: &Path) -> Result<(), InspectError> {
     first.map_or(Ok(()), Err)
 }
 
+/// Drops the runs of one repository. One that does not open or cannot be cleaned (a git that was
+/// killed left its lock, a disk that was full a half-written ref) is deleted: it is a cache of the
+/// mirror and of runs that are over, and the next run makes it again.
 async fn clean(data_dir: &Path, id: &RepoId) -> Result<(), InspectError> {
-    InspectRepo::open(data_dir, id).await?.drop_all_runs().await
+    let cleaned = match InspectRepo::open(data_dir, id).await {
+        Ok(repo) => repo.drop_all_runs().await,
+        Err(error) => Err(error),
+    };
+    match cleaned {
+        Ok(()) => Ok(()),
+        // The host's git is at fault, not the repository.
+        Err(error @ (InspectError::HostGit { .. } | InspectError::Name(_))) => Err(error),
+        Err(error) => {
+            let path = super::path_of(data_dir, id);
+            tracing::warn!(%error, repo = %path.display(), "the inspection repository is made again");
+            loom_run::remove_tree(&path)
+                .await
+                .map_err(InspectError::io("remove", &path))
+        }
+    }
 }
 
 /// The repositories under `<data_dir>/inspect/<owner>/<name>.git`.

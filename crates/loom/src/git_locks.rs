@@ -1,21 +1,22 @@
-//! Removing the lock files a killed git leaves in the sync's clone.
+//! Removing the lock files a killed git leaves in a clone Loom keeps for itself (the state sync's
+//! and the planning poller's): with one of them every later git command there fails, and nobody but
+//! Loom would remove it.
 
 use std::path::{Path, PathBuf};
 
 /// Removes every `*.lock` file under `<clone>/.git`, except below `objects/` (it never holds
-/// one and is large). Returns the files removed; each is logged.
+/// one and is large). Returns the files removed; each is logged. A clone that is not there has none.
 ///
-/// Only call this when no git command of the sync runs: the clone is the sync's own (spec R-o),
-/// so every lock found is a leftover of a git command that was killed. That holds because every
-/// git command of the sync runs with `gc.autoDetach=false` and `maintenance.autoDetach=false`
-/// (`git_ops::PINNED`): no detached gc holds a lock once a call has run to its end. A cancelled
-/// call or a killed Loom can orphan an attached auto-gc (only the direct git child is killed).
-/// Ruled: rare, the harm stays inside the sync's own clone, and the next fetch plus
-/// `reset --hard` repairs it.
+/// Only call this when no git command runs in the clone: it is Loom's own and has one user, so
+/// every lock found is a leftover of a git command that was killed. That holds because every git
+/// command there runs with `gc.autoDetach=false` and `maintenance.autoDetach=false`: no detached gc
+/// holds a lock once a call has run to its end. A cancelled call or a killed Loom can orphan an
+/// attached auto-gc (only the direct git child is killed). Ruled: rare, the harm stays inside
+/// Loom's own clone, and the next fetch plus `reset --hard` repairs it.
 ///
 /// # Errors
 /// The first I/O error other than a missing file or directory.
-pub(super) async fn remove_stale_locks(clone: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub(crate) async fn remove_stale_locks(clone: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
     let mut dirs = vec![clone.join(".git")];
     while let Some(dir) = dirs.pop() {

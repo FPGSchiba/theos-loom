@@ -26,6 +26,7 @@ use loom_run::git::GitError;
 use thiserror::Error;
 
 use crate::git_auth::{AuthError, GitAuth};
+use crate::git_locks::remove_stale_locks;
 use tokio::sync::Mutex;
 
 pub use items::{Planned, Skipped};
@@ -97,8 +98,9 @@ pub struct Poll {
 pub struct Poller {
     config: PollConfig,
     auth: GitAuth,
-    /// Held while the clone is fetched, reset and read.
-    lock: Mutex<()>,
+    /// Held while the clone is fetched, reset and read. Whether the last poll left the clone whole:
+    /// after a start or a failed poll a killed git may have left its locks there.
+    lock: Mutex<bool>,
     /// What the last poll that completed found.
     latest: std::sync::Mutex<Option<Arc<Poll>>>,
 }
@@ -110,7 +112,7 @@ impl Poller {
         Self {
             config,
             auth: GitAuth::ambient(),
-            lock: Mutex::new(()),
+            lock: Mutex::new(false),
             latest: std::sync::Mutex::default(),
         }
     }
@@ -146,7 +148,11 @@ impl Poller {
     /// # Errors
     /// [`PollError`] when git fails or the clone is no planning repo at all.
     pub async fn poll(&self) -> Result<Arc<Poll>, PollError> {
-        let _guard = self.lock.lock().await;
+        let mut whole = self.lock.lock().await;
+        if !*whole {
+            remove_stale_locks(&self.config.clone).await?;
+        }
+        *whole = false;
         let PollConfig {
             project,
             remote,
@@ -176,6 +182,7 @@ impl Poller {
         });
         // Under the clone's lock, so that a later poll is never replaced by an earlier one.
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&poll));
+        *whole = true;
         Ok(poll)
     }
 

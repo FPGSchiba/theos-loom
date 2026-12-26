@@ -17,7 +17,7 @@ use std::path::Path;
 ///
 /// # Errors
 /// The operating system's error when the tree cannot be removed.
-pub(crate) async fn remove_tree(path: &Path) -> io::Result<()> {
+pub async fn remove_tree(path: &Path) -> io::Result<()> {
     let owned = path.to_owned();
     tokio::task::spawn_blocking(move || remove_blocking(&owned))
         .await

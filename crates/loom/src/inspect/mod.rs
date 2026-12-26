@@ -191,6 +191,14 @@ pub fn base_ref(run: RunId) -> String {
     format!("refs/runs/{run}/base")
 }
 
+/// Where the inspection repository of `repo` is under `data_dir`.
+fn path_of(data_dir: &Path, repo: &RepoId) -> PathBuf {
+    data_dir
+        .join("inspect")
+        .join(&repo.owner)
+        .join(format!("{}.git", repo.name))
+}
+
 /// Loom's bare inspection repository of one GitHub repository.
 #[derive(Debug, Clone)]
 pub struct InspectRepo {
@@ -226,7 +234,7 @@ impl InspectRepo {
         }
         HOST_CHECKED.get_or_try_init(check_host).await?;
         let root = data_dir.join("inspect");
-        let path = root.join(&repo.owner).join(format!("{}.git", repo.name));
+        let path = path_of(data_dir, repo);
         let made = Self {
             path,
             scratch: root.join("tmp").join(&repo.owner).join(&repo.name),

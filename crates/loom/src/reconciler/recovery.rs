@@ -23,17 +23,21 @@ pub fn no_sweep() -> Sweep {
 }
 
 /// Sweeps the data directory: leftover clones and half-made mirrors (`Workspace::sweep`), and the
-/// runs' captures and refs in the inspection repositories (`inspect::sweep_runs`).
+/// runs' captures and refs in the inspection repositories (`inspect::sweep_runs`). What cannot be
+/// removed is logged and stays: run ids are never used again, so it is in nobody's way, and a
+/// worker must not be able to keep the server from starting.
 pub fn workspace_sweep(config: RunConfig) -> Sweep {
     let config = Arc::new(config);
     Box::new(move || {
         let config = Arc::clone(&config);
         Box::pin(async move {
-            let workspace = Workspace::sweep(&config).await.map_err(|e| e.to_string());
-            let runs = crate::inspect::sweep_runs(&config.data_dir)
-                .await
-                .map_err(|e| e.to_string());
-            workspace.and(runs)
+            if let Err(error) = Workspace::sweep(&config).await {
+                tracing::warn!(%error, "a leftover of the data directory stays");
+            }
+            if let Err(error) = crate::inspect::sweep_runs(&config.data_dir).await {
+                tracing::warn!(%error, "a leftover of a run's data stays");
+            }
+            Ok(())
         })
     })
 }

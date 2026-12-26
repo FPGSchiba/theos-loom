@@ -443,6 +443,24 @@ async fn after_a_restart_the_open_run_is_interrupted_and_the_step_starts_again_w
     l.finish().await
 }
 
+// A worker must not be able to keep the server from starting by what it left behind.
+#[tokio::test]
+async fn a_leftover_that_cannot_be_removed_does_not_stop_the_loop() -> Res<()> {
+    let l = Loop::new().await?;
+    let data = l.rig.world.data.clone();
+    // Not a folder where one is expected: neither sweep can do anything with it.
+    fs::create_dir_all(&data)?;
+    fs::write(data.join("captures"), "x")?;
+    fs::write(data.join("mirrors"), "x")?;
+    let config = RunConfig::from_toml(&format!(
+        "data_dir = '{}'\nimage = 'i'\nproxy_image = 'p'\n",
+        data.display()
+    ))?;
+    let rec = reconciler(&l, l.deps.clone(), workspace_sweep(config)).await?;
+    rec.recover().await?;
+    l.finish().await
+}
+
 #[tokio::test]
 async fn a_sweep_that_fails_stops_the_loop_before_it_closes_anything() -> Res<()> {
     let l = Loop::new().await?;

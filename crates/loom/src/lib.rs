@@ -20,6 +20,7 @@ pub mod gate_config;
 pub mod gate_deps;
 pub mod gate_target;
 pub mod git_auth;
+mod git_locks;
 pub mod github;
 pub mod inspect;
 pub mod poll;

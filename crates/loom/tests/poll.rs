@@ -93,6 +93,27 @@ async fn a_clone_a_kill_left_half_made_is_cloned_again() -> TestResult {
     Ok(())
 }
 
+// A git killed in the middle of a poll leaves its locks; the next server polls all the same.
+#[tokio::test]
+async fn locks_a_killed_git_left_do_not_stop_the_first_poll() -> TestResult {
+    let world = Planning::new()?;
+    poller(&world).poll().await?;
+    let clone = clone_path(world.data());
+    for lock in [".git/index.lock", ".git/refs/remotes/origin/main.lock"] {
+        std::fs::write(clone.join(lock), "")?;
+    }
+    let text = world
+        .read(WISHLIST)?
+        .replace("Keep a wishlist", "Keep wishlists");
+    world.write(WISHLIST, &text)?;
+    let commit = world.push("docs: rename the wishlist story")?;
+
+    let poll = poller(&world).poll().await?;
+
+    assert_eq!(poll.head, commit);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_second_poll_fetches_what_jann_pushed() -> TestResult {
     let world = Planning::new()?;
