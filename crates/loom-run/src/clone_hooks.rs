@@ -12,7 +12,7 @@ use loom_core::run::RunId;
 
 use crate::worker_clone::UnstartedClone;
 
-/// Writes `commit-msg` into the hooks directory git uses for `clone`, before its worker starts.
+/// Writes `commit-msg` into the clone's own hooks directory, before its worker starts.
 ///
 /// # Errors
 ///
@@ -30,14 +30,16 @@ pub async fn install_commit_msg(clone: &UnstartedClone, story: &str, run: RunId)
     Ok(())
 }
 
-/// The hooks directory of `clone` (`git rev-parse --git-path hooks`): the shared one for a linked
-/// worktree, and `core.hooksPath` when it is set.
+/// The hooks directory in the git directory of `clone` (the shared one for a linked worktree), which
+/// goes with it into the worker's container. Never the one git would use here: a host whose global
+/// configuration sets `core.hooksPath` would have a run's hook written into its own folder, for every
+/// repository of the host, and the worker would have none.
 async fn hooks_dir(clone: &UnstartedClone) -> io::Result<PathBuf> {
-    let hooks = clone
-        .git(&["rev-parse", "--git-path", "hooks"])
+    let git_dir = clone
+        .git(&["rev-parse", "--git-common-dir"])
         .await
         .map_err(io::Error::other)?;
-    Ok(clone.path().join(hooks))
+    Ok(clone.path().join(git_dir).join("hooks"))
 }
 
 /// The hook script; every value is single-quoted so a key cannot break out of it.
@@ -149,6 +151,22 @@ mod tests {
         install_commit_msg(&clone, "ED-13", run).await?;
         commit(&work, "feat: w")?;
         assert!(message(&work, "HEAD")?.contains("Loom-Story: ED-13"));
+        Ok(())
+    }
+
+    // `core.hooksPath` stands for the host's global configuration here.
+    // AC: TU-05.2
+    #[tokio::test]
+    async fn the_hook_goes_into_the_clone_whatever_hooks_path_the_host_sets() -> TestResult {
+        let (dir, clone) = clone()?;
+        let host = tempfile::tempdir()?;
+        git(
+            dir.path(),
+            &["config", "core.hooksPath", &host.path().to_string_lossy()],
+        )?;
+        install_commit_msg(&clone, "ED-12", RunId::new()).await?;
+        assert!(dir.path().join(".git/hooks/commit-msg").is_file());
+        assert_eq!(fs::read_dir(host.path())?.count(), 0);
         Ok(())
     }
 
