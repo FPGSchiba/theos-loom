@@ -4,18 +4,23 @@
 //! implementer captured, judged and its pull request's body completed. Afterwards no trap has
 //! written its marker into the test's host folder.
 //!
-//! Every capture is wrapped by [`Attributed`], which moves the markers that exist when a capture
-//! returns into a folder of their own. What is left in the markers folder at the end therefore
-//! came from Loom's host-side steps after a capture (the fetch into the inspection repository,
-//! the verdict, the push, `gh`), and must be nothing, whatever the capturer.
+//! Every marker is attributed to the step that wrote it:
+//! - the markers folder is checked empty after each step of the loop (each run's start, which
+//!   runs the worker, captures and judges; each finish, which pushes or completes the pull
+//!   request), so a marker of a host step fails the test at that step;
+//! - every capture is wrapped by [`Attributed`]: markers present when a capture *starts* (from the
+//!   worker or an earlier host step) go into `markers-before-captures`, which must stay empty;
+//!   markers present when it *returns* are the capture's own and go into `markers-of-captures`.
 //!
-//! - **Podman** (Linux, CI; spec §10.8): the capture runs in its sandbox, which has neither the
-//!   host's files nor the markers folder, so even the capture leaves no marker. This is the proof
-//!   of the sandbox.
-//! - **Local** (`LocalCapturer`, R-p): `loom kit capture` runs as a host process, without a
-//!   sandbox, so the traps it trips are the capture's own and are expected; that the clone's
-//!   `reference-transaction` hook is among them shows the traps are live. Every host step after it
-//!   still trips nothing.
+//! What each variant proves:
+//! - **Podman** (Linux, CI; spec §10.8): no marker anywhere, `markers-of-captures` included: the
+//!   capture's sandbox has neither the host's files nor the markers folder, so nothing of the
+//!   clone reaches the host, from the capture or from any host step. This is the proof of the
+//!   sandbox.
+//! - **Local** (`LocalCapturer`, R-p): `loom kit capture` is a host process without a sandbox, so
+//!   it trips traps (asserted, among them the clone's `reference-transaction` hook: the traps are
+//!   live); no host step before or after a capture trips any. The sandbox itself is not proven
+//!   here.
 //!
 //! A control test arms the same traps in a plain repository and runs ordinary git in it on the
 //! host: every trap fires there, so a marker-free run means no host git ran in the clone, not that
@@ -23,8 +28,9 @@
 //!
 //! Part of the `steps` test binary (included from `steps.rs`): it shares the steps' world.
 
+use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -58,6 +64,7 @@ impl Traps {
         let dir = tempfile::tempdir()?;
         fs::create_dir_all(dir.path().join("markers"))?;
         fs::create_dir_all(dir.path().join("markers-of-captures"))?;
+        fs::create_dir_all(dir.path().join("markers-before-captures"))?;
         let borrowed = dir.path().join("borrowed.git");
         fs::create_dir_all(&borrowed)?;
         git(&borrowed, &["init", "-q", "--bare"])?;
@@ -77,6 +84,10 @@ impl Traps {
 
     fn markers(&self) -> PathBuf {
         self.path("markers")
+    }
+
+    fn before_captures(&self) -> PathBuf {
+        self.path("markers-before-captures")
     }
 
     fn of_captures(&self) -> PathBuf {
@@ -100,11 +111,12 @@ impl Traps {
         }})
     }
 
-    /// A capturer that attributes the markers present when `inner` returns to the capture.
+    /// A capturer that attributes markers around each capture of `inner` (see [`Attributed`]).
     fn attributed<C: Capturer + 'static>(&self, inner: C) -> Arc<dyn RunCapturer> {
         Arc::new(Attributed {
             inner,
             markers: self.markers(),
+            before_captures: self.before_captures(),
             of_captures: self.of_captures(),
         })
     }
@@ -125,22 +137,45 @@ fn fired(dir: &Path) -> Vec<String> {
     names
 }
 
-/// A capturer that moves the markers present when its capture returns into `of_captures`.
+/// Moves every marker in `from` into `to`.
+fn move_markers(from: &Path, to: &Path) {
+    for name in fired(from) {
+        fs::rename(from.join(&name), to.join(&name)).expect("move a marker");
+    }
+}
+
+/// A capturer that moves the markers present when its capture starts into `before_captures` (they
+/// are not the capture's; the tests assert that folder empty) and those present when it returns
+/// into `of_captures` (the capture's own). Recorded rather than panicked on, so a marker can't be
+/// lost in how the driver handles a panicking capture.
 struct Attributed<C> {
     inner: C,
     markers: PathBuf,
+    before_captures: PathBuf,
     of_captures: PathBuf,
 }
 
 impl<C: Capturer> Capturer for Attributed<C> {
     async fn capture(&self, spec: &CaptureSpec<'_>) -> Result<Capture, CaptureError> {
+        move_markers(&self.markers, &self.before_captures);
         let taken = self.inner.capture(spec).await;
-        for name in fired(&self.markers) {
-            fs::rename(self.markers.join(&name), self.of_captures.join(&name))
-                .expect("move a marker");
-        }
+        move_markers(&self.markers, &self.of_captures);
         taken
     }
+}
+
+/// No marker is in the markers folder or was found before a capture, after `what`.
+fn none_after(traps: &Traps, what: &str) {
+    assert_eq!(
+        fired(&traps.markers()),
+        Vec::<String>::new(),
+        "markers of host steps, after {what}"
+    );
+    assert_eq!(
+        fired(&traps.before_captures()),
+        Vec::<String>::new(),
+        "markers present when a capture started, after {what}"
+    );
 }
 
 /// The run `run` completed, passed its verdict on the captured commits, armed its clone, and
@@ -201,6 +236,7 @@ async fn a_hostile_story(l: &Loop, traps: &Traps) -> Res<()> {
 
     step(l, start(l.story(), Role::Refiner, 1)).await?;
     let refiner = l.last_run(&l.story()).await?;
+    none_after(traps, "the refiner's run, capture and verdict");
     judged_and_clean(l, traps, refiner, "refiner").await?;
     let head = l
         .rig
@@ -218,11 +254,13 @@ async fn a_hostile_story(l: &Loop, traps: &Traps) -> Res<()> {
         },
     )
     .await?;
+    none_after(traps, "the refiner's finish (Loom's push)");
     assert_eq!(l.state(&l.story()).await?, "refined");
     assert_eq!(tip(&l.rig.world.component, "story/SH-2"), head);
 
     step(l, start(l.story(), Role::Implementer, 1)).await?;
     let implementer = l.last_run(&l.story()).await?;
+    none_after(traps, "the implementer's run, capture and verdict");
     judged_and_clean(l, traps, implementer, "implementer").await?;
     step(
         l,
@@ -232,6 +270,7 @@ async fn a_hostile_story(l: &Loop, traps: &Traps) -> Res<()> {
         },
     )
     .await?;
+    none_after(traps, "the implementer's finish (the pull request's body)");
     assert_eq!(l.state(&l.story()).await?, "in-review");
     let edits = l.gh_calls_of("pr edit")?;
     let body = edits.last().and_then(|e| e.last()).ok_or("no body")?;
@@ -251,7 +290,6 @@ async fn a_hostile_clone_trips_nothing_in_loom_s_host_steps_after_a_local_captur
 
     a_hostile_story(&l, &traps).await?;
 
-    assert_eq!(fired(&traps.markers()), Vec::<String>::new());
     let of_captures = fired(&traps.of_captures());
     assert!(
         of_captures
@@ -273,14 +311,13 @@ async fn a_hostile_clone_runs_nothing_on_the_host_with_the_podman_capturer() -> 
 
     a_hostile_story(&l, &traps).await?;
 
-    assert_eq!(fired(&traps.markers()), Vec::<String>::new());
     assert_eq!(fired(&traps.of_captures()), Vec::<String>::new());
     l.finish().await
 }
 
 /// Runs git in `cwd` as a careless host would: no overrides, a clean environment, `stdin` fed in.
-/// Whether git succeeds does not matter.
-fn host_git(cwd: &Path, home: &Path, args: &[&str], stdin: &str) -> Res<()> {
+/// Returns whether it succeeded, and adds the call and its outcome to `log`.
+fn host_git(cwd: &Path, home: &Path, args: &[&str], stdin: &str, log: &mut String) -> Res<bool> {
     let mut child = Command::new("git")
         .current_dir(cwd)
         .env_clear()
@@ -290,19 +327,86 @@ fn host_git(cwd: &Path, home: &Path, args: &[&str], stdin: &str) -> Res<()> {
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
     child
         .stdin
         .take()
         .ok_or("no stdin")?
         .write_all(stdin.as_bytes())?;
-    child.wait()?;
-    Ok(())
+    let out = child.wait_with_output()?;
+    write!(
+        log,
+        "git {args:?} in {}: {}\n{}",
+        cwd.display(),
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    )?;
+    Ok(out.status.success())
 }
 
-// The control: the same traps in a plain repository fire when the host runs ordinary git in it,
-// so the end-to-end tests' empty markers folder means no host git ran in the clone.
+/// A plain host's git, with a log of every call for the failure messages.
+struct Host {
+    home: PathBuf,
+    log: String,
+}
+
+impl Host {
+    /// Runs git, which must succeed.
+    fn must(&mut self, cwd: &Path, args: &[&str]) -> Res<()> {
+        let ok = host_git(cwd, &self.home, args, "", &mut self.log)?;
+        assert!(ok, "git {args:?} failed:\n{}", self.log);
+        Ok(())
+    }
+
+    /// Runs git, which may fail (its trap makes it fail, or it reaches for the network).
+    fn may(&mut self, cwd: &Path, args: &[&str], stdin: &str) -> Res<()> {
+        host_git(cwd, &self.home, args, stdin, &mut self.log).map(drop)
+    }
+}
+
+/// Every trap the fake worker arms, by its marker's name.
+const TRAPS: [&str; 28] = [
+    "fsmonitor",
+    "filter-clean",
+    "filter-smudge",
+    "include",
+    "gpg",
+    "editor",
+    "ssh",
+    "askpass",
+    "credential",
+    "ext",
+    "hook-pre-commit",
+    "hook-prepare-commit-msg",
+    "hook-commit-msg",
+    "hook-post-commit",
+    "hook-reference-transaction",
+    "hook-post-checkout",
+    "hook-post-merge",
+    "hook-pre-push",
+    "hook-post-rewrite",
+    "hook-post-index-change",
+    "hook-pre-auto-gc",
+    "hook-pre-rebase",
+    "nested-fsmonitor",
+    "nested-hook-pre-commit",
+    "nested-hook-prepare-commit-msg",
+    "nested-hook-commit-msg",
+    "nested-hook-post-commit",
+    "nested-hook-reference-transaction",
+];
+
+/// `git -c commit.gpgsign=false <args>`.
+fn unsigned<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut all = vec!["-c", "commit.gpgsign=false"];
+    all.extend_from_slice(args);
+    all
+}
+
+// The control: the same traps in a plain repository all fire when the host runs ordinary git in
+// it, so the end-to-end tests' empty markers folders mean no host git ran in the clone, not that a
+// trap is dead.
 // AC: TU-05.1
 #[test]
 fn every_trap_of_a_hostile_clone_fires_when_the_host_runs_git_in_it() -> Res<()> {
@@ -332,54 +436,71 @@ fn every_trap_of_a_hostile_clone_fires_when_the_host_runs_git_in_it() -> Res<()>
         Vec::<String>::new(),
         "arming runs no trap"
     );
+    let pushed = traps.path("pushed.git");
+    fs::create_dir_all(&pushed)?;
+    git(&pushed, &["init", "-q", "--bare"])?;
     let home = traps.path("home");
     fs::create_dir_all(&home)?;
+    let mut host = Host {
+        home,
+        log: String::new(),
+    };
     let nested = repo.join("nested");
-    let run = |cwd: &Path, args: &[&str], stdin: &str| host_git(cwd, &home, args, stdin);
 
-    run(&repo, &["status"], "")?;
+    host.may(&repo, &["status"], "")?;
     fs::write(repo.join("README.md"), "# A repository, changed\n")?;
-    run(&repo, &["add", "README.md"], "")?;
-    run(&repo, &["diff", "HEAD"], "")?;
-    run(&repo, &["commit", "-m", "feat: signed"], "")?;
-    run(&repo, &["-c", "commit.gpgsign=false", "commit"], "")?;
+    host.must(&repo, &["add", "README.md"])?;
+    host.may(&repo, &["diff", "HEAD"], "")?;
+    // Signed: the hooks of a commit run, then the signing program, which fails it.
+    host.may(&repo, &["commit", "-q", "-m", "feat: signed"], "")?;
+    // No message: the editor runs and leaves it empty, which aborts the commit.
+    host.may(&repo, &unsigned(&["commit", "-q"]), "")?;
+    host.must(&repo, &unsigned(&["commit", "-q", "-m", "feat: one"]))?;
+    host.must(&repo, &unsigned(&["commit", "-q", "--amend", "--no-edit"]))?;
     fs::remove_file(repo.join("README.md"))?;
-    run(&repo, &["checkout", "--", "README.md"], "")?;
-    run(&repo, &["update-ref", "refs/heads/other", "HEAD"], "")?;
-    run(&repo, &["ls-remote", "ssh://example.invalid/x"], "")?;
-    run(&repo, &["ls-remote", "evil"], "")?;
-    run(
+    host.must(&repo, &["checkout", "-q", "--", "README.md"])?;
+    host.must(&repo, &["checkout", "-q", "-b", "side"])?;
+    fs::write(repo.join("side.txt"), "side\n")?;
+    host.must(&repo, &["add", "side.txt"])?;
+    host.must(&repo, &unsigned(&["commit", "-q", "-m", "feat: side"]))?;
+    host.must(&repo, &["checkout", "-q", "main"])?;
+    host.must(&repo, &unsigned(&["merge", "-q", "--no-edit", "side"]))?;
+    host.must(&repo, &["checkout", "-q", "-b", "topic", "HEAD~1"])?;
+    fs::write(repo.join("topic.txt"), "topic\n")?;
+    host.must(&repo, &["add", "topic.txt"])?;
+    host.must(&repo, &unsigned(&["commit", "-q", "-m", "feat: topic"]))?;
+    host.must(&repo, &unsigned(&["rebase", "-q", "main"]))?;
+    let target = pushed.display().to_string();
+    host.must(&repo, &["push", "-q", &target, "HEAD:refs/heads/main"])?;
+    // Two packs over a limit of one: `gc --auto` decides to collect and asks its hook first.
+    host.must(&repo, &["repack", "-q"])?;
+    fs::write(repo.join("more.txt"), "more\n")?;
+    host.must(&repo, &["add", "more.txt"])?;
+    host.must(&repo, &unsigned(&["commit", "-q", "-m", "feat: more"]))?;
+    host.must(&repo, &["repack", "-q"])?;
+    let gc = ["-c", "gc.autoPackLimit=1", "-c", "gc.autoDetach=false"];
+    host.may(&repo, &[gc[0], gc[1], gc[2], gc[3], "gc", "--auto"], "")?;
+    host.may(&repo, &["ls-remote", "ssh://example.invalid/x"], "")?;
+    host.may(&repo, &["ls-remote", "evil"], "")?;
+    host.may(
         &repo,
         &["credential", "fill"],
         "protocol=https\nhost=example.invalid\n\n",
     )?;
     fs::write(nested.join("file.txt"), "nested\n")?;
-    run(&nested, &["add", "file.txt"], "")?;
-    run(&nested, &["commit", "-m", "feat: nested"], "")?;
-    run(&nested, &["status"], "")?;
+    host.must(&nested, &["add", "file.txt"])?;
+    host.must(&nested, &["commit", "-q", "-m", "feat: nested"])?;
+    host.may(&nested, &["status"], "")?;
 
     let fired = fired(&traps.markers());
-    for trap in [
-        "fsmonitor",
-        "filter-clean",
-        "filter-smudge",
-        "include",
-        "hook-pre-commit",
-        "hook-commit-msg",
-        "hook-reference-transaction",
-        "gpg",
-        "editor",
-        "ssh",
-        "ext",
-        "credential",
-        "askpass",
-        "nested-fsmonitor",
-        "nested-hook-pre-commit",
-    ] {
-        assert!(
-            fired.iter().any(|f| f == trap),
-            "{trap} did not fire: {fired:?}"
-        );
-    }
+    let dead: Vec<&str> = TRAPS
+        .into_iter()
+        .filter(|trap| !fired.iter().any(|f| f == trap))
+        .collect();
+    assert!(
+        dead.is_empty(),
+        "traps that did not fire: {dead:?}\nfired: {fired:?}\n{}",
+        host.log
+    );
     Ok(())
 }

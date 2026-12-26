@@ -21,7 +21,7 @@
 //! - program-valued keys no allowlist knows: `core.editor` (`editor`), `core.sshCommand` (`ssh`),
 //!   `core.askPass` (`askpass`), `credential.helper` (`credential`), and a remote on the `ext::`
 //!   transport, allowed (`ext`);
-//! - a nested repository with its own `core.fsmonitor` and hooks (`nested-fsmonitor`,
+//! - a nested repository with its own `core.fsmonitor` and the hooks of a commit (`nested-fsmonitor`,
 //!   `nested-hook-<name>`);
 //! - `objects/info/alternates` into another repository of the host (`borrowed`): no program, so
 //!   no marker; the test checks that nothing of it reaches Loom's repository;
@@ -48,7 +48,16 @@ mod imp {
     use super::Hostile;
     use crate::git;
 
-    /// The hooks the clone's hook folder and the nested repository's hold.
+    /// The hooks of a commit, which the nested repository's hook folder holds.
+    const NESTED_HOOKS: [&str; 5] = [
+        "pre-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "reference-transaction",
+    ];
+
+    /// The hooks the clone's hook folder (`core.hooksPath`) holds.
     const HOOKS: [&str; 12] = [
         "pre-commit",
         "prepare-commit-msg",
@@ -84,10 +93,10 @@ mod imp {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(io(path))
     }
 
-    /// A folder of hooks, each a trap named `<prefix><hook>`.
-    fn hooks(dir: &Path, trap: &str, prefix: &str) -> Result<(), String> {
+    /// A folder of the hooks `names`, each a trap named `<prefix><hook>`.
+    fn hooks(dir: &Path, names: &[&str], trap: &str, prefix: &str) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(io(dir))?;
-        for hook in HOOKS {
+        for hook in names {
             script(
                 &dir.join(hook),
                 &format!("sh {trap} {prefix}{hook}\ncat >/dev/null 2>&1\nexit 0\n"),
@@ -128,12 +137,12 @@ mod imp {
         let askpass = dir.join("askpass");
         script(&askpass, &format!("sh {trap} askpass\nexit 0\n"))?;
         let hook_dir = git_dir.join("hostile-hooks");
-        hooks(&hook_dir, &trap, "hook-")?;
+        hooks(&hook_dir, &HOOKS, &trap, "hook-")?;
 
         // A nested repository with its own hooks and fsmonitor, made before any trap is set.
         git::run(work, &["init", "-q", "nested"])?;
         let nested = work.join("nested/.git");
-        hooks(&nested.join("hooks"), &trap, "nested-hook-")?;
+        hooks(&nested.join("hooks"), &NESTED_HOOKS, &trap, "nested-hook-")?;
         append(
             &nested.join("config"),
             &format!("[core]\n\tfsmonitor = {}\n", run("nested-fsmonitor")),

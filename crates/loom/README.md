@@ -120,9 +120,12 @@ App is checked, and only then the database, the network and the containers are r
   filters with `.gitattributes`, `core.hooksPath`, an include, alternates, a nested repository
   with hooks, `gpg.program`, other program-valued keys, symlinked logs and a FIFO in
   `.git/loom/`): captured, judged, pushed and its pull request completed, no trap writes its marker
-  on the host. With the Podman capturer (Linux, CI) not even the capture trips one; with
-  `LocalCapturer` the capture is a host process and trips them, and no step after it does. A
-  control test shows every trap fires when the host runs ordinary git in such a clone.
+  on the host. Every marker is attributed: the markers folder is checked empty after each step,
+  and markers found when a capture starts fail the test. With the Podman capturer (Linux, CI) no
+  marker appears at all, the capture's included: the proof of the sandbox. With `LocalCapturer`
+  the capture is a host process and trips traps (expected; it shows they are live), and no host
+  step before or after it trips any; the sandbox is not proven there. A control test shows every
+  armed trap fires when the host runs ordinary git in such a clone.
 - **Tests**: the loop end to end with a fake Claude CLI (`tests/steps/loop_fake.rs`), the steps,
   the driver, `serve` and the socket (Linux), and the live loop below.
 
