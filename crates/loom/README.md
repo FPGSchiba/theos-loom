@@ -63,17 +63,30 @@ App is checked, and only then the database, the network and the containers are r
 - **The config** (`config.rs`, one TOML file, unknown keys are errors): `project`, `data_dir`,
   `[planning]` (`url`, `branch`), `poll_interval`, `shutdown_grace`, `state_sync_interval`,
   `max_runs`, `[kit]`, `model`, `[identity]`, the caps per role, P03's `[run]`, `[audit]`,
-  `[decider]` and `[env]`. `[env]` holds the **names** of the variables with the secrets (database
+  `[decider]`, `[capture]` and `[env]`. `[env]` holds the **names** of the variables with the secrets (database
   URL, Claude token, GitHub token, planning token); a value in a name's place is an error and is
   never echoed. Secrets are read once at start (rotation needs a restart).
 - **The host's git** must be 2.48 or newer, and util-linux's `prlimit` must be installed: `serve`
   checks both first and refuses to start otherwise (spec H2, H5). Debian trixie's stock git
   (2.47) is refused, so a deployment there (P19) needs a newer git, from backports or source.
+- **The capture** (`driver/capture.rs`, decision 0058, spec §10.2): once a worker's container
+  has stopped, Loom never runs git or `gh` on its clone and never reads a file from it. The
+  capturer runs `loom kit capture` on the clone in a sandbox (`PodmanCapturer`: no network, no
+  environment, no capability, read-only root, only `/work` and `/out` mounted) and Loom reads the
+  capture folder `<data_dir>/captures/<run id>/` (bundle, logs, `capture.json`) as untrusted.
+  `[capture]` sets `image` (the worker image by default; CI uses a pinned
+  `buildpack-deps:trixie-scm` with the build's `loom` mounted, R-ad), `timeout_secs` (120),
+  `max_bundle_bytes` (1 GiB), `max_log_bytes` (16 MiB each) and `max_document_bytes` (1 MiB).
+  Every capture failure fails the run (`capture: <what>`) and uses its retry (ruling C-6). After
+  the capture the run directory is removed (unless `keep_run_dirs`); the capture lives until the
+  run's finish step is done.
 - **The inspection repositories** (`inspect/`, spec §10.3): one bare repository of Loom's per
   GitHub repository, `<data_dir>/inspect/<owner>/<name>.git`, with fsck on and hooks, fsmonitor,
   attributes, filters and alternates off. A run's capture bundle is copied, fetched into
   `refs/runs/<run id>/{head,snapshot}` under a memory and time cap, and checked against its
-  manifest; host-side checks and pushes read only these refs. Fetches into one repository hold
+  manifest; host-side checks and pushes read only these refs. The verdict (`CapturedView`), the
+  refiner's and slicer's pushes (from this repository, limited by H4) and the slicer's commit
+  (H11) all work here. Fetches into one repository hold
   its lock (`InspectRepo::lock`); a `gc` must hold it too.
 - **The mirrors fsck their history** (`fetch.fsckObjects`, spec H4): a repository whose old
   commits have fsck errors fails its first clone. For a legitimate one, list those objects in a
@@ -101,6 +114,15 @@ App is checked, and only then the database, the network and the containers are r
   Every call is logged and stored.
 - **The planning token** reaches git through `git_auth.rs`, never through a URL or an agent's
   environment.
+- **The rule is enforced in code** (spec §10.7): `loom-run`'s guard refuses host git under
+  `<data_dir>/runs/`, `tests/no_host_git.rs` fails on any `Command::new` outside an allowlist,
+  and `tests/steps/hostile_clone.rs` runs a story whose worker leaves a hostile clone (fsmonitor,
+  filters with `.gitattributes`, `core.hooksPath`, an include, alternates, a nested repository
+  with hooks, `gpg.program`, other program-valued keys, symlinked logs and a FIFO in
+  `.git/loom/`): captured, judged, pushed and its pull request completed, no trap writes its marker
+  on the host. With the Podman capturer (Linux, CI) not even the capture trips one; with
+  `LocalCapturer` the capture is a host process and trips them, and no step after it does. A
+  control test shows every trap fires when the host runs ordinary git in such a clone.
 - **Tests**: the loop end to end with a fake Claude CLI (`tests/steps/loop_fake.rs`), the steps,
   the driver, `serve` and the socket (Linux), and the live loop below.
 
@@ -229,6 +251,7 @@ library code is in `loom-core`, `loom-plan` and `loom-run`, see their READMEs. E
 | `loom kit keys <dir>` | gives every new story of the planning repo at `<dir>` its key and prints `<key> <path>` per story | 0, or 2 when nothing could be assigned (nothing is written) |
 | `loom kit provision <dir> --kit <kit-dir>` | copies the kit's `BMad` runtime scripts into the planning copy `<dir>` and prints the written paths | 0, or 2 |
 | `loom kit schemas <dir>` | writes `brief.json`, `ask-decider.json` and `decider-reply.json` into the existing directory `<dir>` and prints the paths | 0, or 2 when `<dir>` can't be written |
+| `loom kit capture --out <dir> --base <sha> --branch <branch> --run <id> [--max-log-bytes <n>]` | turns the clone in the current directory into data, inside the capture sandbox: `run.bundle` (`refs/loom/head` and a `refs/loom/snapshot` of the work tree, base as prerequisite), copies of `.git/loom/*.jsonl` (regular files only, capped) and `capture.json`; prints the snapshot sha. Fails unless `HEAD` is on `<branch>` | 0, or 2 with `loom: capture: <why>` |
 
 `<role>` is `slicer`, `refiner` or `implementer`; an unknown role is a usage error (exit 2).
 

@@ -186,7 +186,12 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
   with no network, environment or capability, a read-only root, process, memory and file caps,
   and only `/work` and `/out` mounted (`nosuid,nodev,noexec`); `LocalCapturer` runs the same
   command as a process. `capture::read` reads the capture folder as untrusted: its total size
-  first, then every file through `openat2` without following a link.
+  first, then every file through `openat2` without following a link. The capture tests run both capturers
+  (`crates/loom/tests/capture.rs`; Podman with the pinned image of
+  `crates/loom/tests/support/capture_image.rs`); the hostile-clone test
+  (`crates/loom/tests/steps/hostile_clone.rs`) proves end to end that nothing of a worker's clone
+  runs on the host, with the cases the removed `clone_git` tests covered (fsmonitor, filters,
+  signing, hooks, unknown program-valued keys, includes, alternates).
 - Checks: the refiner's check also needs a `Decisions during refinement` section that matches the
   decider's answers and a `What exists` section (decision 0048) (`check/refiner/`); `check::gh` and
   `check::git` take the pull-request and clone views the loop needs.
