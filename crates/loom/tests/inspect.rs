@@ -916,6 +916,40 @@ async fn fetches_into_one_repository_run_one_after_the_other() {
     assert_eq!(world.refs("refs/runs/").len(), 2);
 }
 
+// H4: a link or a submodule on an allowed path is not the document the role writes: whoever reads
+// the pushed branch would follow it somewhere else.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_push_of_a_symlink_or_a_gitlink_is_refused_also_when_a_later_commit_removes_it() {
+    let world = World::new().await;
+    let src = &world.src;
+    let blob = git(src, &["rev-parse", &format!("{}:a.txt", world.base)]);
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["docs/design.md"]),
+    };
+    for (mode, id) in [("120000", &blob), ("160000", &world.base)] {
+        let entry = format!("{mode},{id},docs/design.md");
+        git(src, &["read-tree", &world.base]);
+        git(src, &["update-index", "--add", "--cacheinfo", &entry]);
+        let tree = git(src, &["write-tree"]);
+        let linked = git(src, &["commit-tree", "-m", "l", "-p", &world.base, &tree]);
+        let base_tree = format!("{}^{{tree}}", world.base);
+        let gone = git(src, &["commit-tree", "-m", "g", "-p", &linked, &base_tree]);
+        git(
+            world.repo.path(),
+            &["fetch", "-q", &src.to_string_lossy(), &gone],
+        );
+        for rev in [&linked, &gone] {
+            let why = refused_push(world.repo.check_push(rev, &limits).await);
+            assert!(
+                why.contains("docs/design.md") && why.contains("plain file"),
+                "{mode}: {why}"
+            );
+        }
+    }
+}
+
 /// A bare remote in `world`'s folder, for pushes; its url.
 fn remote_of(world: &World, name: &str) -> String {
     git(world.tmp.path(), &["init", "-q", "--bare", name]);

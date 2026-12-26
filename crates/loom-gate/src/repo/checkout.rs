@@ -44,13 +44,18 @@ pub struct CommitInfo {
 #[derive(Debug, Clone)]
 pub struct Checkout {
     path: PathBuf,
+    /// What every local git command here may take: the objects may be a worker's or a PR's.
+    caps: git::Caps,
 }
 
 impl Checkout {
     /// The checkout of an existing repository at `path` (bare or not), as it is.
     #[must_use]
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            caps: LISTING_CAPS,
+        }
     }
 
     /// The folder of the repository.
@@ -97,7 +102,7 @@ impl Checkout {
     /// Opens the clone at `path`, pointing its `origin` at `url`, or clones `url` there.
     async fn open_or_clone_at(path: PathBuf, label: &str, url: &str) -> Result<Self, GateError> {
         if path.join("HEAD").is_file() {
-            let checkout = Self { path };
+            let checkout = Self::at(path);
             // The URL as configured: `url.<base>.insteadOf` rewrites apply to it alike.
             let origin = checkout
                 .git(&["config", "--get", "remote.origin.url"])
@@ -129,7 +134,7 @@ impl Checkout {
             path.as_os_str(),
         ];
         git::run_network(None, &args, git::CLONE_LIMIT).await?;
-        Ok(Self { path })
+        Ok(Self::at(path))
     }
 
     /// Fetches `refspecs` from `origin`; with none, every branch into `refs/remotes/origin/`.
@@ -270,8 +275,7 @@ impl Checkout {
         }
         let args = ["cat-file", "blob", id.as_str()].map(OsStr::new);
         Ok(Some(
-            git::run_capped_with(Some(&self.path), &args, git::Input::default(), LISTING_CAPS)
-                .await?,
+            git::run_capped_with(Some(&self.path), &args, git::Input::default(), self.caps).await?,
         ))
     }
 
@@ -342,8 +346,10 @@ impl Checkout {
             .collect()
     }
 
+    /// `git <args>` under the time and data-memory cap (H5); its stdout, trimmed.
     async fn git(&self, args: &[&str]) -> Result<String, git::GitError> {
-        git::run_str(Some(&self.path), args).await
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        git::run_capped(Some(&self.path), &args, self.caps).await
     }
 
     /// `git <args>` for a listing whose size the data decides (a PR's or a run's commits): at
@@ -361,7 +367,7 @@ impl Checkout {
             bytes,
             separator: 0,
         };
-        match git::run_capped_bounded(Some(&self.path), &args, LISTING_CAPS, bound).await {
+        match git::run_capped_bounded(Some(&self.path), &args, self.caps, bound).await {
             Ok(git::Bounded::Complete(out)) => Ok(out),
             Ok(git::Bounded::Over) => Err(GateError::TooLarge(format!(
                 "`git {}` lists more than {records} entries or {bytes} bytes",
@@ -376,9 +382,10 @@ impl Checkout {
         }
     }
 
+    /// `git <args>` under the same cap; its stdout as it is.
     pub(super) async fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, git::GitError> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        git::run_bytes(Some(&self.path), &args).await
+        git::run_capped_with(Some(&self.path), &args, git::Input::default(), self.caps).await
     }
 }
 
@@ -391,7 +398,7 @@ const MAX_LISTED: usize = 100_000;
 const MAX_LISTED_BYTES: u64 = (MAX_LISTED as u64 + 1) * (4096 + 128);
 /// The most bytes a listing of commits with their messages gives.
 const MAX_LOG_BYTES: u64 = 256 * 1024 * 1024;
-/// The time and data-memory cap of a listing.
+/// The time and data-memory cap of a local git command.
 const LISTING_CAPS: git::Caps = git::Caps {
     time: git::FETCH_LIMIT,
     data_bytes: 2 * 1024 * 1024 * 1024,
@@ -423,5 +430,49 @@ fn bad_output(command: &str, detail: String) -> GateError {
     GateError::Output {
         command: format!("git {command}"),
         detail,
+    }
+}
+
+// The data-memory cap is Linux' (`loom_run::git`).
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    // H5: no read of a repository that may hold a worker's objects runs without its cap: under
+    // one that no git can live with, every command fails that works under the real one.
+    #[tokio::test]
+    async fn every_local_git_command_runs_under_the_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let git = |args: &'static [&'static str]| git::run_str(Some(dir.path()), args);
+        git(&["init", "-q"]).await.expect("init");
+        std::fs::write(dir.path().join("a"), "a").expect("file");
+        git(&["add", "a"]).await.expect("add");
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.test",
+            "commit",
+            "-qm",
+            "a",
+        ];
+        git::run_str(Some(dir.path()), &commit)
+            .await
+            .expect("commit");
+        let free = Checkout::at(dir.path());
+        let starved = Checkout {
+            caps: git::Caps {
+                data_bytes: 1,
+                ..LISTING_CAPS
+            },
+            ..free.clone()
+        };
+        for (checkout, works) in [(free, true), (starved, false)] {
+            assert_eq!(checkout.resolve("HEAD").await.is_ok(), works);
+            assert_eq!(checkout.merge_base("HEAD", "HEAD").await.is_ok(), works);
+            assert_eq!(checkout.blob_id("HEAD", "a").await.is_ok(), works);
+            assert_eq!(checkout.files("HEAD").await.is_ok(), works);
+            assert_eq!(checkout.last_commits("HEAD", 1).await.is_ok(), works);
+        }
     }
 }

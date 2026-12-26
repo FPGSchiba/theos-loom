@@ -5,9 +5,10 @@
 //!
 //! - it descends from the base (`merge-base --is-ancestor`);
 //! - the range `base..commit` holds no merge commit (`rev-list --merges`);
-//! - every path that **any commit of the range** changes (`log --name-only`, not only the net diff:
+//! - every path that **any commit of the range** changes (`log --raw`, not only the net diff:
 //!   a commit that adds a workflow and a later one that deletes it would still be pushed) is on the
-//!   role's list ([`PushPaths`]): the refiner's design and plan, the slicer's epic's `tickets/`.
+//!   role's list ([`PushPaths`]): the refiner's design and plan, the slicer's epic's `tickets/`;
+//! - what a commit puts there is a plain file: no symlink and no gitlink (submodule).
 //!
 //! The listings are bounded (`InspectRepo::listing`): a range of more than
 //! [`MAX_RANGE_COMMITS`] commits, a commit whose tree lists more paths than the cap (a tree bomb:
@@ -60,6 +61,42 @@ impl PushPaths<'_> {
             Self::Under(folder) => format!("`{}/`", folder.trim_end_matches('/')),
         }
     }
+}
+
+/// A path that a commit of the range changes.
+struct Changed {
+    /// Its mode after the commit, as git writes it; all zeros when it is gone.
+    mode: String,
+    /// The path.
+    path: String,
+}
+
+/// The entries of `log --raw -z --format=`: for each path `:<old mode> <new mode> <old> <new>
+/// <status>` and, as a record of its own, the path as git has it, spaces and all (never trimmed:
+/// `design.md ` is not `design.md`).
+fn parse_raw(listing: &[u8]) -> Result<Vec<Changed>, InspectError> {
+    let text = String::from_utf8_lossy(listing);
+    let mut records = text.split('\0');
+    let mut changed = Vec::new();
+    while let Some(meta) = records.next() {
+        if meta.is_empty() {
+            continue;
+        }
+        let mode = meta
+            .strip_prefix(':')
+            .and_then(|m| m.split(' ').nth(1))
+            .zip(records.next());
+        let Some((mode, path)) = mode else {
+            return Err(InspectError::Refused(format!(
+                "git listed a change that does not read: {meta:?}"
+            )));
+        };
+        changed.push(Changed {
+            mode: mode.to_owned(),
+            path: path.to_owned(),
+        });
+    }
+    Ok(changed)
 }
 
 /// What a push is checked against: the run's base commit and the role's paths.
@@ -136,7 +173,7 @@ impl InspectRepo {
                 &[
                     "log",
                     "--format=",
-                    "--name-only",
+                    "--raw",
                     "-z",
                     "--no-renames",
                     &range,
@@ -146,12 +183,22 @@ impl InspectRepo {
                 "the range's changed paths",
             )
             .await?;
-        let changed: Vec<String> = String::from_utf8_lossy(&listing)
-            // `--format=` puts nothing between the commits: every record is a path as git has it,
-            // spaces and all (never trimmed: `design.md ` is not `design.md`).
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
+        let entries = parse_raw(&listing)?;
+        let links: BTreeSet<&str> = entries
+            .iter()
+            .filter(|e| matches!(e.mode.as_str(), "120000" | "160000"))
+            .map(|e| e.path.as_str())
+            .collect();
+        let linked = (!links.is_empty()).then(|| {
+            let named: Vec<&str> = links.into_iter().collect();
+            format!(
+                "it puts a symlink or a submodule where only a plain file may be: {}",
+                named.join(", ")
+            )
+        });
+        let changed: Vec<String> = entries
+            .into_iter()
+            .map(|e| e.path)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -167,7 +214,7 @@ impl InspectRepo {
                 outside.join(", ")
             )));
         }
-        Ok(changed)
+        linked.map_or(Ok(changed), |why| Err(InspectError::Refused(why)))
     }
 }
 
