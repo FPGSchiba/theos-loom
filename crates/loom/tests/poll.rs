@@ -196,7 +196,7 @@ async fn an_epics_hash_covers_its_tickets_toml() -> TestResult {
 async fn the_commits_that_change_an_epic_are_its_files_and_its_set_of_stories() -> TestResult {
     let world = Planning::new()?;
     let poller = poller(&world);
-    let seed = poller.poll().await?.head;
+    let seed = poller.poll().await?.head.clone();
     // A change elsewhere, and a story's text: neither is the epic's content (R-q).
     let text = world
         .read(WISHLIST)?
@@ -206,7 +206,7 @@ async fn the_commits_that_change_an_epic_are_its_files_and_its_set_of_stories() 
     let text = world.read(ADD)?.replace("Add an item", "Put an item");
     world.write(ADD, &text)?;
     world.push("docs: reword a story")?;
-    let head = poller.poll().await?.head;
+    let head = poller.poll().await?.head.clone();
     assert_eq!(
         poller.content_changes(&seed, &head, EPIC_DIR).await?,
         Vec::<String>::new()
@@ -223,7 +223,7 @@ async fn the_commits_that_change_an_epic_are_its_files_and_its_set_of_stories() 
         &story.replace("SH-4", "SH-9").replace("id: 3", "id: 4"),
     )?;
     let added = world.push("docs: a new story")?;
-    let head = poller.poll().await?.head;
+    let head = poller.poll().await?.head.clone();
     assert_eq!(
         poller.content_changes(&seed, &head, EPIC_DIR).await?,
         [added, reworded]

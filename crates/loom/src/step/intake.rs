@@ -29,7 +29,7 @@ async fn content(deps: &StepDeps, item: &ItemRef) -> Result<(String, String), St
         .ok_or_else(|| StepError::ItemGone {
             key: item.key.clone(),
         })?;
-    Ok((poll.head, planned.hash.clone()))
+    Ok((poll.head.clone(), planned.hash.clone()))
 }
 
 /// Stores the verdict on the content `hash` and marks the content as seen.

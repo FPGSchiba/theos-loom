@@ -6,6 +6,10 @@
 //! `tokio` mutex for the whole fetch, read and hash: the second waits and then sees the first's
 //! result on the remote. Git runs through `loom_run::git` (T5).
 //!
+//! The poller keeps the latest poll ([`Poller::latest`]), whoever asked for it: a step that polled
+//! after it changed the planning repo leaves its poll to the pass its end wakes, so no pass decides
+//! from an older one than its steps saw.
+//!
 //! Loom's own slicing merge is not a change by Jann (R-o): when the merge is recorded, the step
 //! asks the poller which commits since the epic's intake changed its content
 //! ([`Poller::content_changes`]) and marks the new content seen when only Loom's merges did.
@@ -15,6 +19,7 @@ pub(crate) mod hash;
 mod items;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
 
 use loom_plan::ReadError;
 use loom_run::git::GitError;
@@ -94,6 +99,8 @@ pub struct Poller {
     auth: GitAuth,
     /// Held while the clone is fetched, reset and read.
     lock: Mutex<()>,
+    /// What the last poll that completed found.
+    latest: std::sync::Mutex<Option<Arc<Poll>>>,
 }
 
 impl Poller {
@@ -104,6 +111,7 @@ impl Poller {
             config,
             auth: GitAuth::ambient(),
             lock: Mutex::new(()),
+            latest: std::sync::Mutex::default(),
         }
     }
 
@@ -121,6 +129,15 @@ impl Poller {
         &self.config
     }
 
+    /// What the last poll that completed found; `None` before the first one.
+    #[must_use]
+    pub fn latest(&self) -> Option<Arc<Poll>> {
+        self.latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Fetches the planning repo, resets the clone to the branch's head and reads it.
     ///
     /// Items that don't parse or that `loom plan check` reports errors on are in
@@ -128,7 +145,7 @@ impl Poller {
     ///
     /// # Errors
     /// [`PollError`] when git fails or the clone is no planning repo at all.
-    pub async fn poll(&self) -> Result<Poll, PollError> {
+    pub async fn poll(&self) -> Result<Arc<Poll>, PollError> {
         let _guard = self.lock.lock().await;
         let PollConfig {
             project,
@@ -152,11 +169,14 @@ impl Poller {
         for s in &skipped {
             tracing::warn!(key = ?s.key, path = %s.path, reason = %s.reason, "left out of the poll");
         }
-        Ok(Poll {
+        let poll = Arc::new(Poll {
             head,
             items,
             skipped,
-        })
+        });
+        // Under the clone's lock, so that a later poll is never replaced by an earlier one.
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&poll));
+        Ok(poll)
     }
 
     /// Whether `head` (a commit a poll read) holds `commit` in its history.

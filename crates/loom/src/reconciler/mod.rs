@@ -2,7 +2,7 @@
 //! what to do and executes each step (`crate::step::execute`).
 //!
 //! A pass runs on the poll timer (it polls the planning repo first) and whenever a step ends (it
-//! reuses the last poll). Steps run in tasks of their own, so a step that starts a run does not
+//! reuses the poller's latest poll, which is the step's own when the step polled). Steps run in tasks of their own, so a step that starts a run does not
 //! hold the pass; when a step ends it wakes the loop. An item with a step in progress gets no
 //! second one (`flight`). Before its first pass the loop recovers from a restart (`recovery`).
 //!
@@ -12,7 +12,7 @@ mod flight;
 mod recovery;
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use loom_core::reconcile::{Step, next_steps};
@@ -69,7 +69,7 @@ pub enum ReconcilerError {
 pub enum PollSource {
     /// Poll the planning repo now (the timer).
     Fresh,
-    /// The last poll, when there is one (a step ended).
+    /// The latest poll, a step's own included, when there is one (a step ended).
     Last,
 }
 
@@ -81,7 +81,6 @@ pub struct Reconciler {
     /// When this server started, by the database's clock (`auth_failed_since` compares its times).
     server_started: OffsetDateTime,
     flights: Arc<Flights>,
-    last_poll: Mutex<Option<Arc<Poll>>>,
     /// Woken when a step ends.
     wake: Arc<Notify>,
 }
@@ -114,7 +113,6 @@ impl Reconciler {
             sweep,
             server_started,
             flights: Arc::default(),
-            last_poll: Mutex::new(None),
             wake: Arc::default(),
         })
     }
@@ -229,21 +227,12 @@ impl Reconciler {
 
     /// The poll a pass decides from.
     async fn poll(&self, source: PollSource) -> Result<Arc<Poll>, ReconcilerError> {
-        if source == PollSource::Last {
-            let last = self
-                .last_poll
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(poll) = last.as_ref() {
-                return Ok(Arc::clone(poll));
-            }
+        if source == PollSource::Last
+            && let Some(poll) = self.deps.poller.latest()
+        {
+            return Ok(poll);
         }
-        let poll = Arc::new(self.deps.poller.poll().await?);
-        *self
-            .last_poll
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&poll));
-        Ok(poll)
+        Ok(self.deps.poller.poll().await?)
     }
 }
 

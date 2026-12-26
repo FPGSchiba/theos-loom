@@ -835,6 +835,34 @@ async fn a_sliced_story_without_a_mark_reaches_its_refiner_in_the_running_loop()
     sb.finish().await
 }
 
+// Loom's own merge is no change by Jann, also for the pass that its end wakes: nothing here polls
+// but the steps, as the timer is an hour away.
+// AC: TU-05.6
+#[tokio::test]
+async fn the_running_loop_takes_a_sliced_epic_in_once_and_queues_its_stories() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_BARE_EPIC).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+
+    sb.run_until(
+        Duration::from_secs(3600),
+        "a sliced story in review",
+        async |s| {
+            for story in stories_of(s, BARE_EPIC).await? {
+                if s.l.state(&story).await? == "in-review" {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        },
+    )
+    .await?;
+
+    assert_eq!(history(&sb, &epic).await?, ["intake", "slicing", "active"]);
+    assert_eq!(runs_of(&sb, &epic).await?.len(), 1);
+    assert_eq!(stories_of(&sb, BARE_EPIC).await?.len(), 2);
+    sb.finish().await
+}
+
 // AC: TU-05.6
 #[tokio::test]
 async fn a_review_epic_waits_for_jann_and_becomes_active_after_his_merge() -> Res<()> {
