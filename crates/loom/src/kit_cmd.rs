@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
+use loom::verdict::{self, Evidence, GhCli, Report};
 use loom_core::kit::{Brief, ENV_BRIEF, ENV_ROLE, Role};
-use loom_run::check::Report;
 use loom_run::hook::{self, Event, HookEnv};
 
+use crate::capture_cmd::{self, CaptureArgs};
 use crate::plan_cmd::{FINDINGS, OK, UNREADABLE};
 use loom::cli::{HookEvent, KitCommand};
 
@@ -26,17 +27,77 @@ pub fn run(
 ) -> Result<u8> {
     match command {
         KitCommand::Hook { event } => Ok(hook_cmd(event, stdin, out)),
-        KitCommand::Check { role, brief, work } => check(role, &brief, &work, out, err),
+        KitCommand::Check {
+            role,
+            brief,
+            work,
+            answered,
+        } => check(role, &brief, &work, answered, out, err),
         KitCommand::Keys { dir, epic } => keys(&dir, epic.as_deref(), out, err),
         KitCommand::Provision { dir, kit } => provision(&dir, &kit, out, err),
         KitCommand::Schemas { dir } => schemas(&dir, out, err),
+        KitCommand::Decider {
+            socket,
+            log,
+            max_document_bytes,
+        } => decider(socket, log, max_document_bytes, err),
+        KitCommand::Capture {
+            out: dir,
+            base,
+            branch,
+            run,
+            max_log_bytes,
+        } => {
+            let args = CaptureArgs {
+                out: dir,
+                base,
+                branch,
+                run,
+                max_log_bytes,
+            };
+            capture_cmd::run(&args, out, err)
+        }
     }
+}
+
+/// `loom kit decider`: serves MCP on the process's own stdin and stdout (not on `out`) until the
+/// client ends the session.
+#[cfg(unix)]
+fn decider(
+    socket: PathBuf,
+    log: PathBuf,
+    max_document_bytes: u64,
+    err: &mut impl Write,
+) -> Result<u8> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    match runtime.block_on(loom::decider_mcp::serve(socket, log, max_document_bytes)) {
+        Ok(()) => Ok(OK),
+        Err(e) => {
+            writeln!(err, "loom: {e}")?;
+            Ok(UNREADABLE)
+        }
+    }
+}
+
+/// `loom kit decider` needs a Unix socket: elsewhere it only says so.
+#[cfg(not(unix))]
+fn decider(
+    _socket: PathBuf,
+    _log: PathBuf,
+    _max_document_bytes: u64,
+    err: &mut impl Write,
+) -> Result<u8> {
+    writeln!(err, "loom: loom kit decider runs on Linux only")?;
+    Ok(UNREADABLE)
 }
 
 fn event_of(event: HookEvent) -> Event {
     match event {
         HookEvent::SessionStart => Event::SessionStart,
         HookEvent::PreToolUse => Event::PreToolUse,
+        HookEvent::PostToolUse => Event::PostToolUse,
         HookEvent::Stop => Event::Stop,
     }
 }
@@ -112,13 +173,20 @@ fn hook_text(
         plugin_root: env::var_os("CLAUDE_PLUGIN_ROOT").map(PathBuf::from),
         work,
     };
-    hook::handle(event, &hook_env, &String::from_utf8_lossy(&input)).stdout
+    hook::handle_with(
+        event,
+        &hook_env,
+        &String::from_utf8_lossy(&input),
+        &end_check,
+    )
+    .stdout
 }
 
 fn check(
     role: Role,
     brief: &Path,
     work: &Path,
+    answered: Option<usize>,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<u8> {
@@ -129,7 +197,7 @@ fn check(
             return Ok(UNREADABLE);
         }
     };
-    match loom_run::check::run(role, &brief, work) {
+    match verdict_of(role, &brief, work, answered) {
         Ok(report) => print_report(&report, out),
         Err(e) => {
             writeln!(err, "loom: {e}")?;
@@ -138,7 +206,40 @@ fn check(
     }
 }
 
-/// Prints a role check's failures and notes; the exit code is `FINDINGS` when there are failures.
+/// The verdict of the run in the clone `work`: the decider's evidence is the clone's ask-decider
+/// log, `answered` replacing its count of answered questions, and the pull request comes from `gh`.
+fn verdict_of(
+    role: Role,
+    brief: &Brief,
+    work: &Path,
+    answered: Option<usize>,
+) -> Result<Report, String> {
+    // Only the refiner's verdict reads the decider's evidence: a corrupt log cannot fail the
+    // others.
+    let mut evidence = if role == Role::Refiner {
+        Evidence::from_log(work).map_err(|e| e.to_string())?
+    } else {
+        Evidence::default()
+    };
+    if let Some(count) = answered {
+        evidence.answered = count;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start a runtime: {e}"))?;
+    runtime
+        .block_on(verdict::verdict(role, brief, work, &evidence, &GhCli))
+        .map_err(|e| e.to_string())
+}
+
+/// The Stop hook's end-of-run check: the failures of [`verdict_of`].
+fn end_check(role: Role, brief: &Brief, work: &Path) -> Result<Vec<String>, String> {
+    verdict_of(role, brief, work, None)
+        .map(|report| report.failures.into_iter().map(|f| f.what).collect())
+}
+
+/// Prints the verdict's failures and notes; the exit code is `FINDINGS` when there are failures.
 fn print_report(report: &Report, out: &mut impl Write) -> Result<u8> {
     for failure in &report.failures {
         writeln!(out, "fail: {}", failure.what)?;
@@ -156,7 +257,7 @@ fn print_report(report: &Report, out: &mut impl Write) -> Result<u8> {
 fn read_brief(path: &Path) -> Result<Brief> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("cannot read the brief {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("invalid brief {}", path.display()))
+    Brief::parse(&text).with_context(|| format!("invalid brief {}", path.display()))
 }
 
 fn keys(dir: &Path, epic: Option<&str>, out: &mut impl Write, err: &mut impl Write) -> Result<u8> {
@@ -213,7 +314,7 @@ fn write_schemas(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 mod tests {
     use std::ffi::OsString;
 
-    use loom_run::check::Failure;
+    use loom::verdict::{Check, Finding};
 
     use super::*;
 
@@ -326,7 +427,8 @@ mod tests {
         );
         let mut failing = Vec::new();
         let report = Report {
-            failures: vec![Failure {
+            failures: vec![Finding {
+                check: Check::Role,
                 what: "no plan".to_owned(),
             }],
             notes: Vec::new(),

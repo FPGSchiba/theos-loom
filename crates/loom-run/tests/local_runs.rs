@@ -632,7 +632,7 @@ struct StuckLauncher {
 impl Launcher for StuckLauncher {
     fn start(
         &self,
-        _ctx: &LaunchContext,
+        _ctx: LaunchContext,
     ) -> impl Future<Output = Result<Box<dyn Session>, LaunchError>> + Send {
         let this = self.clone();
         async move {

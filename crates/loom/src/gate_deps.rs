@@ -12,9 +12,11 @@ use loom_gate::ports::{
     ApprovalLookup, BoxFuture, CheckPoster, GithubReader, PortError, RunLookup, RunRecord,
 };
 use loom_gate::repo::RepoId;
+use loom_store::runs::RunStore;
 use loom_store::state::StateStore;
 
 use crate::gate_config::GateConfig;
+use crate::run_lookup::StoreRunLookup;
 
 /// The environment variable of the PostgreSQL database that holds Loom's state. `loom audit
 /// --plan` reads R4's merged stories from it, and fails without it rather than skip them.
@@ -44,9 +46,10 @@ pub struct Deps {
 }
 
 impl Deps {
-    /// The production dependencies: the App client from `config`, no run records and no
-    /// approvals until P05 and P07 (said once in the log), and the state store when
-    /// [`DATABASE_URL_VAR`] is set.
+    /// The production dependencies: the App client from `config`, no
+    /// approvals until P07 (said once in the log), and the state store and run records when
+    /// [`DATABASE_URL_VAR`] is set; without it, R4's merged stories and the run lookup fail with
+    /// an error that names the variable, never pass.
     ///
     /// # Errors
     /// The App's key file can't be used, or the database can't be reached.
@@ -55,19 +58,22 @@ impl Deps {
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
         let client = Arc::new(AppClient::new(&config.app)?);
-        tracing::info!(
-            "no run records and no approvals yet (P05, P07): every PR counts as the owner's, none approved"
-        );
-        let merged: Arc<dyn MergedStories> =
-            match lookup(DATABASE_URL_VAR).filter(|u| !u.is_empty()) {
-                Some(url) => Arc::new(PgMergedStories::connect(&url).await?),
-                None => Arc::new(NoStore),
+        tracing::info!("no approvals yet (P07): every PR counts as unapproved");
+        let (merged, runs): (Arc<dyn MergedStories>, Arc<dyn RunLookup>) =
+            if let Some(url) = lookup(DATABASE_URL_VAR).filter(|u| !u.is_empty()) {
+                let pool = connect(&url).await?;
+                (
+                    Arc::new(PgMergedStories::new(StateStore::new(pool.clone()))),
+                    Arc::new(StoreRunLookup::new(RunStore::new(pool))),
+                )
+            } else {
+                (Arc::new(NoStore), Arc::new(NoRunRecords))
             };
         Ok(Self {
             app_id: client.app_id(),
             github: client.clone(),
             poster: client,
-            runs: Arc::new(NoRuns),
+            runs,
             approvals: Arc::new(NoApprovals),
             merged,
             secret_scan: SecretScan::from_path(),
@@ -123,12 +129,7 @@ impl PgMergedStories {
     /// # Errors
     /// The connection fails (the message does not repeat the URL, which may hold a password).
     pub async fn connect(url: &str) -> anyhow::Result<Self> {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect(url)
-            .await
-            .map_err(|_| anyhow::anyhow!("cannot connect to the database of {DATABASE_URL_VAR}"))?;
-        Ok(Self::new(StateStore::new(pool)))
+        Ok(Self::new(StateStore::new(connect(url).await?)))
     }
 }
 
@@ -160,17 +161,31 @@ pub fn merged_keys(items: &[ItemSnapshot], component: &str) -> BTreeSet<String> 
         .collect()
 }
 
-/// Loom has no run records before P05: every pull request is the owner's own.
-#[derive(Debug, Clone, Copy)]
-pub struct NoRuns;
+/// Connects to the database at `url`, without repeating the URL (it may hold a password).
+async fn connect(url: &str) -> anyhow::Result<sqlx::PgPool> {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(url)
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot connect to the database of {DATABASE_URL_VAR}"))
+}
 
-impl RunLookup for NoRuns {
+/// No database is configured: asking for the run behind a pull request is an error, so the
+/// contract never judges a PR as the owner's own for want of records.
+#[derive(Debug, Clone, Copy)]
+pub struct NoRunRecords;
+
+impl RunLookup for NoRunRecords {
     fn run_for_pr<'a>(
         &'a self,
         _repo: &'a RepoId,
         _pr: u64,
     ) -> BoxFuture<'a, Result<Option<RunRecord>, PortError>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async {
+            Err(PortError::Unavailable(format!(
+                "{DATABASE_URL_VAR} is required to find the run behind a pull request"
+            )))
+        })
     }
 }
 
@@ -221,9 +236,11 @@ mod tests {
 
     // AC: TU-06.3
     #[tokio::test]
-    async fn without_records_every_pr_is_the_owners_and_unapproved() -> Result<(), PortError> {
+    async fn without_a_database_the_run_lookup_errors_and_no_pr_is_approved()
+    -> Result<(), PortError> {
         let repo: RepoId = "a/b".parse().map_err(|_| PortError::Fake("repo".into()))?;
-        assert_eq!(NoRuns.run_for_pr(&repo, 1).await?, None);
+        let err = NoRunRecords.run_for_pr(&repo, 1).await.unwrap_err();
+        assert!(err.to_string().contains(DATABASE_URL_VAR), "{err}");
         assert!(!NoApprovals.approved(&repo, 1, "abc").await?);
         Ok(())
     }

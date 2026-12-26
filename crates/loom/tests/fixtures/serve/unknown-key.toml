@@ -1,0 +1,15 @@
+# A valid file with one key the server does not know.
+project = "shop"
+unknown_key = true
+data_dir = "@DATA_DIR@"
+
+[planning]
+url = "@PLANNING_URL@"
+
+[kit]
+repository = "https://github.com/example/kit.git"
+version = "kit-v1.2.0"
+
+[run]
+image = "ghcr.io/example/worker:1"
+proxy_image = "docker.io/example/squid@sha256:abc"

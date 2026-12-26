@@ -1,0 +1,1314 @@
+//! Loom's inspection repository (spec §10.3, H1, H2, H5, H6): made and checked by Loom, filled
+//! from P03's mirror and from a run's capture bundle, pushed from, and cleaned at a run's finish.
+//! Bundles are made by this build's `loom kit capture` (through `LocalCapturer`) or, for the
+//! hostile shapes, with plain git.
+// Test code throughout.
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use loom::git_auth::GitAuth;
+use loom::inspect::{
+    FolderCommit, InspectError, InspectRepo, PushLimits, PushPaths, check_version, head_ref,
+    made_ref, snapshot_ref,
+};
+use loom_core::run::RunId;
+use loom_gate::repo::RepoId;
+use loom_run::capture::manifest::FORMAT;
+use loom_run::capture::{Capture, CaptureLimits, CaptureSpec, Capturer, LocalCapturer, Manifest};
+use loom_run::config::{KitRef, RunConfig, RunSpec};
+use loom_run::workspace::{Workspace, mirror_path};
+
+/// Runs git in `dir` with a fixed identity; its trimmed stdout.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = git_out(dir, args);
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git runs")
+}
+
+/// Pipes `input` into `git <args>` in `dir`; its trimmed stdout.
+fn git_in(dir: &Path, args: &[&str], input: &[u8]) -> String {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("git runs");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write");
+    let out = child.wait_with_output().expect("git ends");
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// No refs.
+const NONE: [String; 0] = [];
+
+fn repo_id() -> RepoId {
+    "acme/shop".parse().expect("a repo id")
+}
+
+/// A source repository with one commit on `main`, its mirror (as P03 keeps it), a data dir and
+/// the inspection repository, refreshed from the mirror.
+struct World {
+    tmp: tempfile::TempDir,
+    src: PathBuf,
+    mirror: PathBuf,
+    base: String,
+    repo: InspectRepo,
+}
+
+impl World {
+    async fn new() -> Self {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).expect("src");
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join("a.txt"), "a").expect("write");
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "initial"]);
+        let base = git(&src, &["rev-parse", "HEAD"]);
+        let mirror = tmp.path().join("mirror.git");
+        git(
+            tmp.path(),
+            &["clone", "-q", "--mirror", "src", "mirror.git"],
+        );
+        let repo = InspectRepo::open(&tmp.path().join("data"), &repo_id())
+            .await
+            .expect("the inspection repository");
+        repo.refresh_from_mirror(&mirror).await.expect("refresh");
+        Self {
+            tmp,
+            src,
+            mirror,
+            base,
+            repo,
+        }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.tmp.path().join("data")
+    }
+
+    /// A commit in `src` on top of `parent` with a file `name`, not on any branch the mirror has.
+    fn commit_on(&self, parent: &str, name: &str) -> String {
+        let tree = self.tree_with(parent, name);
+        git(&self.src, &["commit-tree", "-p", parent, "-m", name, &tree])
+    }
+
+    /// `parent`'s tree with a file `name` added.
+    fn tree_with(&self, parent: &str, name: &str) -> String {
+        let blob = git_in(
+            &self.src,
+            &["hash-object", "-w", "--stdin"],
+            name.as_bytes(),
+        );
+        let listing = git(&self.src, &["ls-tree", parent]);
+        let listing = format!("{listing}\n100644 blob {blob}\t{name}\n");
+        git_in(&self.src, &["mktree"], listing.as_bytes())
+    }
+
+    /// A capture folder for `run` whose bundle holds `refs` (name, sha) with `base` as
+    /// prerequisite, and whose manifest names `head` and `snapshot`.
+    fn capture(&self, run: RunId, refs: &[(&str, &str)], head: &str, snapshot: &str) -> Capture {
+        for (name, sha) in refs {
+            git(&self.src, &["update-ref", name, sha]);
+        }
+        let dir = self.tmp.path().join("captures").join(run.to_string());
+        std::fs::create_dir_all(&dir).expect("capture folder");
+        let bundle = dir.join("run.bundle");
+        let mut args = vec!["bundle", "create", "-q"];
+        let bundle_arg = bundle.to_string_lossy().into_owned();
+        args.push(&bundle_arg);
+        args.extend(refs.iter().map(|(name, _)| *name));
+        let exclude = format!("^{}", self.base);
+        args.push(&exclude);
+        git(&self.src, &args);
+        for (name, _) in refs {
+            git(&self.src, &["update-ref", "-d", name]);
+        }
+        self.manifest_capture(run, dir, head, snapshot)
+    }
+
+    fn manifest_capture(&self, run: RunId, dir: PathBuf, head: &str, snapshot: &str) -> Capture {
+        Capture {
+            dir,
+            manifest: Manifest {
+                format: FORMAT,
+                run,
+                base: self.base.clone(),
+                head: head.to_owned(),
+                snapshot: snapshot.to_owned(),
+                logs: Vec::new(),
+            },
+        }
+    }
+
+    /// An honest capture of `run`: head on top of the base, the snapshot on top of head.
+    fn honest(&self, run: RunId) -> (Capture, String, String) {
+        let head = self.commit_on(&self.base, "b.txt");
+        let snapshot = self.commit_on(&head, "c.txt");
+        let capture = self.capture(
+            run,
+            &[("refs/loom/head", &head), ("refs/loom/snapshot", &snapshot)],
+            &head,
+            &snapshot,
+        );
+        (capture, head, snapshot)
+    }
+
+    /// The refs of the inspection repository under `prefix`.
+    fn refs(&self, prefix: &str) -> Vec<String> {
+        git(
+            self.repo.path(),
+            &["for-each-ref", "--format=%(refname)", prefix],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    fn scratch_is_empty(&self) -> bool {
+        std::fs::read_dir(self.data().join("inspect/tmp/acme/shop"))
+            .map_or(true, |mut entries| entries.next().is_none())
+    }
+}
+
+fn refused(result: Result<loom::inspect::RunRefs, InspectError>) -> String {
+    match result {
+        Err(InspectError::Bundle(why)) => why,
+        other => panic!("not refused as a bundle: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn open_makes_a_bare_repository_with_worker_data_made_inert() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = InspectRepo::open(tmp.path(), &repo_id())
+        .await
+        .expect("open");
+
+    assert_eq!(repo.path(), tmp.path().join("inspect/acme/shop.git"));
+    let path = repo.path();
+    assert_eq!(git(path, &["rev-parse", "--is-bare-repository"]), "true");
+    for (key, value) in [
+        ("transfer.fsckObjects", "true"),
+        ("fetch.fsckObjects", "true"),
+        ("receive.fsckObjects", "true"),
+        ("core.hooksPath", "/dev/null"),
+        ("core.fsmonitor", "false"),
+        ("core.attributesFile", "/dev/null"),
+    ] {
+        assert_eq!(git(path, &["config", "--local", key]), value, "{key}");
+    }
+    assert!(!path.join("info/attributes").exists());
+    assert!(!path.join("hooks").exists(), "no template hooks");
+    // Opening again finds it as it was made.
+    InspectRepo::open(tmp.path(), &repo_id())
+        .await
+        .expect("reopen");
+}
+
+/// A change made to an inspection repository behind Loom's back.
+type Tamper = &'static dyn Fn(&Path);
+
+#[tokio::test]
+async fn a_repository_that_is_no_longer_as_made_is_refused_on_open() {
+    let tampers: [(&str, Tamper); 5] = [
+        ("hooks", &|p| {
+            git(p, &["config", "core.hooksPath", "hooks"]);
+        }),
+        ("fsck", &|p| {
+            git(p, &["config", "fetch.fsckObjects", "false"]);
+        }),
+        ("filter", &|p| {
+            git(p, &["config", "filter.x.smudge", "touch marker"]);
+        }),
+        ("alternates", &|p| {
+            std::fs::create_dir_all(p.join("objects/info")).expect("dir");
+            std::fs::write(p.join("objects/info/alternates"), "/elsewhere\n").expect("write");
+        }),
+        ("attributes", &|p| {
+            std::fs::create_dir_all(p.join("info")).expect("dir");
+            std::fs::write(p.join("info/attributes"), "* filter=x\n").expect("write");
+        }),
+    ];
+    for (what, tamper) in tampers {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo = InspectRepo::open(tmp.path(), &repo_id())
+            .await
+            .expect("open");
+        tamper(repo.path());
+        let reopened = InspectRepo::open(tmp.path(), &repo_id()).await;
+        assert!(
+            matches!(reopened, Err(InspectError::Config(_))),
+            "{what}: {reopened:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repository_name_that_leaves_its_folder_is_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for (owner, name) in [("..", "x"), ("a", ".."), ("a", ""), (".hidden", "x")] {
+        let repo = RepoId {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        };
+        let opened = InspectRepo::open(tmp.path(), &repo).await;
+        assert!(
+            matches!(opened, Err(InspectError::Name(_))),
+            "{owner}/{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_mirror_is_fetched_into_remote_branches_and_keeps_the_runs_refs() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, _, _) = world.honest(run);
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+    git(&world.src, &["branch", "story/ED-1"]);
+    git(&world.mirror, &["fetch", "-q", "--prune"]);
+
+    world
+        .repo
+        .refresh_from_mirror(&world.mirror)
+        .await
+        .expect("refresh");
+
+    assert_eq!(
+        world.refs("refs/remotes/origin/"),
+        ["refs/remotes/origin/main", "refs/remotes/origin/story/ED-1"]
+    );
+    assert_eq!(world.refs("refs/runs/").len(), 2, "the run's refs stay");
+    assert_eq!(world.refs("refs/heads/"), NONE);
+}
+
+/// A run's clone made by P03's workspace, with one commit of the worker and an uncommitted file,
+/// captured by this build's `loom kit capture`.
+async fn captured_run(tmp: &Path) -> (PathBuf, String, Capture, String) {
+    let repo = tmp.join("repo");
+    std::fs::create_dir_all(&repo).expect("repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a").expect("write");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "initial"]);
+    let data = tmp.join("data");
+    let config = RunConfig::from_toml(&format!(
+        "data_dir = '{}'\nimage = 'img'\nproxy_image = 'proxy'\n",
+        data.display()
+    ))
+    .expect("config");
+    let url = repo.display().to_string();
+    let spec = RunSpec {
+        story_key: "ED-12".to_owned(),
+        repo_url: url.clone(),
+        story_branch: "story/ED-12".to_owned(),
+        default_branch: "main".to_owned(),
+        kit: KitRef {
+            repository: url.clone(),
+            version: "main".to_owned(),
+        },
+        prompt: "go".to_owned(),
+        model: None,
+        extra_args: Vec::new(),
+        caps: loom_run::caps::Caps::default(),
+        env: BTreeMap::new(),
+        mounts: Vec::new(),
+    };
+    let run = RunId::new();
+    let clone = Workspace::prepare(&config, run, &spec)
+        .await
+        .expect("the clone");
+    let base = clone.git(&["rev-parse", "HEAD"]).await.expect("the base");
+    let path = clone.path().to_owned();
+    std::fs::write(path.join("b.txt"), "b").expect("write");
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-q", "-m", "feat: b"]);
+    std::fs::write(path.join("c.txt"), "uncommitted").expect("write");
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let work = clone.start();
+    let capture = LocalCapturer::new(env!("CARGO_BIN_EXE_loom"))
+        .capture(&CaptureSpec {
+            run,
+            work: &work,
+            out: data.join("captures").join(run.to_string()),
+            base,
+            branch: "story/ED-12".to_owned(),
+            limits: CaptureLimits::default(),
+        })
+        .await
+        .expect("the capture");
+    (data, url, capture, head)
+}
+
+// AC: TU-05.1
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_capture_is_fetched_into_its_refs_and_checked() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (data, url, capture, head) = captured_run(tmp.path()).await;
+    let repo = InspectRepo::open(&data, &repo_id()).await.expect("open");
+    repo.refresh_from_mirror(&mirror_path(&data, &url))
+        .await
+        .expect("refresh");
+
+    let refs = repo.fetch_bundle(&capture).await.expect("the fetch");
+
+    let run = capture.manifest.run;
+    assert_eq!(refs.head, head);
+    assert_eq!(refs.snapshot, capture.manifest.snapshot);
+    let path = repo.path();
+    assert_eq!(git(path, &["rev-parse", &head_ref(run)]), head);
+    assert_eq!(git(path, &["rev-parse", &snapshot_ref(run)]), refs.snapshot);
+    // The snapshot holds the uncommitted file, head does not.
+    let snapshot_file = format!("{}:c.txt", snapshot_ref(run));
+    assert_eq!(
+        git(path, &["cat-file", "-p", &snapshot_file]),
+        "uncommitted"
+    );
+    let head_file = format!("{}:c.txt", head_ref(run));
+    assert!(
+        !git_out(path, &["cat-file", "-e", &head_file])
+            .status
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn a_bundle_over_its_cap_is_refused() {
+    let world = World::new().await;
+    let (capture, _, _) = world.honest(RunId::new());
+    let size = std::fs::metadata(capture.dir.join("run.bundle"))
+        .expect("bundle")
+        .len();
+    let small = world.repo.clone().with_limits(CaptureLimits {
+        max_bundle_bytes: size - 1,
+        ..CaptureLimits::default()
+    });
+
+    let why = refused(small.fetch_bundle(&capture).await);
+
+    assert!(why.contains("more than"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+    assert!(world.scratch_is_empty(), "the copy is removed");
+}
+
+#[tokio::test]
+async fn a_corrupt_object_is_refused_by_fsck() {
+    let world = World::new().await;
+    let run = RunId::new();
+    // A commit without an author: git's fsck refuses it (`missingAuthor`).
+    let tree = git(
+        &world.src,
+        &["rev-parse", &format!("{}^{{tree}}", world.base)],
+    );
+    let raw = format!(
+        "tree {tree}\nparent {}\ncommitter T <t@x> 0 +0000\n\nbad\n",
+        world.base
+    );
+    let head = git_in(
+        &world.src,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--literally",
+            "--stdin",
+        ],
+        raw.as_bytes(),
+    );
+    let snapshot = world.commit_on(&head, "c.txt");
+    let capture = world.capture(
+        run,
+        &[("refs/loom/head", &head), ("refs/loom/snapshot", &snapshot)],
+        &head,
+        &snapshot,
+    );
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(
+        why.to_lowercase().contains("fsck") || why.contains("missingAuthor"),
+        "{why}"
+    );
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_manifest_whose_shas_differ_from_the_bundles_refs_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (mut capture, head, _) = world.honest(run);
+    let other = world.commit_on(&world.base, "other.txt");
+    capture.manifest.head = other;
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("the manifest names"), "{why}");
+    assert_eq!(
+        world.refs("refs/runs/"),
+        NONE,
+        "the refused refs are deleted"
+    );
+    // The same for the snapshot.
+    let run = RunId::new();
+    let (mut capture, _, _) = world.honest(run);
+    capture.manifest.snapshot = world.commit_on(&head, "other.txt");
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+    assert!(why.contains("snapshot"), "{why}");
+}
+
+// AC: TU-05.2
+#[tokio::test]
+async fn push_sends_a_runs_head_to_the_branch_of_a_remote() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, head, _) = world.honest(run);
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+    let remote = world.tmp.path().join("remote.git");
+    git(world.tmp.path(), &["init", "-q", "--bare", "remote.git"]);
+    let url = remote.to_string_lossy().into_owned();
+    // A token only in git's environment; a local remote doesn't ask for it.
+    let auth =
+        GitAuth::with_token_var("T").with_env_source(|n| (n == "T").then(|| "s3cr3t".into()));
+
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["b.txt"]),
+    };
+
+    let changed = world
+        .repo
+        .push(&url, &head_ref(run), "story/ED-12", &limits, &auth)
+        .await
+        .expect("the push");
+
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/story/ED-12"]), head);
+    assert_eq!(changed, ["b.txt"]);
+    // What git would read otherwise than meant is refused before git runs.
+    for (url, rev, branch) in [
+        ("--upload-pack=x", head_ref(run).as_str(), "b"),
+        (url.as_str(), "--all", "b"),
+        (url.as_str(), "+x", "b"),
+        (url.as_str(), "a:refs/heads/main", "b"),
+        (url.as_str(), head.as_str(), "-b"),
+        (url.as_str(), head.as_str(), "a..b"),
+        (url.as_str(), head.as_str(), ""),
+        // A rev that names no commit here.
+        (url.as_str(), "refs/runs/none/head", "b"),
+    ] {
+        let pushed = world.repo.push(url, rev, branch, &limits, &auth).await;
+        assert!(
+            matches!(pushed, Err(InspectError::Name(_))),
+            "{url} {rev} {branch}: {pushed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bundle_file_without_a_bundle_header_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, _, _) = world.honest(run);
+    std::fs::write(capture.dir.join("run.bundle"), "not a bundle\n").expect("write");
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("bundle header"), "{why}");
+    assert!(world.scratch_is_empty());
+}
+
+#[tokio::test]
+async fn a_bundle_that_is_a_directory_holding_a_repository_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, _, _) = world.honest(run);
+    let bundle = capture.dir.join("run.bundle");
+    std::fs::remove_file(&bundle).expect("remove");
+    // A repository that holds the manifest's commits: git's local transport would serve it.
+    git(
+        world.tmp.path(),
+        &["clone", "-q", "--bare", "src", &bundle.to_string_lossy()],
+    );
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("not a regular file"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bundle_that_is_a_link_or_a_fifo_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, _, _) = world.honest(run);
+    let bundle = capture.dir.join("run.bundle");
+    let real = world.tmp.path().join("real.bundle");
+    std::fs::rename(&bundle, &real).expect("move");
+    std::os::unix::fs::symlink(&real, &bundle).expect("link");
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+    assert!(why.contains("link"), "{why}");
+
+    std::fs::remove_file(&bundle).expect("unlink");
+    let made = Command::new("mkfifo")
+        .arg(&bundle)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let why = refused(
+        tokio::time::timeout(Duration::from_secs(30), world.repo.fetch_bundle(&capture))
+            .await
+            .expect("a FIFO is not waited on"),
+    );
+    assert!(why.contains("not a regular file"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_tree_with_an_entry_named_dot_git_is_refused_by_fsck() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let tree = world.tree_with(&world.base, ".git");
+    let head = git(
+        &world.src,
+        &["commit-tree", "-p", &world.base, "-m", "bad", &tree],
+    );
+    let snapshot = world.commit_on(&head, "c.txt");
+    let capture = world.capture(
+        run,
+        &[("refs/loom/head", &head), ("refs/loom/snapshot", &snapshot)],
+        &head,
+        &snapshot,
+    );
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("hasDotgit"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[test]
+fn loom_serve_refuses_a_host_git_older_than_2_48() {
+    for old in ["git version 2.47.2", "git version 2.39.5 (Apple Git-154)"] {
+        let error = check_version(old).expect_err(old).to_string();
+        assert!(error.contains("needs git 2.48 or newer"), "{error}");
+    }
+    assert!(check_version("git version 2.48.0").is_ok());
+}
+
+#[tokio::test]
+async fn this_hosts_git_passes_the_check_loom_serve_makes() {
+    loom::inspect::check_host()
+        .await
+        .expect("git 2.48 or newer");
+}
+
+#[tokio::test]
+async fn only_the_two_refs_of_a_bundle_are_stored() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let head = world.commit_on(&world.base, "b.txt");
+    let snapshot = world.commit_on(&head, "c.txt");
+    let extra = world.commit_on(&world.base, "extra.txt");
+    let capture = world.capture(
+        run,
+        &[
+            ("refs/loom/head", &head),
+            ("refs/loom/snapshot", &snapshot),
+            ("refs/loom/extra", &extra),
+            ("refs/heads/main", &extra),
+            ("refs/tags/v1", &extra),
+        ],
+        &head,
+        &snapshot,
+    );
+
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+
+    let mut all = world.refs("refs/");
+    all.sort();
+    assert_eq!(
+        all,
+        [
+            "refs/remotes/origin/main".to_owned(),
+            head_ref(run),
+            snapshot_ref(run),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_whose_parent_is_not_head_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let head = world.commit_on(&world.base, "b.txt");
+    // The snapshot sits on the base, not on head.
+    let snapshot = world.commit_on(&world.base, "c.txt");
+    let capture = world.capture(
+        run,
+        &[("refs/loom/head", &head), ("refs/loom/snapshot", &snapshot)],
+        &head,
+        &snapshot,
+    );
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("parents"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_manifest_head_at_the_base_with_a_snapshot_on_another_commit_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    // The manifest says nothing was committed (head == base), but the snapshot sits on a commit
+    // that is not the base: no head ref is in the bundle, and none may be made up.
+    let other = world.commit_on(&world.base, "b.txt");
+    let snapshot = world.commit_on(&other, "c.txt");
+    let base = world.base.clone();
+    let capture = world.capture(run, &[("refs/loom/snapshot", &snapshot)], &base, &snapshot);
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("parents"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_head_that_does_not_descend_from_the_base_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    // A root commit of its own, in a bundle with no prerequisite.
+    let tree = world.tree_with(&world.base, "b.txt");
+    let head = git(&world.src, &["commit-tree", "-m", "root", &tree]);
+    let snapshot = world.commit_on(&head, "c.txt");
+    git(&world.src, &["update-ref", "refs/loom/head", &head]);
+    git(&world.src, &["update-ref", "refs/loom/snapshot", &snapshot]);
+    let dir = world.tmp.path().join("captures").join(run.to_string());
+    std::fs::create_dir_all(&dir).expect("dir");
+    let bundle = dir.join("run.bundle").to_string_lossy().into_owned();
+    git(
+        &world.src,
+        &[
+            "bundle",
+            "create",
+            "-q",
+            &bundle,
+            "refs/loom/head",
+            "refs/loom/snapshot",
+        ],
+    );
+    let capture = world.manifest_capture(run, dir, &head, &snapshot);
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("does not descend from the base"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_ref_that_holds_a_tag_and_not_a_commit_is_refused() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let head = world.commit_on(&world.base, "b.txt");
+    let snapshot = world.commit_on(&head, "c.txt");
+    git(&world.src, &["tag", "-a", "-m", "t", "loom-tag", &head]);
+    let tag = git(&world.src, &["rev-parse", "refs/tags/loom-tag"]);
+    let capture = world.capture(
+        run,
+        &[("refs/loom/head", &tag), ("refs/loom/snapshot", &snapshot)],
+        &tag,
+        &snapshot,
+    );
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("is not a commit"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}
+
+#[tokio::test]
+async fn a_run_is_fetched_once_and_a_second_fetch_leaves_its_refs_alone() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, head, _) = world.honest(run);
+    world
+        .repo
+        .fetch_bundle(&capture)
+        .await
+        .expect("the first fetch");
+
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+
+    assert!(why.contains("fetched already"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), [head_ref(run), snapshot_ref(run)]);
+    assert_eq!(git(world.repo.path(), &["rev-parse", &head_ref(run)]), head);
+}
+
+#[tokio::test]
+async fn open_removes_the_copies_a_crash_left() {
+    let world = World::new().await;
+    let scratch = world.data().join("inspect/tmp/acme/shop");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    std::fs::write(scratch.join(".tmpLEFT"), "half a bundle").expect("write");
+
+    InspectRepo::open(&world.data(), &repo_id())
+        .await
+        .expect("reopen");
+
+    assert!(world.scratch_is_empty());
+}
+
+#[tokio::test]
+async fn a_finished_runs_refs_are_deleted() {
+    let world = World::new().await;
+    let (one, two) = (RunId::new(), RunId::new());
+    let (capture, _, _) = world.honest(one);
+    world.repo.fetch_bundle(&capture).await.expect("fetch one");
+    let (capture, _, _) = world.honest(two);
+    world.repo.fetch_bundle(&capture).await.expect("fetch two");
+
+    world.repo.drop_run(one).await.expect("drop");
+
+    assert_eq!(world.refs("refs/runs/"), [head_ref(two), snapshot_ref(two)]);
+    world
+        .repo
+        .drop_run(one)
+        .await
+        .expect("dropping again is no error");
+}
+
+// After a restart no run runs: every capture folder and every run's refs are leftovers.
+#[tokio::test]
+async fn the_sweep_after_a_restart_drops_every_runs_refs_and_capture_folder() {
+    let world = World::new().await;
+    for _ in 0..2 {
+        let (capture, _, _) = world.honest(RunId::new());
+        world.repo.fetch_bundle(&capture).await.expect("fetch");
+    }
+    let folder = world.data().join("captures/leftover");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("run.bundle"), "x").expect("file");
+    assert_eq!(world.refs("refs/runs/").len(), 4);
+
+    loom::inspect::sweep_runs(&world.data())
+        .await
+        .expect("sweep");
+
+    assert_eq!(world.refs("refs/runs/"), NONE);
+    assert!(!world.data().join("captures").exists());
+    // Nothing to sweep is no error, and the mirror's branches stay.
+    loom::inspect::sweep_runs(&world.data())
+        .await
+        .expect("again");
+    let empty = tempfile::tempdir().expect("tempdir");
+    loom::inspect::sweep_runs(empty.path())
+        .await
+        .expect("empty");
+    assert_ne!(world.refs("refs/remotes/origin/"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_sweep_that_cannot_remove_the_captures_says_so() {
+    let data = tempfile::tempdir().expect("tempdir");
+    std::fs::write(data.path().join("captures"), "a file, not a folder").expect("file");
+
+    let error = loom::inspect::sweep_runs(data.path()).await;
+
+    assert!(matches!(error, Err(InspectError::Io { .. })), "{error:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetches_into_one_repository_run_one_after_the_other() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, _, _) = world.honest(run);
+    // Another opening of the same repository shares its lock.
+    let other = InspectRepo::open(&world.data(), &repo_id())
+        .await
+        .expect("open");
+    let held = world.repo.lock().await;
+
+    let waiting =
+        tokio::time::timeout(Duration::from_millis(500), other.fetch_bundle(&capture)).await;
+    assert!(
+        waiting.is_err(),
+        "the fetch ran beside a holder of the lock"
+    );
+    assert_eq!(world.refs("refs/runs/"), NONE);
+
+    drop(held);
+    other.fetch_bundle(&capture).await.expect("the fetch");
+    assert_eq!(world.refs("refs/runs/").len(), 2);
+}
+
+/// A bare remote in `world`'s folder, for pushes; its url.
+fn remote_of(world: &World, name: &str) -> String {
+    git(world.tmp.path(), &["init", "-q", "--bare", name]);
+    world.tmp.path().join(name).to_string_lossy().into_owned()
+}
+
+/// The reason of a refused push.
+fn refused_push(result: Result<Vec<String>, InspectError>) -> String {
+    match result {
+        Err(InspectError::Refused(why)) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+// H4: what a push may carry is checked before git pushes anything, and a refusal names why.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_push_outside_its_limits_is_refused_and_pushes_nothing() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, head, _) = world.honest(run);
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+    let url = remote_of(&world, "remote.git");
+    let auth = GitAuth::ambient();
+    let remote = world.tmp.path().join("remote.git");
+    let pushed = |branch: &str| {
+        git_out(
+            &remote,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        )
+        .status
+        .success()
+    };
+
+    // A path outside the role's list.
+    let only_design = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["docs/design.md"]),
+    };
+    let why = refused_push(
+        world
+            .repo
+            .push(&url, &head_ref(run), "outside", &only_design, &auth)
+            .await,
+    );
+    assert!(why.contains("outside") && why.contains("b.txt"), "{why}");
+    assert!(!pushed("outside"));
+    let under = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Under("tickets"),
+    };
+    let why = refused_push(world.repo.check_push(&head, &under).await);
+    assert!(why.contains("`tickets/`") && why.contains("b.txt"), "{why}");
+
+    // A head that does not descend from the base.
+    let other_root = {
+        let tree = world.tree_with(&world.base, "x.txt");
+        git(&world.src, &["commit-tree", "-m", "root", &tree])
+    };
+    let stray = world.commit_on(&other_root, "y.txt");
+    // Into the inspection repository as plain objects, as a fetch would have left them.
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &stray],
+    );
+    let all = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["a.txt", "b.txt", "x.txt", "y.txt"]),
+    };
+    let why = refused_push(world.repo.check_push(&stray, &all).await);
+    assert!(why.contains("does not descend from the base"), "{why}");
+
+    // A merge commit in the range.
+    let side = world.commit_on(&world.base, "x.txt");
+    let tree = world.tree_with(&head, "x.txt");
+    let merge = git(
+        &world.src,
+        &[
+            "commit-tree",
+            "-p",
+            &head,
+            "-p",
+            &side,
+            "-m",
+            "merge",
+            &tree,
+        ],
+    );
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &merge],
+    );
+    let why = refused_push(world.repo.check_push(&merge, &all).await);
+    assert!(
+        why.contains("merge commits") && why.contains(&merge),
+        "{why}"
+    );
+    let refused = world.repo.push(&url, &merge, "merged", &all, &auth).await;
+    assert!(
+        matches!(refused, Err(InspectError::Refused(_))),
+        "{refused:?}"
+    );
+    assert!(!pushed("merged"));
+
+    // A base the repository does not have is Loom's error, not a refusal.
+    let unknown = PushLimits {
+        base: "0123456789012345678901234567890123456789",
+        paths: PushPaths::Files(vec!["b.txt"]),
+    };
+    let missing = world.repo.check_push(&head, &unknown).await;
+    assert!(matches!(missing, Err(InspectError::Git(_))), "{missing:?}");
+
+    // Within the limits, the changed paths come back.
+    let changed = world.repo.check_push(&head, &all).await.expect("allowed");
+    assert_eq!(changed, ["b.txt"]);
+}
+
+// H11: Loom's commit of one folder of an export writes its files' bytes as they are, whatever the
+// export's `.gitattributes` say, and keeps every other entry of head, mode and all.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_folder_commit_keeps_the_bytes_and_every_other_entry_of_head() {
+    let world = World::new().await;
+    let run = RunId::new();
+    // Head: an executable script, attributes that would rewrite text, and the folder's files.
+    let head = {
+        let dir = world.tmp.path().join("work");
+        git(world.tmp.path(), &["clone", "-q", "src", "work"]);
+        std::fs::write(dir.join(".gitattributes"), "* text eol=crlf ident\n").expect("attrs");
+        std::fs::write(dir.join("run.sh"), "#!/bin/sh\n").expect("script");
+        std::fs::create_dir_all(dir.join("e/tickets")).expect("folder");
+        std::fs::write(dir.join("e/tickets/old.md"), "old\n").expect("old");
+        std::fs::write(dir.join("e/tickets/gone.md"), "gone\n").expect("gone");
+        std::fs::write(dir.join("e/tickets/tool.sh"), "#!/bin/sh\n").expect("tool");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["update-index", "--chmod=+x", "run.sh"]);
+        git(&dir, &["update-index", "--chmod=+x", "e/tickets/tool.sh"]);
+        git(&dir, &["commit", "-q", "-m", "head"]);
+        git(&dir, &["push", "-q", "origin", "HEAD:refs/heads/work"]);
+        git(&dir, &["rev-parse", "HEAD"])
+    };
+    git(
+        world.tmp.path(),
+        &[
+            "--git-dir",
+            "mirror.git",
+            "fetch",
+            "-q",
+            "origin",
+            "+refs/heads/*:refs/heads/*",
+        ],
+    );
+    world
+        .repo
+        .refresh_from_mirror(&world.mirror)
+        .await
+        .expect("refresh");
+    // The export: the head's files as Loom changed them, CRLF and an expanded `$Id` included.
+    let export = world.tmp.path().join("export");
+    std::fs::create_dir_all(export.join("e/tickets/new")).expect("export");
+    std::fs::write(export.join(".gitattributes"), "* text eol=crlf ident\n").expect("attrs");
+    std::fs::write(export.join("run.sh"), "changed outside the folder\n").expect("outside");
+    std::fs::write(
+        export.join("e/tickets/old.md"),
+        "old\r\nkey: X-1 $Id: kept $\n",
+    )
+    .expect("old");
+    std::fs::write(export.join("e/tickets/new/story.md"), "new\n").expect("new");
+    std::fs::write(export.join("e/tickets/tool.sh"), "#!/bin/sh\necho\n").expect("tool");
+
+    let made = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run,
+            head: &head,
+            export: &export,
+            folder: "e/tickets/",
+            message: &["feat: slice", "Loom-Run: 1"],
+            identity: Some(("Loom Test", "loom@example.test")),
+        })
+        .await
+        .expect("the commit");
+
+    let repo = world.repo.path();
+    assert_eq!(git(repo, &["rev-parse", &made_ref(run)]), made);
+    assert_eq!(git(repo, &["rev-parse", &format!("{made}^")]), head);
+    assert_eq!(
+        git(repo, &["log", "-1", "--format=%an <%ae>|%B", &made]),
+        "Loom Test <loom@example.test>|feat: slice\n\nLoom-Run: 1"
+    );
+    let shown = git_out(repo, &["show", &format!("{made}:e/tickets/old.md")]).stdout;
+    assert_eq!(shown, b"old\r\nkey: X-1 $Id: kept $\n", "bytes as written");
+    assert_eq!(
+        git(repo, &["show", &format!("{made}:e/tickets/new/story.md")]),
+        "new"
+    );
+    let changed = git(repo, &["diff", "--name-status", &head, &made]);
+    assert_eq!(
+        changed.lines().collect::<Vec<_>>(),
+        [
+            "D\te/tickets/gone.md",
+            "A\te/tickets/new/story.md",
+            "M\te/tickets/old.md",
+            "M\te/tickets/tool.sh"
+        ]
+    );
+    // A changed file keeps its executable mode; a new one is a plain file.
+    assert!(git(repo, &["ls-tree", &made, "--", "e/tickets/tool.sh"]).starts_with("100755"));
+    assert!(git(repo, &["ls-tree", &made, "--", "e/tickets/new/story.md"]).starts_with("100644"));
+    // Outside the folder every entry is head's, mode included.
+    for path in ["run.sh", ".gitattributes", "a.txt"] {
+        assert_eq!(
+            git(repo, &["ls-tree", &made, "--", path]),
+            git(repo, &["ls-tree", &head, "--", path]),
+            "{path}"
+        );
+    }
+    assert!(git(repo, &["ls-tree", &made, "--", "run.sh"]).starts_with("100755"));
+
+    // An export without the folder removes every file of it, and only those.
+    let without = world.tmp.path().join("without");
+    std::fs::create_dir_all(&without).expect("without");
+    let emptied = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run: RunId::new(),
+            head: &head,
+            export: &without,
+            folder: "e/tickets",
+            message: &["feat: slice"],
+            identity: Some(("Loom Test", "loom@example.test")),
+        })
+        .await
+        .expect("the removal");
+    assert_eq!(
+        git(
+            repo,
+            &["ls-tree", "-r", "--name-only", &emptied, "--", "e/"]
+        ),
+        ""
+    );
+    assert!(git(repo, &["ls-tree", &emptied, "--", "run.sh"]).starts_with("100755"));
+
+    // A folder as head has it makes no commit.
+    let same = world.tmp.path().join("same");
+    std::fs::create_dir_all(same.join("e/tickets")).expect("same");
+    std::fs::write(same.join("e/tickets/old.md"), "old\n").expect("old");
+    std::fs::write(same.join("e/tickets/gone.md"), "gone\n").expect("gone");
+    std::fs::write(same.join("e/tickets/tool.sh"), "#!/bin/sh\n").expect("tool");
+    let unchanged = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run: RunId::new(),
+            head: &head,
+            export: &same,
+            folder: "e/tickets",
+            message: &["feat: slice"],
+            identity: None,
+        })
+        .await
+        .expect("nothing to commit");
+    assert_eq!(unchanged, head);
+}
+
+/// A tree in `dir` that nests one subtree `width` times on each of `depth` levels: a few KiB of
+/// objects that list as `width ^ depth` files.
+fn tree_bomb(dir: &Path, width: usize, depth: usize) -> String {
+    let blob = git_in(dir, &["hash-object", "-w", "--stdin"], b"x");
+    let mut entry = ("100644", "blob", blob);
+    for _ in 0..depth {
+        let mut listing = String::new();
+        for i in 0..width {
+            let _ = writeln!(listing, "{} {} {}\tn{i}", entry.0, entry.1, entry.2);
+        }
+        let tree = git_in(dir, &["mktree"], listing.as_bytes());
+        entry = ("040000", "tree", tree);
+    }
+    entry.2
+}
+
+/// A commit in `world.src` on `parent` whose tree is `parent`'s with `tree` at `name/`.
+fn commit_with_tree(world: &World, parent: &str, name: &str, tree: &str) -> String {
+    let listing = git(&world.src, &["ls-tree", parent]);
+    let listing = format!("{listing}\n040000 tree {tree}\t{name}\n");
+    let full = git_in(&world.src, &["mktree"], listing.as_bytes());
+    git(
+        &world.src,
+        &["commit-tree", "-p", parent, "-m", name, &full],
+    )
+}
+
+// H4: every commit of the range is checked, not only the net diff: a workflow added and then
+// deleted again is still refused.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_path_added_and_removed_again_in_the_range_is_still_refused() {
+    let world = World::new().await;
+    let added = world.commit_on(&world.base, "b.txt");
+    let with_workflow = {
+        let tree = world.tree_with(&added, "x.yml");
+        git(
+            &world.src,
+            &["commit-tree", "-p", &added, "-m", "add", &tree],
+        )
+    };
+    let reverted = {
+        let tree = git(&world.src, &["rev-parse", &format!("{added}^{{tree}}")]);
+        git(
+            &world.src,
+            &["commit-tree", "-p", &with_workflow, "-m", "revert", &tree],
+        )
+    };
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &reverted],
+    );
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["b.txt"]),
+    };
+    assert_eq!(
+        git(
+            world.repo.path(),
+            &["diff", "--name-only", &world.base, &reverted]
+        ),
+        "b.txt",
+        "the net diff alone looks harmless"
+    );
+
+    let why = refused_push(world.repo.check_push(&reverted, &limits).await);
+
+    assert!(why.contains("outside") && why.contains("x.yml"), "{why}");
+}
+
+// H5: a tree bomb in a pushed range or in head's folder is refused after the first entries past
+// the bound, without listing it (it would list 20^10 paths).
+// AC: TU-05.1
+#[tokio::test]
+async fn a_tree_bomb_is_refused_by_the_push_check_and_the_folder_commit() {
+    let world = World::new().await;
+    let bomb = tree_bomb(&world.src, 20, 10);
+    let head = commit_with_tree(&world, &world.base, "tickets", &bomb);
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &head],
+    );
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Under("tickets"),
+    };
+    let started = std::time::Instant::now();
+
+    let why = refused_push(world.repo.check_push(&head, &limits).await);
+    assert!(why.contains("more than"), "{why}");
+
+    let export = world.tmp.path().join("empty-export");
+    std::fs::create_dir_all(&export).expect("export");
+    let refused = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run: RunId::new(),
+            head: &head,
+            export: &export,
+            folder: "tickets",
+            message: &["feat: slice"],
+            identity: None,
+        })
+        .await;
+    assert!(
+        matches!(&refused, Err(InspectError::Refused(why)) if why.contains("more than")),
+        "{refused:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+// H4: a path is git's, spaces and all: `design.md ` or ` design.md` is not the allowed
+// `design.md`.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_path_that_differs_from_an_allowed_one_by_spaces_is_refused() {
+    let world = World::new().await;
+    for name in ["design.md ", " design.md"] {
+        let head = world.commit_on(&world.base, name);
+        git(
+            world.repo.path(),
+            &["fetch", "-q", &world.src.to_string_lossy(), &head],
+        );
+        let limits = PushLimits {
+            base: &world.base,
+            paths: PushPaths::Files(vec!["design.md"]),
+        };
+
+        let why = refused_push(world.repo.check_push(&head, &limits).await);
+
+        assert!(why.contains(&format!(": {name}")), "{why:?}");
+    }
+}
+
+// H4: a push carries at most `MAX_RANGE_COMMITS` commits; the listing of the range stops at the
+// first commit past it.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_range_of_more_commits_than_loom_pushes_is_refused() {
+    let world = World::new().await;
+    // 1001 empty commits on the base, made in one `fast-import`.
+    let mut stream = String::new();
+    for i in 0..=loom::inspect::MAX_RANGE_COMMITS {
+        let from = if i == 0 {
+            format!("from {}\n", world.base)
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            stream,
+            "commit refs/heads/long\ncommitter T <t@x> 0 +0000\ndata 1\nc\n{from}\n"
+        );
+    }
+    git_in(&world.src, &["fast-import", "--quiet"], stream.as_bytes());
+    let tip = git(&world.src, &["rev-parse", "refs/heads/long"]);
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &tip],
+    );
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(Vec::new()),
+    };
+
+    let why = refused_push(world.repo.check_push(&tip, &limits).await);
+
+    assert!(
+        why.contains("commits") && why.contains("more than 1000"),
+        "{why}"
+    );
+}

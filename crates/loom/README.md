@@ -1,7 +1,7 @@
 # loom
 
 Loom's binary for the server and CLI, and a library (`loom::state_sync`, `loom::audit_task`).
-The binary has the `plan`, `kit`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
+The binary has the `serve`, `plan`, `kit`, `audit` and `contract` commands; with no subcommand it prints its help and exits 0.
 
 ## Library: `state_sync`
 
@@ -53,6 +53,82 @@ and 5 minutes.
   a `files` story with a run under way (a state other than `queued`) is left (R-p). Auditing a head
   again changes nothing.
 
+## `loom serve --config <file>` (P05)
+
+The server: the planning poller, the reconciler, the state sync and the audit task, all under one
+cancellation token (`serve.rs`); when one ends, all end. The start is ordered so that nothing is
+touched before the server can work: the configuration is read, a decider is required, the GitHub
+App is checked, and only then the database, the network and the containers are reached. Unix only.
+
+- **The config** (`config.rs`, one TOML file, unknown keys are errors): `project`, `data_dir`,
+  `[planning]` (`url`, `branch`), `poll_interval`, `shutdown_grace`, `state_sync_interval`,
+  `max_runs`, `[kit]`, `model`, `[identity]`, the caps per role, P03's `[run]`, `[audit]`,
+  `[decider]`, `[capture]` and `[env]`. `[env]` holds the **names** of the variables with the secrets (database
+  URL, Claude token, GitHub token, planning token); a value in a name's place is an error and is
+  never echoed. Secrets are read once at start (rotation needs a restart).
+- **The host's git** must be 2.48 or newer, and util-linux's `prlimit` must be installed: `serve`
+  checks both first and refuses to start otherwise (spec H2, H5). Debian trixie's stock git
+  (2.47) is refused, so a deployment there (P19) needs a newer git, from backports or source.
+- **The capture** (`driver/capture.rs`, decision 0058, spec §10.2): once a worker's container
+  has stopped, Loom never runs git or `gh` on its clone and never reads a file from it. The
+  capturer runs `loom kit capture` on the clone in a sandbox (`PodmanCapturer`: no network, no
+  environment, no capability, read-only root, only `/work` and `/out` mounted) and Loom reads the
+  capture folder `<data_dir>/captures/<run id>/` (bundle, logs, `capture.json`) as untrusted.
+  `[capture]` sets `image` (the worker image by default; CI uses a pinned
+  `buildpack-deps:trixie-scm` with the build's `loom` mounted, R-ad), `timeout_secs` (120),
+  `max_bundle_bytes` (1 GiB), `max_log_bytes` (16 MiB each) and `max_document_bytes` (1 MiB).
+  Every capture failure fails the run (`capture: <what>`) and uses its retry (ruling C-6). After
+  the capture the run directory is removed (unless `keep_run_dirs`); the capture lives until the
+  run's finish step is done.
+- **The inspection repositories** (`inspect/`, spec §10.3): one bare repository of Loom's per
+  GitHub repository, `<data_dir>/inspect/<owner>/<name>.git`, with fsck on and hooks, fsmonitor,
+  attributes, filters and alternates off. A run's capture bundle is copied, fetched into
+  `refs/runs/<run id>/{head,snapshot}` under a memory and time cap, and checked against its
+  manifest; host-side checks and pushes read only these refs. The verdict (`CapturedView`), the
+  refiner's and slicer's pushes (from this repository, limited by H4) and the slicer's commit
+  (H11) all work here. Fetches into one repository hold
+  its lock (`InspectRepo::lock`); a `gc` must hold it too.
+- **The mirrors fsck their history** (`fetch.fsckObjects`, spec H4): a repository whose old
+  commits have fsck errors fails its first clone. For a legitimate one, list those objects in a
+  file and point the mirror at it with `fetch.fsck.skipList` (git's own escape hatch).
+- **The decider seam** (`loom_core::decider`): every question and approval goes through the
+  `Decider` trait. P05 ships no production decider, so `serve` refuses to start without one; P11
+  brings the first. The test stand-in (`tests/support/stand_in.rs`) is for tests only (decision 0043).
+- **The loop**: `poll` reads the planning repo (its own clone, kept whole by `whole_clone`: a
+  clone a kill left half-made is cloned again), `facts` gathers the facts of a pass from the poll
+  and PostgreSQL, `reconciler` calls `loom_core::reconcile::next_steps`, and `step/` runs each
+  step in its own module (intake, review and merge of the slicing PR, start, finish of slicer,
+  refiner and implementer, PR state, block). An epic's content is its file, its `tickets.toml`
+  and the set of its stories; when Loom's slicing merge is recorded, `step/slicing_seen.rs` marks
+  the new content seen unless Jann changed the epic meanwhile.
+- **GitHub**: `github.rs` runs `gh` with `--repo` on every call, in `<data_dir>/gh` (never a
+  clone), with a cleared environment (`PATH`, `HOME`, `GH_CONFIG_DIR`, `GH_TOKEN`). The planning
+  repo's calls use the planning token (`StepDeps::gh_for`), the component repositories' the
+  workers' token.
+  `driver/` runs one worker: it prepares the clone and the planning copy (its files and their
+  hashes go into the run record, TU-05.5), starts the run, records its events, stores the run's
+  end before its verdict, and discards the run directory on any error. A restart marks open runs interrupted
+  (recorded, not counted against the item).
+- **The decider's socket** (`decider_socket.rs`, `decider_mcp.rs`): each run has a socket; the
+  `loom` binary in the worker image is the MCP shim that forwards `ask_decider` calls to it.
+  Every call is logged and stored.
+- **The planning token** reaches git through `git_auth.rs`, never through a URL or an agent's
+  environment.
+- **The rule is enforced in code** (spec §10.7): `loom-run`'s guard refuses host git under
+  `<data_dir>/runs/`, `tests/no_host_git.rs` fails on any `Command::new` outside an allowlist,
+  and `tests/steps/hostile_clone.rs` runs a story whose worker leaves a hostile clone (fsmonitor,
+  filters with `.gitattributes`, `core.hooksPath`, an include, alternates, a nested repository
+  with hooks, `gpg.program`, other program-valued keys, symlinked logs and a FIFO in
+  `.git/loom/`): captured, judged, pushed and its pull request completed, no trap writes its marker
+  on the host. Every marker is attributed: the markers folder is checked empty after each step,
+  and markers found when a capture starts fail the test. With the Podman capturer (Linux, CI) no
+  marker appears at all, the capture's included: the proof of the sandbox. With `LocalCapturer`
+  the capture is a host process and trips traps (expected; it shows they are live), and no host
+  step before or after it trips any; the sandbox is not proven there. A control test shows every
+  armed trap fires when the host runs ordinary git in such a clone.
+- **Tests**: the loop end to end with a fake Claude CLI (`tests/steps/loop_fake.rs`), the steps,
+  the driver, `serve` and the socket (Linux), and the live loop below.
+
 ## Tests
 
 `tests/crash.rs` is the crash test: a child process is aborted at every crash point (the ones in
@@ -60,6 +136,61 @@ and 5 minutes.
 the result is compared with a run without a kill. It takes about 80 to 110 seconds. Like the
 other tests that need PostgreSQL it uses `LOOM_TEST_DATABASE_URL`
 (see [`loom-store`](../loom-store/README.md)).
+
+## The worker image
+
+`images/worker/Containerfile` (spec P05 R-t) is what every run starts in: Debian trixie slim (the
+digest of P03's test image), a user whose uid is the build argument `UID`, `git`, `gh` (Debian's
+package), `curl`, `uv`, `rustup` without a toolchain (a repository's `rust-toolchain.toml`
+installs its own through the proxy), the Claude CLI by its native installer (always the latest
+release, T14; P03 records the version of every run) and `loom`, copied from the build context.
+No Podman, no Node. Build it on Linux from a folder that holds the `loom` binary of the same build
+(it must run on Debian, so build `loom` on Linux):
+
+```sh
+cargo build -p loom
+ctx=$(mktemp -d) && cp target/debug/loom "$ctx/loom"
+podman build --build-arg UID=$(id -u) -f images/worker/Containerfile -t localhost/loom-worker "$ctx"
+```
+
+`tests/worker_image.rs` builds it that way and asks every tool for `--version` (Linux with Podman,
+so on CI; the build needs the network for the installers).
+
+## The live loop test
+
+`tests/loop_live.rs` runs the story loop on GitHub (spec P05 R-u, decision 0044). It is ignored:
+it needs a Claude login, Podman, the network and the sandbox repos, and it spends usage. Run it by
+hand on Linux:
+
+```sh
+cargo nextest run -p loom --run-ignored only loop_live
+```
+
+The sandbox repos are private: `FPGSchiba/loom-sandbox-planning`
+(<https://github.com/FPGSchiba/loom-sandbox-planning>, the fixtures in
+`tests/fixtures/sandbox/planning/`) and `FPGSchiba/loom-sandbox-component`
+(<https://github.com/FPGSchiba/loom-sandbox-component>, the fixtures in
+`tests/fixtures/sandbox/component/`; the component `sandbox-review` shares it). The planning
+fixture names the component repo by `@REMOTES@/sandbox/component.git`; the test and the first
+commit resolve it to the GitHub URL.
+
+Variables it needs (names only; the values are never in a file or an argument):
+
+- `LOOM_CLAUDE_TOKEN`: the Claude sign-in token (`claude setup-token`), handed to the workers as
+  `CLAUDE_CODE_OAUTH_TOKEN`.
+- `LOOM_WORKER_GITHUB_TOKEN`: a GitHub token that can push, open and close pull requests in both
+  sandbox repos; the workers get it as `GH_TOKEN`, and the test uses it for `gh` and git.
+- `LOOM_PLANNING_TOKEN`: a GitHub token that can push to and clone the planning sandbox repo.
+- `LOOM_TEST_DATABASE_URL`: a PostgreSQL server for the throwaway database (`cargo xtask db up`
+  prints it).
+
+What it does: it closes leftover pull requests, deletes leftover `story/*` and `loom/slice-*`
+branches and restores both repos to the fixtures with a new commit on `main` (never a force push);
+builds the worker image; runs the server's reconciler in this process with the test stand-in as the
+decider and the pinned kit, one run at a time, until the story `SB-2` has its pull request and the
+`auto` epic `SB-3` is `active`; then asserts TU-05.1, 05.2, 05.3 and 05.6 on GitHub. The restore marks the backlog story `SB-4` and the review epic `SR-1` as `loom: paused` in the
+restored planning tree (the fixture itself is unchanged), so only `SB-2` and `SB-3` start worker
+runs; `SB-2`'s epic `SB-1` gets its intake first, a decider call that spends no Claude usage.
 
 ## `loom plan check <path>`
 
@@ -123,6 +254,7 @@ library code is in `loom-core`, `loom-plan` and `loom-run`, see their READMEs. E
 | `loom kit keys <dir>` | gives every new story of the planning repo at `<dir>` its key and prints `<key> <path>` per story | 0, or 2 when nothing could be assigned (nothing is written) |
 | `loom kit provision <dir> --kit <kit-dir>` | copies the kit's `BMad` runtime scripts into the planning copy `<dir>` and prints the written paths | 0, or 2 |
 | `loom kit schemas <dir>` | writes `brief.json`, `ask-decider.json` and `decider-reply.json` into the existing directory `<dir>` and prints the paths | 0, or 2 when `<dir>` can't be written |
+| `loom kit capture --out <dir> --base <sha> --branch <branch> --run <id> [--max-log-bytes <n>]` | turns the clone in the current directory into data, inside the capture sandbox: `run.bundle` (`refs/loom/head` and a `refs/loom/snapshot` of the work tree, base as prerequisite), copies of `.git/loom/*.jsonl` (regular files only, capped) and `capture.json`; prints the snapshot sha. Fails unless `HEAD` is on `<branch>` | 0, or 2 with `loom: capture: <why>` |
 
 `<role>` is `slicer`, `refiner` or `implementer`; an unknown role is a usage error (exit 2).
 

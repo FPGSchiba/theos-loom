@@ -127,7 +127,6 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
     async fn try_steps(&mut self) -> Result<StopCause, StepError> {
         self.spec.validate(&self.config)?;
         let workspace = Workspace::prepare(&self.config, self.id, &self.spec).await?;
-        let work = workspace.path().to_owned();
         let kit = Kit::prepare(&self.config, &self.spec.kit).await?;
         self.emit(RunEvent::Kit {
             repository: self.spec.kit.repository.clone(),
@@ -137,14 +136,14 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         .await;
         let ctx = LaunchContext {
             run: self.id,
-            workspace: work,
+            workspace,
             kit: kit.path().to_owned(),
             env: self.config.credentials.clone(),
             vars: self.spec.env.clone(),
             mounts: self.spec.mounts.clone(),
         };
         self.launching = true;
-        let mut session = self.launcher.start(&ctx).await?;
+        let mut session = self.launcher.start(ctx).await?;
         let started = Instant::now();
         let image = session.image_id();
         if let Some(extra) = session.take_events() {

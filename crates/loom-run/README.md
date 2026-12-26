@@ -156,6 +156,51 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
   with no `:` or `,` in it; `container` is an absolute path without `..`, `:`, `,` or `\`. The
   local launcher ignores them.
 
+## What P05 added
+
+- The guard (decision 0058, spec §10.7 point 2, H7): `Runner::new` registers `<data_dir>/runs` as
+  the runs root, and every git `loom_run::git` builds (all entries: `run*`, `command`,
+  `capped_command`, the blocking ones) is refused with `GitError::WorkerClone` when its working
+  directory, any argument (`-C`, `--git-dir`, `--work-tree`, `include.path=`, a positional path, a
+  `file://` URL) or an explicit `GIT_*` variable resolves under it (`clone_guard`: canonicalised,
+  symlinks and `..` resolved). Git starts with a cleared environment and an allowlist (`git_env`:
+  no `GIT_DIR`, `GIT_CONFIG_*`, ...; nor `SSH_AUTH_SOCK` or `GIT_SSH_COMMAND`, so git over SSH
+  with an agent doesn't work from Loom, while HTTPS with `GitAuth`'s explicit credential is
+  unaffected). `jsonl`'s readers refuse the same root. `UnstartedClone` is checked too, but may name
+  its own run directory, before the start. Relative words also resolve against every `-C` step. A
+  word a worker influences (a branch name, a path) that holds an absolute path under the runs root
+  makes that call fail loudly with `GitError::WorkerClone`; it is never run. `crates/loom/tests/no_host_git.rs` fails on any
+  `Command::new` in production code (parsed with `syn`, test code dropped by its `cfg`) outside a
+  short allowlist of modules.
+- `decider_log`: the run's log of decider calls (`append`, `read`, `answered`), which the refiner's
+  check reads to count answered questions. It and the dispatch log are read through `jsonl`, which
+  opens only a regular file (no symlink, FIFO or device) and reads at most 16 MiB: the logs are in
+  the worker's clone, and are read inside the container or from a capture, never from the clone on
+  the host. `clone_hooks` writes the `commit-msg` hook that adds the `Loom-Story` and `Loom-Run` trailers.
+- The clone before and after its start (decision 0058, spec §10.7): `Workspace::prepare` returns
+  an `UnstartedClone`, Loom's own; the setup before the start (P03's branch switch, the hook, the
+  base commit) runs through `UnstartedClone::git`. A launcher calls `start()`, which leaves a
+  `WorkerClone`: no path, no `Deref`, no git outside this crate (compile-fail doc tests); the
+  session hands it on (`Session::worker_clone`) for the capture.
+- `capture`: `PodmanCapturer` (Linux) runs `loom kit capture` on a `WorkerClone` in a container
+  with no network, environment or capability, a read-only root, process, memory and file caps,
+  and only `/work` and `/out` mounted (`nosuid,nodev,noexec`); `LocalCapturer` runs the same
+  command as a process. `capture::read` reads the capture folder as untrusted: its total size
+  first, then every file through `openat2` without following a link. The capture tests run both capturers
+  (`crates/loom/tests/capture.rs`; Podman with the pinned image of
+  `crates/loom/tests/support/capture_image.rs`); the hostile-clone test
+  (`crates/loom/tests/steps/hostile_clone.rs`) proves end to end that nothing of a worker's clone
+  runs on the host, with the cases the removed `clone_git` tests covered (fsmonitor, filters,
+  signing, hooks, unknown program-valued keys, includes, alternates).
+- Checks: the refiner's check also needs a `Decisions during refinement` section that matches the
+  decider's answers and a `What exists` section (decision 0048) (`check/refiner/`); `check::gh` and
+  `check::git` take the pull-request and clone views the loop needs.
+- Hooks: `post_tool_use` records the dispatch of the Agent tool; the dispatch log and `answers`
+  (`latest_builder_check`) carry the builder check the stand-in answers from. The test stand-in
+  decider itself is in `crates/loom/tests/support/stand_in.rs` (tests only; production has none
+  until P11).
+- The kit pin: `tests/fixtures/kit.toml` pins `kit-v1.2.0` of the fork.
+
 ## Configuration
 
 `RunConfig`, from TOML (unknown keys are an error):

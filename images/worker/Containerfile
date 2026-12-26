@@ -1,0 +1,32 @@
+# The worker image (P05 R-t): what every Loom run starts in.
+#
+# Base: P03's test image (Debian trixie slim, pinned by the digest of its multi-arch index).
+# Tools: git, gh (Debian's package; git's credential helper for github.com), curl, gcc and
+# libc6-dev (the C linker `cc` that cargo needs), uv and rustup (no toolchain: a repository's
+# rust-toolchain.toml installs its own through the proxy), the Claude CLI by its native installer
+# (always the latest release, T14; P03 records the version of every run) and the `loom` binary of
+# the same build, copied in from the build context. No Podman, no Node.
+#
+# Pins: the base by digest, uv by version. rustup is not pinned (a repository's rust-toolchain.toml
+# pins its toolchain) and neither is the Claude CLI (T14: the latest).
+#
+# Build (the context is a folder that holds the `loom` binary; see crates/loom/README.md):
+#   podman build --build-arg UID=$(id -u) -f images/worker/Containerfile -t localhost/loom-worker <context>
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG UID=1000
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bash ca-certificates curl gcc gh git libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+# The worker's pushes authenticate the standard way (spec H12): git asks gh, which answers from
+# GH_TOKEN at push time. The capture container gets no token, so there the helper has nothing.
+RUN git config --system credential.https://github.com.helper '!gh auth git-credential'
+# The run starts with --userns=keep-id: the user's uid is the host user's (P03 R-n).
+RUN useradd --create-home --uid ${UID} --shell /bin/bash loom
+COPY --chmod=0755 loom /usr/local/bin/loom
+USER loom
+ENV HOME=/home/loom
+ENV PATH=/home/loom/.local/bin:/home/loom/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN curl -fsSL https://claude.ai/install.sh | bash
+RUN curl -LsSf https://astral.sh/uv/0.14.0/install.sh | env UV_NO_MODIFY_PATH=1 UV_UNMANAGED_INSTALL=/home/loom/.local/bin sh
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+    | sh -s -- -y --default-toolchain none --profile minimal --no-modify-path

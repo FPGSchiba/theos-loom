@@ -51,6 +51,20 @@ pub enum GateError {
     /// A component name that is not one folder name.
     #[error("`{0}` is not a component name usable as a folder")]
     BadComponent(String),
+    /// A file is bigger than [`crate::repo::MAX_READ_BYTES`], the most a single read takes; it was
+    /// not read.
+    #[error("`{path}` holds {size} bytes, more than the {cap} bytes a read takes")]
+    FileTooLarge {
+        /// The file, repo-relative.
+        path: String,
+        /// Its size.
+        size: u64,
+        /// The cap.
+        cap: u64,
+    },
+    /// A tree to export holds more bytes or files than its caps allow; nothing was written.
+    #[error("the tree is too large to export: {0}")]
+    TooLarge(String),
 }
 
 /// A `.loom/` file that is missing or does not meet its format: it names the file, and the key or

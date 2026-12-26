@@ -1,0 +1,117 @@
+//! The script of a run (`FAKE_CLAUDE_SCRIPT`): a JSON file, so a test changes it between runs.
+//!
+//! ```json
+//! {"fail": false, "skip": ["design_approval"], "builder_check": "Nothing important left."}
+//! ```
+//!
+//! `fail_first` makes the first runs of a role fail, by role name: `{"fail_first": {"refiner": 1}}`
+//! fails the refiner's first run and lets its second pass. `fail_after_first` does the same, but
+//! the run does all its work first (an implementer pushes and opens its pull request) and fails
+//! at its end. The runs are counted in files beside the script, so a test needs no change of the
+//! script between runs.
+//!
+//! `break_clone_first` does the same for a worker that leaves its clone detached from the story
+//! branch after its work, so that the capture of the clone fails (and the run still completes).
+//!
+//! `hostile` leaves the clone armed after the work with every way into whoever runs git in it
+//! next (see `hostile.rs`): `{"hostile": {"markers": "<dir>", "borrowed": "<objects dir>",
+//! "secret_log": "<file>"}}`. Every trap writes a marker file into `markers` when it runs.
+//!
+//! `commit_files` writes files (clone-relative path to text) after the role's work and commits
+//! them: a worker that changes more than its role should.
+//!
+//! Steps a role can skip, by name: refiner `question`, `builder_check`, `design_approval`,
+//! `plan_approval`, `commit`; implementer `tests`, `dispatches`, `commit`, `push`, `pr`;
+//! slicer `stories`, `commit`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+/// What a test tells the fake to do.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Script {
+    /// Exit 1 before doing anything.
+    pub fail: bool,
+    /// The steps to leave out.
+    pub skip: Vec<String>,
+    /// How many of the first runs of a role fail, by role name.
+    pub fail_first: BTreeMap<String, u32>,
+    /// How many of the first runs of a role fail after doing their work, by role name.
+    pub fail_after_first: BTreeMap<String, u32>,
+    /// How many of the first runs of a role leave their clone off the story branch at the end.
+    pub break_clone_first: BTreeMap<String, u32>,
+    /// Files the run writes and commits after its work, by clone-relative path.
+    pub commit_files: BTreeMap<String, String>,
+    /// The final answer of the refiner's builder check; the stand-in approves a design whose
+    /// check says "nothing important left" (the default).
+    pub builder_check: Option<String>,
+    /// The branch the pull request goes into; `main` by default.
+    pub base: Option<String>,
+    /// Leave the clone hostile after the work.
+    pub hostile: Option<Hostile>,
+}
+
+/// Where a hostile clone's traps point (all on the host, outside the clone).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hostile {
+    /// The folder every trap writes its marker file into.
+    pub markers: PathBuf,
+    /// The object folder of another repository, for `objects/info/alternates`.
+    pub borrowed: PathBuf,
+    /// A file the clone's skills log links to.
+    pub secret_log: PathBuf,
+}
+
+impl Script {
+    /// The script `FAKE_CLAUDE_SCRIPT` names; the happy path when it is not set.
+    pub fn load() -> Result<Self, String> {
+        let Ok(path) = std::env::var("FAKE_CLAUDE_SCRIPT") else {
+            return Ok(Self::default());
+        };
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Whether this run of `role` is one of the first it fails: counts the run in a file beside
+    /// the script (`FAKE_CLAUDE_SCRIPT` + `.runs-<role>`).
+    pub fn fails_first(&self, role: &str) -> Result<bool, String> {
+        counted(&self.fail_first, role, "runs")
+    }
+
+    /// Whether this run of `role` is one of the first that fail after their work: counted like
+    /// [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.late-<role>`.
+    pub fn fails_after_first(&self, role: &str) -> Result<bool, String> {
+        counted(&self.fail_after_first, role, "late")
+    }
+
+    /// Whether this run of `role` is one of the first that leave their clone off the story branch:
+    /// counted like [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.broken-<role>`.
+    pub fn breaks_clone_first(&self, role: &str) -> Result<bool, String> {
+        counted(&self.break_clone_first, role, "broken")
+    }
+
+    /// Whether the run does the step `name`.
+    pub fn does(&self, name: &str) -> bool {
+        !self.skip.iter().any(|s| s == name)
+    }
+}
+
+/// Counts this run of `role` in the file `FAKE_CLAUDE_SCRIPT` + `.<what>-<role>`; whether it is one
+/// of the first `counts[role]`.
+fn counted(counts: &BTreeMap<String, u32>, role: &str, what: &str) -> Result<bool, String> {
+    let (Some(&wanted), Ok(script)) = (counts.get(role), std::env::var("FAKE_CLAUDE_SCRIPT"))
+    else {
+        return Ok(false);
+    };
+    let counter = format!("{script}.{what}-{role}");
+    let before: u32 = std::fs::read_to_string(&counter)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    std::fs::write(&counter, (before + 1).to_string()).map_err(|e| format!("{counter}: {e}"))?;
+    Ok(before < wanted)
+}

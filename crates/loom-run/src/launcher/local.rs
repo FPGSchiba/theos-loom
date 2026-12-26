@@ -1,6 +1,7 @@
 //! The local-process launcher: runs the CLI as a child process on this machine (R-p). Used by
 //! the tests on every platform, and for debugging without containers.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -9,6 +10,7 @@ use tokio::process::Command;
 
 use super::child::Children;
 use super::{BoxFuture, Exec, LaunchContext, LaunchError, Launcher, Session};
+use crate::worker_clone::WorkerClone;
 
 /// Runs `program` as a local process, in the run's clone, with `KIT_DIR` set to the kit.
 ///
@@ -58,12 +60,14 @@ impl Launcher for LocalLauncher {
 
     fn start(
         &self,
-        ctx: &LaunchContext,
+        ctx: LaunchContext,
     ) -> impl Future<Output = Result<Box<dyn Session>, LaunchError>> + Send {
         let session: Box<dyn Session> = Box::new(LocalSession {
             program: self.program.clone(),
             env: self.env.clone(),
-            ctx: ctx.clone(),
+            work: ctx.workspace.start(),
+            kit: ctx.kit,
+            vars: ctx.vars,
             children: Children::new(),
         });
         // Nothing to wait for: a local session is just its settings.
@@ -75,7 +79,9 @@ impl Launcher for LocalLauncher {
 struct LocalSession {
     program: PathBuf,
     env: Vec<(String, String)>,
-    ctx: LaunchContext,
+    work: WorkerClone,
+    kit: PathBuf,
+    vars: BTreeMap<String, String>,
     children: Children,
 }
 
@@ -84,9 +90,9 @@ impl LocalSession {
         let mut command = Command::new(&self.program);
         command
             .args(args)
-            .current_dir(&self.ctx.workspace)
-            .envs(&self.ctx.vars)
-            .env("KIT_DIR", &self.ctx.kit)
+            .current_dir(self.work.mount_source())
+            .envs(&self.vars)
+            .env("KIT_DIR", &self.kit)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         let program = self.program.display().to_string();
         self.children.spawn(command, &program, stdin)
@@ -107,12 +113,16 @@ impl Session for LocalSession {
         Box::pin(self.children.stop())
     }
 
+    fn worker_clone(&self) -> &WorkerClone {
+        &self.work
+    }
+
     fn image_id(&self) -> Option<String> {
         None
     }
 
     fn kit_dir(&self) -> String {
-        self.ctx.kit.display().to_string()
+        self.kit.display().to_string()
     }
 }
 

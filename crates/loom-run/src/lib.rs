@@ -1,18 +1,24 @@
 //! `loom-run`: containers, worktrees and Claude Code runs.
 
 pub mod caps;
+pub mod capture;
 pub mod check;
 pub mod chunks;
+mod clone_guard;
+pub mod clone_hooks;
 pub mod config;
 mod deadline;
+pub mod decider_log;
 pub mod dispatch;
 pub mod egress;
 pub mod git;
+mod git_env;
 pub mod hook;
 mod ident;
+pub mod jsonl;
 pub mod kit;
 pub mod launcher;
-mod locks;
+pub mod locks;
 #[cfg(target_os = "linux")]
 pub mod podman;
 pub mod prices;
@@ -23,4 +29,7 @@ mod remove;
 pub mod runner;
 pub mod stream;
 pub mod usage;
+mod worker_clone;
 pub mod workspace;
+
+pub use worker_clone::{UnstartedClone, WorkerClone};

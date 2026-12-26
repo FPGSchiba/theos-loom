@@ -7,8 +7,11 @@ mod error;
 mod migrate;
 mod price_list;
 mod raw_stream;
+pub mod runs;
+pub mod seen;
 pub mod state;
 pub mod testing;
+pub mod verdicts;
 
 pub use error::StoreError;
 pub use migrate::migrate;

@@ -8,12 +8,14 @@ mod epic;
 mod illegal;
 mod item;
 mod story;
+mod target;
 
 pub use cause::{Actor, Cause};
 pub use epic::{EpicStatus, EpicWork};
 pub use illegal::IllegalTransition;
 pub use item::{ItemKind, ItemRef, ItemSnapshot, ItemStatus};
 pub use story::{StoryStatus, StoryWork};
+pub use target::Target;
 
 /// Lifecycle state of an epic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

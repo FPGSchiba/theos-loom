@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use lines::fake_line;
 use loom_core::run::{RunEvent, RunId, StopCause};
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, PodmanLauncher};
+use loom_run::workspace::Workspace;
 use podman::{assert_nothing_left, containers, launcher, podman, podman_config};
 use serde_json::Value;
 use world::{World, ended};
@@ -122,16 +123,26 @@ async fn a_podman_that_is_not_rootless_is_refused() {
     );
     let mut config = podman_config(&tmp.path().join("data"));
     config.podman = stand_in.display().to_string();
+    let repo = tmp.path().join("repo");
+    support::make_repo(&repo, &[("a.txt", "a")]);
+    let kit = loom_run::config::KitRef {
+        repository: repo.display().to_string(),
+        version: "main".to_owned(),
+    };
+    let run = RunId::new();
+    let workspace = Workspace::prepare(&config, run, &support::spec(&repo, "story/x", kit))
+        .await
+        .expect("the clone");
     let ctx = LaunchContext {
-        run: RunId::new(),
-        workspace: tmp.path().to_owned(),
+        run,
+        workspace,
         kit: tmp.path().to_owned(),
         env: Vec::new(),
         vars: BTreeMap::default(),
         mounts: Vec::new(),
     };
 
-    let result = PodmanLauncher::new(&config).start(&ctx).await;
+    let result = PodmanLauncher::new(&config).start(ctx).await;
 
     assert!(
         matches!(result, Err(LaunchError::NotRootless)),

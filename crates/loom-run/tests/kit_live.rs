@@ -220,7 +220,8 @@ fn component_remote(tmp: &Path, extra: &[(String, String)]) -> PathBuf {
 fn brief(role: Role) -> Brief {
     let root = manifest_dir().join("../loom-plan/tests/fixtures/valid");
     let repo = loom_plan::read(&root).expect("read the sandbox planning repo");
-    for_story(&repo, STORY, role).expect("the brief")
+    let run = RunId::new();
+    for_story(&repo, STORY, role, run, vec![run]).expect("the brief")
 }
 
 /// The criteria of the brief as a markdown list, verbatim.
@@ -484,7 +485,8 @@ async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
         "the stub decider logged no call"
     );
     // The check on the clone.
-    let report = loom_run::check::run(Role::Refiner, &brief, &left.work).expect("the check runs");
+    let report =
+        loom_run::check::run(Role::Refiner, &brief, &left.work, None).expect("the check runs");
     assert!(
         report.failures.is_empty(),
         "the refiner check failed: {:?}",

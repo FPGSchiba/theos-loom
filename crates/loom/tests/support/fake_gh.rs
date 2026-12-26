@@ -1,0 +1,121 @@
+//! A fake `gh` CLI for `loom`'s tests (spec R-f, R-n, R-o, R-p). Test tooling, not shipped code.
+//!
+//! Cargo builds it as the example `fake_gh` (see `crates/loom/Cargo.toml`); tests start it through
+//! `Gh::with_program`. It does nothing but record and serve:
+//!
+//! - **Call log**: when `FAKE_GH_LOG` names a file, each call appends one JSON line
+//!   `{"argv": [..], "cwd": "<dir>", "env_keys": [..], "gh_token": "<value>"|null,
+//!   "home": "<dir>"|null, "gh_config_dir": "<dir>"|null}`. `argv` excludes the program name;
+//!   `env_keys` are the sorted names of every variable of its environment (never their values);
+//!   `gh_token`, `home` and `gh_config_dir` are the values of `GH_TOKEN`, `HOME` and
+//!   `GH_CONFIG_DIR`.
+//! - **PR state**: when `FAKE_GH_STATE` names a file, it holds one JSON object that maps a PR
+//!   number as a string, a branch name (`pr view story/ED-1`) or `"current"` (the PR of the
+//!   checked-out branch) to what
+//!   `gh pr view --json number,state,title,body,headRefName,headRefOid,baseRefName` prints. The
+//!   `pr view [<number>]` command prints that entry; with no entry it prints
+//!   `no pull requests found for branch` to stderr and exits 1.
+//! - `pr create` prints `https://github.com/o/r/pull/<n>` with `n` = `FAKE_GH_CREATE_NUMBER`
+//!   (default 42), as `gh` does.
+//! - Every other command (`pr edit`, `pr close`, `pr merge`, ...) exits 0 silently.
+//! - **Remote mode**: when the file `<FAKE_GH_STATE>.remote` exists, pull requests are real:
+//!   `pr create`, `pr merge --squash`, `pr close` and `pr edit` change the state file and a local
+//!   bare remote (see `fake_gh_remote.rs`). With `--repo <owner/name>` and `FAKE_GH_REMOTES` set,
+//!   the remote is `<FAKE_GH_REMOTES>/<owner>/<name>.git`; without, the `origin` of the directory
+//!   the command ran in (the worker's own `gh` in its clone).
+//! - `FAKE_GH_FAIL=1` makes every command exit 1 after printing `fake gh failure` and the value of
+//!   `GH_TOKEN` to stderr (to prove the caller scrubs it).
+
+use std::io::Write;
+use std::process::ExitCode;
+
+#[path = "fake_gh_remote.rs"]
+mod remote;
+
+use serde_json::{Value, json};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    record(&args);
+    if std::env::var("FAKE_GH_FAIL").is_ok_and(|v| v == "1") {
+        let token = std::env::var("GH_TOKEN").unwrap_or_default();
+        return fail(&format!("fake gh failure {token}"));
+    }
+    if let Some(done) = remote::handle(&args) {
+        return match done {
+            Ok(Some(printed)) => out(&printed),
+            Ok(None) => ExitCode::SUCCESS,
+            Err(message) => remote::failed(&message),
+        };
+    }
+    match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
+        (Some("pr"), Some("view")) => view(&args),
+        (Some("pr"), Some("create")) => {
+            let n = std::env::var("FAKE_GH_CREATE_NUMBER").unwrap_or_else(|_| "42".into());
+            out(&format!("https://github.com/o/r/pull/{n}"))
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+fn record(args: &[String]) {
+    let Ok(path) = std::env::var("FAKE_GH_LOG") else {
+        return;
+    };
+    // Under coverage the fake is an instrumented binary: LLVM's profile runtime sets
+    // `__LLVM_PROFILE_RT_*` in this process itself before `main`, so it is no variable the caller
+    // passed. Every other key is recorded as received.
+    let mut keys: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .filter(|k| !k.starts_with("__LLVM_PROFILE_RT_"))
+        .collect();
+    keys.sort();
+    let line = json!({
+        "argv": args,
+        "cwd": std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+        "env_keys": keys,
+        "gh_token": std::env::var("GH_TOKEN").ok(),
+        "home": std::env::var("HOME").ok(),
+        "gh_config_dir": std::env::var("GH_CONFIG_DIR").ok(),
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        // Nothing more can be done when the log is gone.
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn out(text: &str) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    // Nothing more can be done when stdout is gone.
+    let _ = writeln!(stdout, "{text}");
+    ExitCode::SUCCESS
+}
+
+fn fail(message: &str) -> ExitCode {
+    // Nothing more can be done when stderr is gone.
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+    ExitCode::from(1)
+}
+
+fn view(args: &[String]) -> ExitCode {
+    let key = args
+        .get(2)
+        .filter(|a| !a.starts_with('-'))
+        .map_or("current", String::as_str);
+    let state: Value = std::env::var("FAKE_GH_STATE")
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    match state.get(key) {
+        Some(pr) => out(&pr.to_string()),
+        None => fail("no pull requests found for branch"),
+    }
+}

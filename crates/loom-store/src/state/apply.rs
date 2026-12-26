@@ -1,10 +1,10 @@
 //! Applying one move in one transaction (spec P02 §5.4).
 
-use loom_core::state::{EpicStatus, IllegalTransition, ItemKind, ItemRef, ItemStatus, StoryStatus};
+use loom_core::state::{ItemRef, ItemStatus};
 use sqlx::{Postgres, Transaction};
 
 use super::rows::{CURRENT_COLUMNS, CurrentRow, EVENT_COLUMNS, EventRow, name_of};
-use super::{MoveRequest, StateStore, StoredEvent, Target};
+use super::{MoveRequest, StateStore, StoredEvent};
 use crate::StoreError;
 
 const SEQ_CONSTRAINT: &str = "state_events_seq_key";
@@ -31,42 +31,6 @@ fn insert_error(error: sqlx::Error, request: &MoveRequest) -> StoreError {
         }
     }
     StoreError::Database(error)
-}
-
-impl Target {
-    fn kind(self) -> ItemKind {
-        match self {
-            Self::Epic(_) => ItemKind::Epic,
-            Self::Story(_) => ItemKind::Story,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Epic(s) => s.name(),
-            Self::Story(s) => s.name(),
-        }
-    }
-
-    /// The status after the move, from the current one.
-    pub(super) fn next(self, current: Option<ItemStatus>) -> Result<ItemStatus, IllegalTransition> {
-        Ok(match self {
-            Self::Epic(to) => {
-                let from = match current {
-                    Some(ItemStatus::Epic(s)) => Some(s),
-                    _ => None,
-                };
-                ItemStatus::Epic(EpicStatus::next(from, to)?)
-            }
-            Self::Story(to) => {
-                let from = match current {
-                    Some(ItemStatus::Story(s)) => Some(s),
-                    _ => None,
-                };
-                ItemStatus::Story(StoryStatus::next(from, to)?)
-            }
-        })
-    }
 }
 
 type Tx<'a> = Transaction<'a, Postgres>;

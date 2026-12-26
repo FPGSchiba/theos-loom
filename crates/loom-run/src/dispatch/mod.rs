@@ -1,19 +1,21 @@
 //! Subagent dispatches in the implementer role (spec R-u).
 //!
-//! The controller of subagent-driven-development fills one of four superpowers prompt templates
+//! The controller of subagent-driven-development fills one of superpowers prompt templates
 //! for every subagent it starts. [`classify`] tells which one a prompt was built from, by its
 //! opening phrase, read from the kit's own copy of the templates ([`Openings`]); [`append`] and [`read`]
 //! keep the log of every start, allowed or denied, which the stop check and the hook share.
 //! The skills log ([`record_skill`], [`sdd_loaded`]) holds that the worker loaded the kit's
 //! `subagent-driven-development`; before that every start is denied (decision 0040).
+//! The [`answers`] of builder-check subagents go in the same log file (spec R-k).
 
+pub mod answers;
 mod log;
 mod openings;
 mod skills;
 
 use serde::{Deserialize, Serialize};
 
-pub use log::{Entry, append, read};
+pub use log::{Entry, append, entries, read};
 pub(crate) use log::{git_dir, top_level};
 pub use openings::{DispatchError, Openings};
 pub use skills::{SDD_SKILL, SkillEntry, is_sdd, record as record_skill, sdd_loaded};
@@ -30,7 +32,9 @@ pub enum Template {
     ReReview,
     /// `requesting-code-review/code-reviewer.md`: the whole-branch final reviewer.
     FinalReviewer,
-    /// A prompt that was built from none of the four.
+    /// `brainstorming/builder-check-prompt.md`: the refiner's fresh-subagent check of a design.
+    BuilderCheck,
+    /// A prompt that was built from none of the five.
     Other,
 }
 
@@ -48,6 +52,7 @@ pub fn classify(prompt: &str, openings: &Openings) -> Template {
         Template::TaskImplementer,
         Template::TaskReviewer,
         Template::ReReview,
+        Template::BuilderCheck,
     ]
     .into_iter()
     .find(|&template| {

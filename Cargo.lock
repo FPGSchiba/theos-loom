@@ -1612,8 +1612,12 @@ dependencies = [
  "loom-plan",
  "loom-run",
  "loom-store",
+ "rmcp",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
+ "syn 2.0.119",
  "tempfile",
  "thiserror",
  "time",
@@ -1701,6 +1705,7 @@ dependencies = [
  "loom-core",
  "loom-plan",
  "loom-store",
+ "pulldown-cmark",
  "rmcp",
  "rustix",
  "rustls",
@@ -1716,6 +1721,7 @@ dependencies = [
  "toml",
  "tracing",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -2424,6 +2430,7 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "tracing",
  "unicode-general-category",
@@ -2572,6 +2579,7 @@ dependencies = [
  "schemars_derive",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

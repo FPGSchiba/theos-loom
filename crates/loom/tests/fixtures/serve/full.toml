@@ -1,0 +1,60 @@
+# Every key of the server's configuration (spec P05 R-r).
+project = "shop"
+data_dir = "@DATA_DIR@"
+poll_interval_secs = 120
+shutdown_grace_secs = 45
+state_sync_interval_secs = 15
+max_runs = 3
+model = "claude-sonnet-4-5"
+
+[planning]
+url = "@PLANNING_URL@"
+branch = "trunk"
+
+[kit]
+repository = "https://github.com/example/kit.git"
+version = "kit-v1.2.0"
+
+[identity]
+name = "Loom"
+email = "loom@example.test"
+
+[caps.refiner]
+input_tokens = 1000
+spend_usd = 2.5
+wall_time_secs = 600
+
+[caps.implementer]
+output_tokens = 5000
+
+[caps.slicer]
+cache_read_tokens = 7
+
+[run]
+image = "ghcr.io/example/worker:1"
+proxy_image = "docker.io/example/squid@sha256:abc"
+podman = "/usr/bin/podman"
+egress_network = "loom-net"
+blocked_ranges = ["198.51.100.0/24"]
+credentials = ["EXTRA_TOKEN"]
+keep_run_dirs = true
+
+[audit]
+nightly_at = "04:30"
+paused_poll_secs = 90
+
+[env]
+database_url = "SHOP_DATABASE_URL"
+claude_token = "SHOP_CLAUDE_TOKEN"
+github_token = "SHOP_WORKER_GITHUB_TOKEN"
+planning_token = "SHOP_PLANNING_TOKEN"
+
+[capture]
+timeout_secs = 90
+max_bundle_bytes = 2048
+max_log_bytes = 512
+max_document_bytes = 256
+image = "ghcr.io/example/worker:2"
+
+[decider]
+kind = "future"

@@ -14,8 +14,8 @@ use loom_core::kit::Role;
 
 use super::input::{HookInput, read_brief};
 use super::output::block;
-use super::{HookEnv, HookOutput};
-use crate::check;
+use super::{EndCheck, HookEnv, HookOutput};
+use crate::check::{self, RepoView};
 use crate::dispatch::git_dir;
 
 /// After this many blocks the hook lets the run end.
@@ -26,6 +26,7 @@ pub(super) fn run(
     env: &HookEnv,
     input: &Result<HookInput, String>,
     work: &Path,
+    end_check: EndCheck<'_>,
 ) -> HookOutput {
     let active = input.as_ref().is_ok_and(HookInput::stop_hook_active);
     let counter = git_dir(work).map(|dir| dir.join("loom").join("stop-blocks"));
@@ -36,7 +37,7 @@ pub(super) fn run(
     if blocks >= MAX_BLOCKS {
         return HookOutput::empty();
     }
-    let Some(reason) = failures(role, env, input, work) else {
+    let Some(reason) = failures(role, env, input, work, end_check) else {
         return HookOutput::empty();
     };
     let saved = counter
@@ -61,6 +62,7 @@ fn failures(
     env: &HookEnv,
     input: &Result<HookInput, String>,
     work: &Path,
+    end_check: EndCheck<'_>,
 ) -> Option<String> {
     if let Err(e) = input {
         return Some(e.clone());
@@ -84,9 +86,11 @@ fn failures(
                     .epic
                     .as_deref()
                     .ok_or_else(|| "the slicer brief has no epic".to_owned())?;
-                let new = check::new_paths(&dir)
-                    .map_err(|e| e.to_string())?
-                    .map_err(|why| format!("cannot tell which stories are new: {why}"))?;
+                let view = check::CloneView::new(&dir);
+                let base = view.base().map_err(|e| e.to_string())?.ok_or_else(|| {
+                    format!("cannot tell which stories are new: {}", check::NO_BASE)
+                })?;
+                let new = view.added_paths(&base).map_err(|e| e.to_string())?;
                 let repo = loom_plan::read(&dir).map_err(|e| e.to_string())?;
                 // An epic that is not in the repo has no stories; `assign_only` names it.
                 let to_key = check::slicer_stories(&repo, epic, &new)
@@ -98,17 +102,13 @@ fn failures(
             return Some(format!("cannot give the new stories their keys: {e}"));
         }
     }
-    match check::run(role, &brief, work) {
-        Ok(report) if report.failures.is_empty() => None,
-        Ok(report) => Some(
-            report
-                .failures
-                .into_iter()
-                .map(|f| f.what)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ),
-        Err(e) => Some(e.to_string()),
+    match end_check(role, &brief, work) {
+        Ok(failures) if failures.is_empty() => None,
+        Ok(failures) => Some(failures.join(
+            "
+",
+        )),
+        Err(e) => Some(e),
     }
 }
 

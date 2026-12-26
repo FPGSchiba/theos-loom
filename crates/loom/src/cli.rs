@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use loom_core::kit::Role;
+use loom_core::run::RunId;
 
 /// Loom: the server and CLI.
 #[derive(Debug, Parser)]
@@ -29,6 +30,17 @@ pub enum Command {
     /// The workflow kit's commands: hooks, end-of-run checks, keys, provisioning, schemas.
     #[command(subcommand)]
     Kit(KitCommand),
+    /// Run the server: the planning poller, the reconciler, the state sync and the audit task.
+    /// Unix only; it refuses to start without a decider (P11) or the GitHub App.
+    Serve(ServeArgs),
+}
+
+/// The arguments of `loom serve`. The secrets are read from the variables the file names.
+#[derive(Debug, Clone, Args)]
+pub struct ServeArgs {
+    /// The configuration file (TOML).
+    #[arg(long)]
+    pub config: PathBuf,
 }
 
 /// The arguments of `loom audit`. The Loom GitHub App comes from `LOOM_GITHUB_APP_ID` and
@@ -77,6 +89,8 @@ pub enum HookEvent {
     SessionStart,
     /// A tool is about to run.
     PreToolUse,
+    /// A tool has run.
+    PostToolUse,
     /// The agent wants to stop.
     Stop,
 }
@@ -101,6 +115,10 @@ pub enum KitCommand {
         /// The work tree.
         #[arg(long)]
         work: PathBuf,
+        /// The number of questions the decider answered (the refiner's decisions section must
+        /// list that many); counted in the work tree's ask-decider log when not given.
+        #[arg(long)]
+        answered: Option<usize>,
     },
     /// Assign keys to the new stories of a planning repo and print `<key> <path>` for each.
     Keys {
@@ -122,6 +140,38 @@ pub enum KitCommand {
     Schemas {
         /// The directory to write into; it must exist.
         dir: PathBuf,
+    },
+    /// Serve the `ask_decider` MCP tool on stdio, forwarding each call over the run's socket.
+    /// Linux only.
+    Decider {
+        /// The run's decider socket.
+        #[arg(long)]
+        socket: PathBuf,
+        /// The ask-decider log every call is appended to.
+        #[arg(long)]
+        log: PathBuf,
+        /// The most bytes of a document sent with an approval; a bigger one is an error reply.
+        #[arg(long, default_value_t = loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES)]
+        max_document_bytes: u64,
+    },
+    /// Turn the clone in the current directory into data: a git bundle with its `HEAD` and a
+    /// snapshot of its work tree, copies of the kit's logs and a manifest. Runs in the sandbox.
+    Capture {
+        /// The folder to write `run.bundle`, `logs/` and `capture.json` into; it must exist.
+        #[arg(long)]
+        out: PathBuf,
+        /// The base commit: the bundle's prerequisite; it must be an ancestor of `HEAD`.
+        #[arg(long)]
+        base: String,
+        /// The branch `HEAD` must be on.
+        #[arg(long)]
+        branch: String,
+        /// The run's id, for the manifest.
+        #[arg(long)]
+        run: RunId,
+        /// The most each log copied may hold, in bytes.
+        #[arg(long, default_value_t = 16 * 1024 * 1024)]
+        max_log_bytes: u64,
     },
 }
 
@@ -159,6 +209,14 @@ mod tests {
     }
 
     #[test]
+    fn parses_serve_with_its_config() -> TestResult {
+        let cli = Cli::try_parse_from(["loom", "serve", "--config", "loom.toml"])?;
+        assert!(matches!(cli.command, Some(Command::Serve(_))));
+        assert!(Cli::try_parse_from(["loom", "serve"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn parses_the_kit_commands() -> TestResult {
         let hook = Cli::try_parse_from(["loom", "kit", "hook", "pre-tool-use"])?;
         assert!(matches!(
@@ -185,6 +243,14 @@ mod tests {
         assert!(Cli::try_parse_from(["loom", "kit", "keys", "d"]).is_ok());
         assert!(Cli::try_parse_from(["loom", "kit", "keys", "d", "--epic", "e"]).is_ok());
         assert!(Cli::try_parse_from(["loom", "kit", "schemas", "d"]).is_ok());
+        let decider = Cli::try_parse_from([
+            "loom", "kit", "decider", "--socket", "s.sock", "--log", "l.jsonl",
+        ])?;
+        assert!(matches!(
+            decider.command,
+            Some(Command::Kit(KitCommand::Decider { .. }))
+        ));
+        assert!(Cli::try_parse_from(["loom", "kit", "decider", "--socket", "s"]).is_err());
         assert!(Cli::try_parse_from(["loom", "kit", "hook", "nope"]).is_err());
         assert!(
             Cli::try_parse_from([

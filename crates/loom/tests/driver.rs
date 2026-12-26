@@ -1,0 +1,829 @@
+//! The run driver (spec §5.4) with the local launcher, the scripted fake `claude`, local bare
+//! remotes, the fake `gh`, a throwaway PostgreSQL and the test stand-in. Linux, like the socket.
+#![cfg(unix)]
+// Test code throughout.
+#![cfg(test)]
+
+mod support;
+#[path = "driver/world.rs"]
+mod world;
+
+use std::sync::Arc;
+
+use loom::driver::DriverError;
+use loom::inspect::head_ref;
+use loom::verdict::Check;
+use loom_core::decider::{
+    ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
+    SlicingVerdict,
+};
+use loom_core::kit::{
+    AskDecider, BRIEF_FORMAT, DECIDER_TOOL, DecidedBy, DeciderReply, Outcome, Role,
+};
+use loom_core::run::{RunEvent, StopCause};
+use loom_core::state::ItemRef;
+use loom_run::prices::PriceBook;
+use serde_json::json;
+use support::stand_in::StandIn;
+use world::{BARE_KIT, EPIC, Res, Rig, STORY, Unrooted, failing, git};
+
+/// The refiner's run, to its end; the rig, the run's result and what the fake `claude` reported.
+async fn refined(rig: &Rig) -> Res<loom::driver::RunResult> {
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+    assert!(
+        result.passed(),
+        "{:?} {:?}
+{}",
+        result.cause,
+        result.report,
+        rig.stderr(result.run).await?
+    );
+    Ok(result)
+}
+
+#[tokio::test]
+async fn a_refiner_run_is_started_with_its_brief_its_planning_copy_and_its_tools() -> Res<()> {
+    let rig = Rig::new().await?;
+
+    let result = refined(&rig).await?;
+
+    let run = result.run;
+    assert_eq!(result.cause, StopCause::Completed);
+    assert!(!result.escalated);
+    // The brief is format 2 and names the run, its story's runs and the planning copy.
+    let brief = &result.brief;
+    assert_eq!(
+        (brief.format, brief.role, brief.run_id),
+        (BRIEF_FORMAT, Role::Refiner, run)
+    );
+    assert_eq!(brief.story_runs, [run]);
+    assert_eq!(brief.decider_tool, DECIDER_TOOL);
+    // What the CLI was started with.
+    let report = rig.report()?;
+    let args = report["args"].as_array().expect("args");
+    let value_of = |flag: &str| {
+        let at = args
+            .iter()
+            .position(|a| a == flag)
+            .expect("the flag is given");
+        args[at + 1].as_str().expect("a value").to_owned()
+    };
+    assert_eq!(
+        value_of("--disallowedTools"),
+        "AskUserQuestion,EnterPlanMode,ExitPlanMode"
+    );
+    let mcp: serde_json::Value = serde_json::from_str(&value_of("--mcp-config"))?;
+    assert_eq!(
+        mcp["mcpServers"]["loom"]["command"],
+        env!("CARGO_BIN_EXE_loom")
+    );
+    assert_eq!(mcp["mcpServers"]["loom"]["args"][0], "kit");
+    assert_eq!(mcp["mcpServers"]["loom"]["args"][1], "decider");
+    assert_eq!(report["env"]["LOOM_ROLE"], "refiner");
+    let dir = rig.world.data.join("runs").join(run.to_string());
+    assert_eq!(
+        report["env"]["LOOM_BRIEF"],
+        dir.join("brief.json").display().to_string()
+    );
+    assert_eq!(
+        report["prompt"],
+        format!("Your role: refiner. Your item: {STORY}.")
+    );
+    // The refiner's planning copy: its story and its epic, not the other stories.
+    let files: Vec<&str> = report["plan_files"]
+        .as_array()
+        .expect("plan_files")
+        .iter()
+        .filter_map(|f| f.as_str())
+        .collect();
+    let tickets = "components/web/initiative-shop/tickets/epic-cart";
+    assert!(
+        files.contains(&format!("{tickets}/tickets/story-add.md").as_str()),
+        "{files:?}"
+    );
+    assert!(
+        files.contains(&format!("{tickets}/epic-cart.md").as_str()),
+        "{files:?}"
+    );
+    assert!(
+        !files.iter().any(|f| f.ends_with("story-remove.md")),
+        "{files:?}"
+    );
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_refiner_run_is_recorded_with_its_inputs_events_calls_and_verdict() -> Res<()> {
+    let rig = Rig::new().await?;
+
+    let result = refined(&rig).await?;
+
+    let run = result.run;
+    let dir = rig.world.data.join("runs").join(run.to_string());
+    // What was stored: the run, its inputs, its end with the verdict, its events and its calls.
+    let row = rig.runs.get(run).await?.expect("the run is recorded");
+    assert_eq!(
+        row.inputs.prompt,
+        format!("Your role: refiner. Your item: {STORY}.")
+    );
+    assert_eq!(row.inputs.brief.run_id, run);
+    let hashed: Vec<&str> = row
+        .inputs
+        .mounts
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(hashed, ["/loom/brief.json", "/plan"]);
+    assert!(row.inputs.mounts.iter().all(|(_, hash)| hash.len() == 64));
+    assert_eq!(row.stop_cause, Some(StopCause::Completed));
+    assert_eq!(row.kit_version, "1.0.0");
+    assert_eq!(row.cli_version.as_deref(), Some("9.9.9 (Fake)"));
+    assert_eq!(row.head_commit, result.head);
+    assert_eq!(row.attempt, 1);
+    let stored = row.verdict.expect("the verdict is stored");
+    assert_eq!(stored["failures"], json!([]));
+    let events = rig.runs.events(run).await?;
+    assert!(
+        matches!(events.first(), Some(RunEvent::Kit { .. })),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, RunEvent::Init { .. })));
+    assert!(matches!(
+        events.last(),
+        Some(RunEvent::RunEnded {
+            cause: StopCause::Completed
+        })
+    ));
+    let calls = rig.runs.calls(run).await?;
+    assert_eq!(calls.len(), 3, "a question and two approvals");
+    // Each approval carries the hash Loom computed of the document it was handed.
+    assert!(calls.iter().all(|c| c.reply.is_some()));
+    assert_eq!(
+        calls.iter().filter(|c| c.document_sha256.is_some()).count(),
+        2
+    );
+    // The commit-msg hook named the story and the run on every commit (read from the capture).
+    let captured = rig.driver.captured(run).expect("the run is captured");
+    let range = format!("{}..{}", row.base_commit, head_ref(run));
+    let log = git(captured.repo().path(), &["log", "--format=%B", &range])?;
+    assert!(log.contains(&format!("Loom-Story: {STORY}")), "{log}");
+    assert_eq!(log.matches(&format!("Loom-Run: {run}")).count(), 2, "{log}");
+    // The socket, the planning copy and the clone are gone once the run is captured: nothing on
+    // the host reads the clone after its capture. The capture stays until it is discarded.
+    assert!(!dir.join("decider.sock").exists());
+    assert!(!dir.join("plan").exists());
+    assert!(
+        !dir.exists(),
+        "the run directory is removed after the capture"
+    );
+    rig.driver.discard(run).await;
+    assert!(rig.driver.captured(run).is_none());
+    rig.finish().await
+}
+
+// The run's head is the capture's: the manifest's, checked against the run's ref in Loom's
+// inspection repository. The capture lives until the run is discarded, then its folder and refs go.
+// AC: TU-05.2
+#[tokio::test]
+async fn a_run_is_captured_its_head_is_the_manifests_and_discard_removes_the_capture() -> Res<()> {
+    // The clone is kept here (`keep_run_dirs`), so the test can read its real HEAD.
+    let rig = Rig::with(keep_run_dirs, |gh| gh, Arc::new(StandIn::default())).await?;
+
+    let result = refined(&rig).await?;
+
+    let run = result.run;
+    let captured = rig.driver.captured(run).expect("the run is captured");
+    let head = git(&clone_of(&rig, run), &["rev-parse", "HEAD"])?;
+    assert_eq!(captured.refs().head, head);
+    assert_eq!(captured.capture().manifest.head, head);
+    assert_eq!(result.head.as_deref(), Some(head.as_str()));
+    let row = rig.runs.get(run).await?.expect("recorded");
+    assert_eq!(row.head_commit.as_deref(), Some(head.as_str()));
+    let folder = rig.world.data.join("captures").join(run.to_string());
+    assert!(folder.join("run.bundle").is_file());
+    let refs = |what: &str| {
+        git(
+            captured.repo().path(),
+            &["for-each-ref", &format!("refs/runs/{run}/"), what],
+        )
+    };
+    assert_eq!(refs("--format=%(refname)")?.lines().count(), 2);
+
+    rig.driver.discard(run).await;
+
+    assert!(!folder.exists(), "the capture folder is removed");
+    assert_eq!(
+        refs("--format=%(refname)")?,
+        "",
+        "the run's refs are dropped"
+    );
+    assert!(rig.driver.captured(run).is_none());
+    rig.finish().await
+}
+
+// A run that completed but whose clone cannot be captured is the worker's failure: failed with
+// `capture: <what>`, no head, nothing left of the capture.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_capture_that_fails_fails_the_run_with_the_capture_as_its_cause() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&json!({"break_clone_first": {"refiner": 1}}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert_eq!(result.cause, StopCause::Failed { exit_code: None });
+    assert!(!result.passed() && result.head.is_none());
+    let report = result
+        .report
+        .as_ref()
+        .expect("a report that names the capture");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert_eq!(report.failures[0].check, Check::Capture);
+    assert!(
+        report.failures[0].what.starts_with("capture: "),
+        "{report:?}"
+    );
+    let row = rig.runs.get(result.run).await?.expect("recorded");
+    assert_eq!(row.stop_cause, Some(StopCause::Failed { exit_code: None }));
+    assert_eq!(row.head_commit, None);
+    assert_eq!(row.verdict, Some(serde_json::to_value(report)?));
+    assert!(row.interrupted_at.is_none(), "it counts as a failure");
+    assert!(rig.driver.captured(result.run).is_none());
+    assert!(
+        !rig.world
+            .data
+            .join("captures")
+            .join(result.run.to_string())
+            .exists()
+    );
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+// A run that ended another way keeps its cause when its capture fails: nothing is captured, and
+// the run has no head commit and no verdict of the capture's.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_capture_that_fails_after_a_failed_run_leaves_its_cause_alone() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&json!({
+        "break_clone_first": {"refiner": 1},
+        "fail_after_first": {"refiner": 1},
+    }))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert_eq!(result.cause, StopCause::Failed { exit_code: Some(1) });
+    assert!(result.report.is_none() && result.head.is_none());
+    assert!(rig.driver.captured(result.run).is_none());
+    rig.finish().await
+}
+
+// A capture that fails for Loom's own reasons fails the run all the same (ruling C-6): a host that
+// cannot capture must not run workers for ever. The finding says what failed.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_capture_that_fails_on_loom_s_side_fails_the_run_and_uses_its_retry() -> Res<()> {
+    let rig = Rig::capturing(
+        |c| c,
+        |gh| gh,
+        Arc::new(StandIn::default()),
+        Arc::new(Unrooted),
+        loom_run::capture::CaptureLimits::default(),
+    )
+    .await?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert_eq!(result.cause, StopCause::Failed { exit_code: None });
+    let report = result.report.as_ref().expect("a report naming the capture");
+    assert_eq!(report.failures[0].check, Check::Capture);
+    assert!(
+        report.failures[0].what.contains("capture: ")
+            && report.failures[0].what.contains("rootless"),
+        "{report:?}"
+    );
+    let row = rig.runs.get(result.run).await?.expect("recorded");
+    assert!(
+        row.ended_at.is_some() && row.interrupted_at.is_none(),
+        "{row:?}"
+    );
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+// R4 reads the captured commits: an implementer without tagged tests fails R4 on the data the
+// capture brought.
+// AC: TU-05.2
+#[tokio::test]
+async fn an_implementer_without_tests_fails_r4_on_the_captured_commits() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+    rig.script(&json!({"skip": ["tests", "commit"]}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await?;
+
+    let report = result.report.expect("a verdict");
+    assert!(
+        report.failures.iter().any(|f| f.check == Check::R4),
+        "{report:?}"
+    );
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_failed_run_is_ended_with_its_cause_and_has_no_verdict() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&failing())?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert_eq!(result.cause, StopCause::Failed { exit_code: Some(1) });
+    assert!(result.report.is_none() && !result.passed());
+    let row = rig.runs.get(result.run).await?.expect("recorded");
+    assert_eq!(
+        row.stop_cause,
+        Some(StopCause::Failed { exit_code: Some(1) })
+    );
+    assert!(row.verdict.is_none() && row.ended_at.is_some());
+    assert_eq!(rig.runs.calls(result.run).await?.len(), 0);
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_refiner_that_skips_an_approval_fails_its_verdict() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&json!({"skip": ["plan_approval"]}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    let report = result.report.expect("a completed run has a verdict");
+    assert!(!report.passed());
+    assert!(
+        report.failures.iter().any(|f| f.check == Check::Approvals),
+        "{report:?}"
+    );
+    let stored = rig
+        .runs
+        .get(result.run)
+        .await?
+        .expect("recorded")
+        .verdict
+        .expect("stored");
+    assert_ne!(stored["failures"], json!([]));
+    rig.finish().await
+}
+
+// AC: TU-05.5
+#[tokio::test]
+async fn an_implementer_run_holds_nothing_of_the_refiners_run() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+    let refiner_row = rig.runs.get(refiner.run).await?.expect("recorded");
+    rig.driver.discard(refiner.run).await;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await?;
+
+    assert_eq!(result.cause, StopCause::Completed);
+    assert!(result.passed(), "{:?}", result.report);
+    let row = rig.runs.get(result.run).await?.expect("recorded");
+    // The prompt names the role and the story key, and nothing of the refiner's run.
+    assert_eq!(
+        row.inputs.prompt,
+        format!("Your role: implementer. Your item: {STORY}.")
+    );
+    assert_ne!(row.inputs.prompt, refiner_row.inputs.prompt);
+    assert!(!row.inputs.prompt.contains(&refiner.run.to_string()));
+    // Its planning copy is the implementer's own selection, hashed apart from the refiner's.
+    let plan_hash = |inputs: &loom_store::runs::RunInputs| {
+        inputs
+            .mounts
+            .iter()
+            .find(|(path, _)| path == "/plan")
+            .map(|(_, hash)| hash.clone())
+    };
+    assert_ne!(plan_hash(&row.inputs), plan_hash(&refiner_row.inputs));
+    let report = rig.report()?;
+    let files = report["plan_files"].as_array().expect("plan_files");
+    assert!(
+        !files
+            .iter()
+            .any(|f| f.as_str().is_some_and(|f| f.ends_with("epic-cart.md")))
+    );
+    // Its brief lists the story's runs, which is all it knows of the refiner's.
+    assert_eq!(row.inputs.brief.story_runs, [refiner.run, result.run]);
+    assert_eq!(row.attempt, 1);
+    // No decider call of the refiner's run reached it.
+    assert_eq!(rig.runs.calls(result.run).await?.len(), 0);
+    // The verdict found the pull request through the fake `gh`, which was asked in the clone.
+    assert!(
+        rig.gh_calls()?
+            .iter()
+            .any(|argv| argv.starts_with(&["pr".into(), "create".into()]))
+    );
+    assert!(
+        rig.gh_calls()?
+            .iter()
+            .any(|argv| argv.starts_with(&["pr".into(), "view".into()]))
+    );
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn an_implementer_that_opens_no_pull_request_fails_its_verdict() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+    rig.script(&json!({"skip": ["pr"]}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await?;
+
+    let report = result.report.expect("a verdict");
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|f| f.what.contains("no pull request")),
+        "{report:?}"
+    );
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_slicer_run_works_in_a_clone_of_the_planning_repo_and_passes() -> Res<()> {
+    let rig = Rig::with(keep_run_dirs, |gh| gh, Arc::new(StandIn::default())).await?;
+
+    let result = rig.driver.run(rig.world.slicing_plan()).await?;
+    let work = clone_of(&rig, result.run);
+
+    assert!(result.passed(), "{:?}", result.report);
+    // The slicer's clone is the planning repo, on the slicing branch, at the output folder.
+    assert_eq!(
+        result.brief.output_dir.as_deref(),
+        Some(&*work.display().to_string())
+    );
+    assert_eq!(
+        git(&work, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+        format!("loom/slice-{EPIC}")
+    );
+    assert!(
+        work.join("_bmad/scripts").is_dir(),
+        "the kit's runtime is provisioned"
+    );
+    let stories = git(&work, &["diff", "--name-only", "origin/main", "HEAD"])?;
+    assert_eq!(stories.lines().count(), 2, "{stories}");
+    let row = rig.runs.get(result.run).await?.expect("recorded");
+    assert_eq!(
+        row.inputs.mounts.len(),
+        1,
+        "a slicer has a brief and no planning copy"
+    );
+    assert_eq!(result.brief.story_runs, []);
+    assert!(!work.join(".git/hooks/commit-msg").exists());
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_be_prepared_is_not_recorded_and_leaves_nothing() -> Res<()> {
+    let rig = Rig::new().await?;
+    let mut plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+    plan.item = ItemRef {
+        key: "SH-99".into(),
+        ..plan.item
+    };
+
+    let error = rig.driver.run(plan).await.expect_err("an unknown story");
+
+    assert!(
+        matches!(&error, DriverError::Prepare(why) if why.contains("brief")),
+        "{error}"
+    );
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    assert!(
+        !rig.world
+            .data
+            .join("runs")
+            .read_dir()
+            .is_ok_and(|mut d| d.next().is_some())
+    );
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_planning_repo_that_cannot_be_read_stops_the_run_before_it_starts() -> Res<()> {
+    let rig = Rig::new().await?;
+    let mut plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+    plan.planning = rig.world.file("no-such-planning-repo");
+
+    let error = rig.driver.run(plan).await.expect_err("no planning repo");
+
+    assert!(
+        matches!(&error, DriverError::Prepare(why) if why.contains("planning")),
+        "{error}"
+    );
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_verdict_that_cannot_be_made_is_an_error_after_the_run_is_ended() -> Res<()> {
+    let rig = Rig::with(
+        |c| c,
+        |gh| gh.with_env("FAKE_GH_FAIL", "1"),
+        Arc::new(StandIn::default()),
+    )
+    .await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+
+    let error = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await
+        .expect_err("gh fails");
+
+    assert!(matches!(error, DriverError::Verdict(_)), "{error}");
+    // The run is ended in the store all the same, without a verdict.
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_run_whose_decider_calls_cannot_be_read_is_ended_all_the_same() -> Res<()> {
+    let rig = Rig::new().await?;
+    // Every recorded run gets a stored call that does not read back: `calls` fails at the end.
+    sqlx::query(
+        "create function corrupt_call() returns trigger language plpgsql as $$ begin \
+         insert into decider_calls (run_id, seq, ask, at) \
+         values (new.id, 999, '{\"not\": \"an ask\"}'::jsonb, now()); \
+         return new; end $$",
+    )
+    .execute(rig.db.pool())
+    .await?;
+    sqlx::query(
+        "create trigger corrupt_call after insert on runs \
+         for each row execute function corrupt_call()",
+    )
+    .execute(rig.db.pool())
+    .await?;
+
+    let error = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await
+        .expect_err("the calls do not read");
+
+    assert!(matches!(error, DriverError::Store(_)), "{error}");
+    // The end was stored before the read: no record is left open (it would read as running for
+    // ever), and it has no verdict.
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    let (verdict,): (Option<serde_json::Value>,) = sqlx::query_as("select verdict from runs")
+        .fetch_one(rig.db.pool())
+        .await?;
+    assert_eq!(verdict, None);
+    rig.finish().await
+}
+
+/// What `run` says when the run cannot be prepared, for the message that names `part`.
+fn prepare_error(error: &DriverError, part: &str) -> bool {
+    matches!(error, DriverError::Prepare(why) if why.contains(part))
+}
+
+#[tokio::test]
+async fn a_slicer_whose_epic_is_unknown_or_whose_kit_has_no_scripts_is_not_started() -> Res<()> {
+    let rig = Rig::new().await?;
+    let mut unknown = rig.world.slicing_plan();
+    unknown.item = ItemRef {
+        key: "SH-99".into(),
+        ..unknown.item
+    };
+    let mut bare = rig.world.slicing_plan();
+    bare.kit.version = BARE_KIT.into();
+
+    let unknown = rig.driver.run(unknown).await.expect_err("no such epic");
+    let bare = rig
+        .driver
+        .run(bare)
+        .await
+        .expect_err("nothing to provision");
+
+    assert!(prepare_error(&unknown, "brief"), "{unknown}");
+    assert!(prepare_error(&bare, "provision"), "{bare}");
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_socket_path_that_is_too_long_stops_the_run_before_it_starts() -> Res<()> {
+    let rig = Rig::with(
+        |mut config| {
+            // A Unix socket's path has about a hundred bytes.
+            config.data_dir = config.data_dir.join("d".repeat(120));
+            config
+        },
+        |gh| gh,
+        Arc::new(StandIn::default()),
+    )
+    .await?;
+
+    let error = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await
+        .expect_err("the socket cannot be opened");
+
+    assert!(prepare_error(&error, "socket"), "{error}");
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_run_whose_clone_cannot_be_made_ends_before_it_is_prepared() -> Res<()> {
+    let rig = Rig::new().await?;
+    let mut plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+    plan.repo_url = rig.world.file("no-such-repo.git").display().to_string();
+
+    let error = rig.driver.run(plan).await.expect_err("no repository");
+
+    assert!(prepare_error(&error, "before it was prepared"), "{error}");
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    // The failed run left no directory of its own.
+    let left = std::fs::read_dir(rig.world.data.join("runs")).map_or(0, Iterator::count);
+    assert_eq!(left, 0);
+    rig.finish().await
+}
+
+/// A decider that sends every call to a human.
+struct Escalating;
+
+impl Decider for Escalating {
+    fn answer<'a>(
+        &'a self,
+        _: &'a AskDecider,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        Box::pin(async {
+            Ok(DeciderReply {
+                outcome: Outcome::Escalated,
+                answer: "A human decides.".into(),
+                reasons: vec![],
+                decided_by: DecidedBy::StandIn,
+            })
+        })
+    }
+
+    fn approve<'a>(
+        &'a self,
+        ask: &'a AskDecider,
+        ctx: &'a DeciderContext,
+        _: &'a ApprovalCall<'a>,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        self.answer(ask, ctx)
+    }
+
+    fn review_slicing<'a>(
+        &'a self,
+        _: &'a SlicingPr,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<SlicingVerdict, DeciderError>> {
+        Box::pin(async { Ok(SlicingVerdict::Approved) })
+    }
+
+    fn intake_epic<'a>(
+        &'a self,
+        _: &'a ItemRef,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        Box::pin(async { Ok(IntakeVerdict::Accepted) })
+    }
+
+    fn intake_story<'a>(
+        &'a self,
+        _: &'a ItemRef,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        Box::pin(async { Ok(IntakeVerdict::Accepted) })
+    }
+}
+
+#[tokio::test]
+async fn a_run_whose_call_the_decider_escalated_says_so() -> Res<()> {
+    let rig = Rig::with(|c| c, |gh| gh, Arc::new(Escalating)).await?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert!(result.escalated);
+    assert!(
+        !result.passed(),
+        "an escalated refiner has no approved design"
+    );
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_configuration_that_keeps_run_directories_keeps_them_on_discard() -> Res<()> {
+    let rig = Rig::with(
+        |mut c| {
+            c.keep_run_dirs = true;
+            c
+        },
+        |gh| gh,
+        Arc::new(StandIn::default()),
+    )
+    .await?
+    .with_prices();
+    let result = refined(&rig).await?;
+
+    rig.driver.discard(result.run).await;
+
+    assert!(clone_of(&rig, result.run).join(".git").exists());
+    rig.finish().await
+}
+
+impl Rig {
+    /// The same rig with a price book, which only has to be accepted.
+    fn with_prices(mut self) -> Self {
+        let driver = Arc::into_inner(self.driver).expect("the rig is the driver's only owner");
+        self.driver = Arc::new(driver.with_prices(PriceBook::default()));
+        self
+    }
+}
+
+/// Pushes a finished refiner's clone to the component's remote, as the loop's step does.
+/// Pushes the refiner run `run`'s head to the story branch, from Loom's inspection repository, as
+/// its finish would.
+fn push_refined(rig: &Rig, run: loom_core::run::RunId) -> Res<()> {
+    let captured = rig.driver.captured(run).ok_or("the refiner is captured")?;
+    let spec = format!("{}:refs/heads/story/{STORY}", head_ref(run));
+    let url = rig.world.component.display().to_string();
+    git(captured.repo().path(), &["push", "-q", &url, &spec])?;
+    Ok(())
+}
+
+/// A configuration that keeps run directories, so a test can read a run's clone.
+fn keep_run_dirs(mut config: loom_run::config::RunConfig) -> loom_run::config::RunConfig {
+    config.keep_run_dirs = true;
+    config
+}
+
+/// Where the run `run`'s clone is (kept only with `keep_run_dirs`).
+fn clone_of(rig: &Rig, run: loom_core::run::RunId) -> std::path::PathBuf {
+    rig.world
+        .data
+        .join("runs")
+        .join(run.to_string())
+        .join("work")
+}
+
+// The steps reach Loom's inspection repository of a repository by its slug; a slug that is no
+// `owner/name` is refused before anything is made.
+#[tokio::test]
+async fn an_inspection_repository_is_opened_by_its_slug() -> Res<()> {
+    let rig = Rig::new().await?;
+
+    let repo = rig.driver.inspection("shop/web").await?;
+    let bad = rig.driver.inspection("no-slash").await;
+
+    assert!(
+        repo.path().ends_with("inspect/shop/web.git"),
+        "{}",
+        repo.path().display()
+    );
+    assert!(
+        matches!(bad, Err(loom::inspect::InspectError::Name(_))),
+        "{bad:?}"
+    );
+    rig.finish().await
+}

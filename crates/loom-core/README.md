@@ -56,3 +56,18 @@ Loom's library for the domain and its state machines.
     writes them.
 - `schema_files`: `write_schemas(dir, schemas, suffix)`, the one writer every `schemas` command
   uses (pretty JSON, LF, trailing newline).
+
+P05 (story loop) added:
+
+- `reconcile`: the reconciler's rules as one pure function. `Facts` (the epics, stories, runs,
+  pull requests and verdicts of a pass) go into `next_steps`, which returns the `Step`s that move
+  items on (`rules/epic.rs`, `rules/story.rs`), at most one step per item and pass. `failure`
+  reads a role's runs since its last pass or escalation and decides start, wait, retry or block;
+  an escalation is an input to it (the run's `Escalated` outcome), never its decision. A rate limit
+  holds back every start until it resets (`Facts::rate_limited_until`). It does no I/O and reads
+  no clock.
+- `decider`: the seam for the human or the decider. The `Decider` trait, `DeciderContext` (with the
+  run's brief), and the `Verdict`s for intake and slicing review.
+- `state::Target`: what a step moves (epic or story), re-exported by `loom-store`.
+- `kit::Brief` is format 2: it adds `run_id`, `story_runs` (the story's runs since its last restart
+  from `queued`) and `plan_root`, and `Brief::parse` refuses a brief of another format.

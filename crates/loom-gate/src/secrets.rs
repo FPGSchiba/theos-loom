@@ -15,7 +15,7 @@ use thiserror::Error;
 use tokio::process::Command;
 
 use crate::GateError;
-use crate::repo::Checkout;
+use crate::repo::{Checkout, ExportCaps};
 
 /// The exit code gitleaks is told to use when it found leaks: gitleaks exits 1 on a fatal error
 /// (a `.gitleaks.toml` that does not parse, say), so the default would hide those.
@@ -101,7 +101,9 @@ impl SecretScan {
         let scratch = tempfile::tempdir().map_err(io("the temporary folder"))?;
         let tree = scratch.path().join("tree");
         std::fs::create_dir(&tree).map_err(io("the folder for the export"))?;
-        checkout.export_tree(commit, &tree).await?;
+        checkout
+            .export_tree(commit, &tree, ExportCaps::default())
+            .await?;
         let report = scratch.path().join("report.json");
         self.run(&tree, &report).await?;
         let text = std::fs::read_to_string(&report).map_err(io("gitleaks' report"))?;

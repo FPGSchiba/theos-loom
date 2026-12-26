@@ -2,6 +2,7 @@
 
 pub mod brief;
 mod check;
+pub mod copy;
 mod directives;
 pub mod finding;
 pub mod graph;

@@ -495,3 +495,50 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Writes a commit without an author into `repo` (git's fsck refuses it: `missingAuthor`) and
+/// points the branch `bad` at it.
+fn corrupt_branch(repo: &Path) -> std::io::Result<()> {
+    let tree = git(repo, &["rev-parse", "HEAD^{tree}"]);
+    let parent = git(repo, &["rev-parse", "HEAD"]);
+    let raw = format!("tree {tree}\nparent {parent}\ncommitter T <t@x> 0 +0000\n\nbad\n");
+    let object = repo.join("bad-commit.txt");
+    std::fs::write(&object, raw)?;
+    let sha = git(
+        repo,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--literally",
+            "bad-commit.txt",
+        ],
+    );
+    std::fs::remove_file(&object)?;
+    git(repo, &["update-ref", "refs/heads/bad", &sha]);
+    Ok(())
+}
+
+// The mirror takes objects from the network, so it checks them as Loom's inspection repositories
+// do (spec P05 §10.10 H4): a corrupt object fails the fetch and the fresh clone after it.
+#[tokio::test]
+async fn the_mirror_refuses_a_corrupt_object() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, &[("a.txt", "a")]);
+    let config = config(&tmp.path().join("data"));
+    let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
+    Workspace::prepare(&config, RunId::new(), &spec)
+        .await
+        .expect("a clean repository is mirrored");
+    corrupt_branch(&repo).expect("the corrupt object is written");
+
+    let refused = Workspace::prepare(&config, RunId::new(), &spec).await;
+
+    let why = format!("{:?}", refused.expect_err("the corrupt object is refused"));
+    assert!(
+        why.contains("missingAuthor") || why.to_lowercase().contains("fsck"),
+        "{why}"
+    );
+}

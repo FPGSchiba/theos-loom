@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use loom_core::kit::{
-    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, LOOM_POINTER, REMOVED_SKILLS,
-    Role, WORKER_DISALLOWED_TOOLS,
+    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, LOOM_POINTER, PLAN_ROOT,
+    REMOVED_SKILLS, Role, WORKER_DISALLOWED_TOOLS,
 };
+use loom_core::run::RunId;
 use loom_run::dispatch::{self, Openings, Template};
 use loom_run::hook::{self, Event, HookEnv};
 use serde_json::{Value, json};
@@ -52,6 +53,9 @@ impl Fixture {
         let brief = Brief {
             format: BRIEF_FORMAT,
             role,
+            run_id: RunId::new(),
+            story_runs: Vec::new(),
+            plan_root: PLAN_ROOT.into(),
             story: planned.then(|| BriefStory {
                 key: "ED-12".into(),
                 title: "Cart".into(),
@@ -111,6 +115,10 @@ fn context(stdout: &str) -> Result<String, Box<dyn std::error::Error>> {
         .ok_or("no context")?
         .to_owned())
 }
+
+/// A design that passes the refiner check's decisions rule with no answered question.
+const DESIGN: &str =
+    "# Design\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\nNone.\n";
 
 const ROLES: [Role; 3] = [Role::Slicer, Role::Refiner, Role::Implementer];
 
@@ -344,6 +352,7 @@ fn session_start_carries_overlays_criteria_and_version() -> TestResult {
         "ED-12.2",
         "docs/design.md",
         "docs/plan.md",
+        "Story file: /plan/stories/ED-12.md",
         "Loom workflow kit 1.0.0",
     ] {
         assert!(text.contains(needle), "missing {needle}: {text}");
@@ -440,7 +449,7 @@ fn stop_passes_when_the_check_passes() -> TestResult {
     let fx = Fixture::new(Role::Refiner)?;
     let root = fx.dir.path();
     fs::create_dir_all(root.join("docs"))?;
-    fs::write(root.join("docs/design.md"), "# Design\n")?;
+    fs::write(root.join("docs/design.md"), DESIGN)?;
     let line = "Given a cart, when x, then y";
     fs::write(
         root.join("docs/plan.md"),
@@ -468,6 +477,22 @@ fn stop_passes_when_the_check_passes() -> TestResult {
         &fx.input("stop.json")?,
     );
     assert_eq!(out.stdout, "");
+    Ok(())
+}
+
+#[test]
+fn a_format_1_brief_is_refused_naming_both_formats() -> TestResult {
+    let fx = Fixture::new(Role::Refiner)?;
+    let mut brief: Value = serde_json::from_str(&fs::read_to_string(&fx.brief)?)?;
+    brief["format"] = 1.into();
+    fs::write(&fx.brief, brief.to_string())?;
+    let env = fx.env(Some(Role::Refiner));
+    let text =
+        context(&hook::handle(Event::SessionStart, &env, &fx.input("session-start.json")?).stdout)?;
+    assert!(
+        text.contains("format 1") && text.contains("format 2"),
+        "{text}"
+    );
     Ok(())
 }
 
@@ -566,11 +591,7 @@ fn stop_uses_the_top_level_of_the_clone_when_cwd_is_a_subdirectory() -> TestResu
     let fx = Fixture::new(Role::Refiner)?;
     let root = fx.dir.path();
     fs::create_dir_all(root.join("docs"))?;
-    fs::write(
-        root.join("docs/design.md"),
-        "# Design
-",
-    )?;
+    fs::write(root.join("docs/design.md"), DESIGN)?;
     let line = "Given a cart, when x, then y";
     fs::write(
         root.join("docs/plan.md"),
@@ -729,6 +750,9 @@ fn slicer_env(fx: &Fixture, plan: &Path) -> Result<HookEnv, Box<dyn std::error::
     let brief = Brief {
         format: BRIEF_FORMAT,
         role: Role::Slicer,
+        run_id: RunId::new(),
+        story_runs: Vec::new(),
+        plan_root: PLAN_ROOT.into(),
         story: None,
         design_path: None,
         plan_path: None,
@@ -959,5 +983,94 @@ fn slicer_stop_names_a_new_story_outside_the_epic_and_does_not_key_it() -> TestR
     );
     assert!(!reason.contains("origin: sliced"), "{reason}");
     assert_eq!(fs::read_to_string(plan.path().join(rel))?, outside);
+    Ok(())
+}
+
+// --- post-tool-use: builder-check answers (R-k) ---
+
+/// The `PostToolUse` fixture of an `Agent` call with `prompt` and `response` as its answer.
+fn post_input(
+    fx: &Fixture,
+    tool: &str,
+    prompt: &str,
+    response: Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut value: Value = serde_json::from_str(&fx.input("post-tool-use-agent.json")?)?;
+    value["tool_name"] = json!(tool);
+    value["tool_input"]["prompt"] = json!(prompt);
+    value["tool_response"] = response;
+    Ok(value.to_string())
+}
+
+#[test]
+fn post_tool_use_records_the_builder_check_answer_and_stays_silent() -> TestResult {
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = fx.env(Some(Role::Refiner));
+    assert_eq!(
+        dispatch::answers::latest_builder_check(fx.dir.path())?,
+        None
+    );
+    let prompt = prompt_of(Template::BuilderCheck)?;
+    // The fixture as the documentation shapes it: the text blocks of `content`.
+    let input = fx.input("post-tool-use-agent.json")?;
+    let mut value: Value = serde_json::from_str(&input)?;
+    value["tool_input"]["prompt"] = json!(prompt);
+    let out = hook::handle(Event::PostToolUse, &env, &value.to_string());
+    assert_eq!(out.stdout, "");
+    assert_eq!(
+        dispatch::answers::latest_builder_check(fx.dir.path())?.as_deref(),
+        Some("Ready to build: yes.\n\nNo blockers found.")
+    );
+    // The last one wins; a plain string response and the Task tool name count too.
+    let input = post_input(
+        &fx,
+        "Task",
+        &prompt,
+        json!("Not ready: the design has a gap."),
+    )?;
+    assert_eq!(hook::handle(Event::PostToolUse, &env, &input).stdout, "");
+    assert_eq!(
+        dispatch::answers::latest_builder_check(fx.dir.path())?.as_deref(),
+        Some("Not ready: the design has a gap.")
+    );
+    // The answer lines do not count as subagent starts.
+    assert_eq!(dispatch::read(fx.dir.path())?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn post_tool_use_is_silent_for_other_templates_tools_and_without_a_role() -> TestResult {
+    let fx = Fixture::new(Role::Refiner)?;
+    let env = fx.env(Some(Role::Refiner));
+    let builder = prompt_of(Template::BuilderCheck)?;
+    let other = prompt_of(Template::TaskReviewer)?;
+    let cases = [
+        (Some(Role::Refiner), "Agent", other.as_str()),
+        (Some(Role::Refiner), "Agent", "something else entirely"),
+        (Some(Role::Refiner), "Bash", builder.as_str()),
+        (None, "Agent", builder.as_str()),
+    ];
+    for (role, tool, prompt) in cases {
+        let input = post_input(&fx, tool, prompt, json!("answer"))?;
+        let out = hook::handle(Event::PostToolUse, &fx.env(role), &input);
+        assert_eq!(out.stdout, "", "{role:?} {tool}");
+    }
+    assert_eq!(
+        dispatch::answers::latest_builder_check(fx.dir.path())?,
+        None
+    );
+    // Broken input and a missing plugin root never block: still nothing printed.
+    assert_eq!(
+        hook::handle(Event::PostToolUse, &env, "not json").stdout,
+        ""
+    );
+    let mut no_root = fx.env(Some(Role::Refiner));
+    no_root.plugin_root = None;
+    let input = post_input(&fx, "Agent", &builder, json!("answer"))?;
+    assert_eq!(
+        hook::handle(Event::PostToolUse, &no_root, &input).stdout,
+        ""
+    );
+    assert_eq!(hook::unusable(Event::PostToolUse, "why").stdout, "");
     Ok(())
 }

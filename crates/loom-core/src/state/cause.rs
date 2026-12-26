@@ -31,6 +31,11 @@ pub enum Cause {
         /// The commit with the change.
         commit: Option<String>,
     },
+    /// A backlog story was seen and taken in, its intake not accepted (it blocks next).
+    StorySeen {
+        /// The commit it was seen in.
+        commit: Option<String>,
+    },
     /// The epic's intake was accepted.
     IntakeAccepted,
     /// The slicing PR was merged.

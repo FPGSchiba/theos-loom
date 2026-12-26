@@ -1,0 +1,264 @@
+//! What happens between the runner's clone and the CLI's start (spec §5.4 step 1).
+//!
+//! P03's runner makes the run's id and the run's clone itself, and starts the CLI right after
+//! asking its launcher for a session. Everything that needs the id or the clone (the planning
+//! copy, the brief, the `commit-msg` hook, the socket, the run's record) therefore happens in
+//! [`PrepLauncher`], which wraps the real launcher: its `start` is told the id and the clone,
+//! prepares the run and only then starts the session, with the run's mounts and variables added.
+
+use std::fmt::Display;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use loom_core::decider::{Decider, DeciderContext};
+use loom_core::kit::{Brief, Role};
+use loom_core::run::RunId;
+use loom_run::WorkerClone;
+use loom_run::clone_hooks::install_commit_msg;
+use loom_run::config::RunConfig;
+use loom_run::kit::Kit;
+use loom_run::launcher::{LaunchContext, LaunchError, Launcher, Session};
+use loom_run::workspace::run_dir;
+use loom_store::runs::{NewRun, RunInputs, RunStore};
+use tokio::net::UnixListener;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use super::events::Recorded;
+use super::plan_copy;
+use super::spec::{Layout, Settings, prompt};
+use super::{RunPlan, StartHook};
+use crate::decider_socket::{RunSocket, serve_run};
+use crate::poll::hash::content_hash;
+
+/// A step of the preparation failed; the run ends as failed with this as its reason.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct PrepareError(String);
+
+/// Adds what was being done to an error.
+fn at<E: Display>(what: &'static str) -> impl FnOnce(E) -> PrepareError {
+    move |e| PrepareError(format!("{what}: {e}"))
+}
+
+/// What the preparation made, which the driver reads when the run ends.
+#[derive(Default)]
+pub(super) struct State {
+    /// The run's directory.
+    pub run_dir: Option<PathBuf>,
+    /// The clone's handle once its worker started: all the capturer gets of it.
+    pub worker: Option<WorkerClone>,
+    /// The commit the run started from, the capture's prerequisite.
+    pub base: Option<String>,
+    /// The brief the run got.
+    pub brief: Option<Brief>,
+    /// The socket server's cancellation and task.
+    pub serve: Option<(CancellationToken, JoinHandle<()>)>,
+    /// Why the preparation failed.
+    pub error: Option<String>,
+}
+
+/// What a run's preparation needs, and where it leaves its results.
+pub(super) struct Shared {
+    pub plan: RunPlan,
+    pub config: RunConfig,
+    pub settings: Settings,
+    pub runs: RunStore,
+    pub decider: Arc<dyn Decider>,
+    /// Tells the event writer whether the run's record exists.
+    pub recorded: watch::Sender<Recorded>,
+    pub state: Mutex<State>,
+    /// Runs once the run's files are ready, before its record is written.
+    pub started: Mutex<Option<StartHook>>,
+}
+
+impl Shared {
+    /// Changes the state; a poisoned lock still holds what was written.
+    pub(super) fn note(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// Takes the whole state, leaving it empty.
+    pub(super) fn take(&self) -> State {
+        std::mem::take(&mut *self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Prepares the run named by `ctx` and returns the launch with the run's mounts and variables.
+    async fn prepare(&self, ctx: LaunchContext) -> Result<LaunchContext, PrepareError> {
+        let run = ctx.run;
+        let dir = run_dir(&self.config, run);
+        let layout = Layout::new(self.settings.placement, &dir, ctx.workspace.path());
+        self.note(|s| s.run_dir = Some(dir.clone()));
+        let (brief, mut inputs) = self.assemble(&ctx, &layout)?;
+        self.note(|s| s.brief = Some(brief.clone()));
+        if self.plan.role != Role::Slicer {
+            install_commit_msg(&ctx.workspace, &self.plan.item.key, run)
+                .await
+                .map_err(at("cannot install the commit-msg hook"))?;
+        }
+        let base_commit = ctx
+            .workspace
+            .git(&["rev-parse", "HEAD"])
+            .await
+            .map_err(at("cannot read the clone's HEAD"))?;
+        self.note(|s| s.base = Some(base_commit.clone()));
+        let kit = Kit::prepare(&self.config, &self.plan.kit)
+            .await
+            .map_err(at("cannot prepare the kit"))?;
+        self.serve(&ctx, &layout, &brief)?;
+        inputs.brief = brief;
+        let hook = self
+            .started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook(run)
+                .await
+                .map_err(at("the run was not allowed to start"))?;
+        }
+        self.runs
+            .start(&NewRun {
+                id: run,
+                item: self.plan.item.clone(),
+                role: self.plan.role,
+                attempt: self.plan.attempt,
+                kit_ref: self.plan.kit.version.clone(),
+                kit_version: kit.manifest_version().to_owned(),
+                branch: self.plan.branch.clone(),
+                base_commit,
+                inputs,
+            })
+            .await
+            .map_err(at("cannot record the run"))?;
+        let _ = self.recorded.send(Recorded::Yes);
+        let mut launch = ctx;
+        launch
+            .mounts
+            .extend(layout.mounts(self.plan.role != Role::Slicer));
+        launch.vars.extend(layout.vars());
+        Ok(launch)
+    }
+
+    /// The brief, the planning copy and, for a slicer, the provisioned clone; returns the brief
+    /// and the run's inputs (the brief is filled in by the caller).
+    fn assemble(
+        &self,
+        ctx: &LaunchContext,
+        layout: &Layout,
+    ) -> Result<(Brief, RunInputs), PrepareError> {
+        let plan = &self.plan;
+        let run = ctx.run;
+        let repo = loom_plan::read(&plan.planning).map_err(at("cannot read the planning repo"))?;
+        let mut mounts = Vec::new();
+        let mut plan_files = Vec::new();
+        let mut brief = if plan.role == Role::Slicer {
+            loom_run::provision::provision(ctx.workspace.path(), &ctx.kit)
+                .map_err(at("cannot provision the kit"))?;
+            loom_plan::brief::for_slicer(&repo, &plan.item.key, &layout.work_seen, run)
+                .map_err(at("cannot build the brief"))?
+        } else {
+            let mut runs = plan.earlier_runs.clone();
+            runs.push(run);
+            let brief = loom_plan::brief::for_story(&repo, &plan.item.key, plan.role, run, runs)
+                .map_err(at("cannot build the brief"))?;
+            let copy = plan_copy::build(&repo, plan.role, &plan.item.key, &layout.plan_host)
+                .map_err(at("cannot make the planning copy"))?;
+            mounts.push((loom_core::kit::PLAN_ROOT.to_owned(), copy.hash));
+            plan_files = copy.files;
+            brief
+        };
+        brief.plan_root.clone_from(&layout.plan_seen);
+        let text = serde_json::to_string_pretty(&brief).map_err(at("cannot write the brief"))?;
+        std::fs::write(&layout.brief_host, text).map_err(at("cannot write the brief"))?;
+        let dir = layout
+            .brief_host
+            .parent()
+            .ok_or_else(|| PrepareError("the brief has no directory".to_owned()))?;
+        let hash =
+            content_hash(dir, &["brief.json".to_owned()]).map_err(at("cannot hash the brief"))?;
+        mounts.insert(0, ("/loom/brief.json".to_owned(), hash));
+        let inputs = RunInputs {
+            prompt: prompt(plan),
+            brief: brief.clone(),
+            mounts,
+            plan_files,
+        };
+        Ok((brief, inputs))
+    }
+
+    /// Opens the run's socket and serves it on a task of its own.
+    fn serve(
+        &self,
+        ctx: &LaunchContext,
+        layout: &Layout,
+        brief: &Brief,
+    ) -> Result<(), PrepareError> {
+        let listener = UnixListener::bind(&layout.socket_host)
+            .map_err(at("cannot open the decider socket"))?;
+        let socket = RunSocket {
+            decider: Arc::clone(&self.decider),
+            ctx: DeciderContext {
+                project: self.plan.item.project.clone(),
+                item: self.plan.item.clone(),
+                run: Some(ctx.run),
+                brief: Some(brief.clone()),
+            },
+            store: self.runs.clone(),
+            run: ctx.run,
+            max_document_bytes: self.settings.max_document_bytes,
+        };
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(serve_run(listener, socket, cancel.clone()));
+        self.note(|s| s.serve = Some((cancel, task)));
+        Ok(())
+    }
+
+    /// Records why the preparation failed; the run has no record when it failed before it.
+    fn fail(&self, error: &PrepareError, run: RunId) {
+        tracing::error!(%run, "the run could not be prepared: {error}");
+        self.note(|s| s.error = Some(error.to_string()));
+        self.settle();
+    }
+
+    /// Tells the event writer that no record will come, unless one is there already. The driver
+    /// calls it when the run is over: a run that failed before its launcher was asked has none.
+    pub(super) fn settle(&self) {
+        self.recorded.send_if_modified(|r| {
+            let pending = *r == Recorded::Pending;
+            if pending {
+                *r = Recorded::Never;
+            }
+            pending
+        });
+    }
+}
+
+/// The launcher the runner gets: the real one, after the run is prepared.
+pub(super) struct PrepLauncher<L> {
+    pub inner: Arc<L>,
+    pub shared: Arc<Shared>,
+}
+
+impl<L: Launcher + 'static> Launcher for PrepLauncher<L> {
+    async fn start(&self, ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
+        let run = ctx.run;
+        match self.shared.prepare(ctx).await {
+            Ok(launch) => {
+                let session = self.inner.start(launch).await?;
+                let worker = session.worker_clone().clone();
+                self.shared.note(|s| s.worker = Some(worker));
+                Ok(session)
+            }
+            Err(error) => {
+                self.shared.fail(&error, run);
+                Err(LaunchError::Other(error.to_string()))
+            }
+        }
+    }
+
+    fn abort(&self, run: RunId) -> impl Future<Output = Result<(), LaunchError>> + Send {
+        self.inner.abort(run)
+    }
+}

@@ -14,6 +14,17 @@ workspace = true
 # Named crash points (`fail`), compiled in only for tests.
 failpoints = ["dep:fail", "fail/failpoints", "loom-store/failpoints"]
 
+# A fake `gh` for the tests (`tests/support/fake_gh.rs`); Cargo builds it with the tests.
+[[example]]
+name = "fake_gh"
+path = "tests/support/fake_gh.rs"
+
+# A scripted fake Claude CLI for the driver's tests (`tests/support/fake_worker/`). Not `fake_claude`:
+# that is P03's example in `loom-run`, and a workspace build would give both the same binary.
+[[example]]
+name = "fake_worker"
+path = "tests/support/fake_worker/main.rs"
+
 [dependencies]
 fail = { workspace = true, optional = true }
 loom-gate = { path = "../loom-gate" }
@@ -24,16 +35,22 @@ loom-run = { path = "../loom-run" }
 thiserror.workspace = true
 sqlx.workspace = true
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
 tokio-util.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+rmcp.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+rmcp = { workspace = true, features = ["client"] }
 loom = { path = ".", features = ["failpoints"] }
 loom-gate = { path = "../loom-gate", features = ["testing"] }
-tempfile.workspace = true
-toml.workspace = true
+# The source check of decision 0058 (`tests/no_host_git.rs`) parses the workspace's Rust.
+syn.workspace = true

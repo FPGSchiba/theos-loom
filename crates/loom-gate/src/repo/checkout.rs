@@ -183,15 +183,19 @@ impl Checkout {
         check_rev(from)?;
         check_rev(to)?;
         let raw = self
-            .git_bytes(&[
-                "diff",
-                "--name-status",
-                "--no-renames",
-                "-z",
-                from,
-                to,
-                "--",
-            ])
+            .bounded(
+                &[
+                    "diff",
+                    "--name-status",
+                    "--no-renames",
+                    "-z",
+                    from,
+                    to,
+                    "--",
+                ],
+                2 * MAX_LISTED,
+                MAX_LISTED_BYTES,
+            )
             .await?;
         let text = String::from_utf8_lossy(&raw);
         let mut fields = text.split('\0').filter(|f| !f.is_empty());
@@ -226,7 +230,11 @@ impl Checkout {
     pub async fn files(&self, commit: &str) -> Result<Vec<String>, GateError> {
         check_rev(commit)?;
         let raw = self
-            .git_bytes(&["ls-tree", "-r", "-z", "--name-only", commit])
+            .bounded(
+                &["ls-tree", "-r", "-z", "--name-only", commit],
+                MAX_LISTED,
+                MAX_LISTED_BYTES,
+            )
             .await?;
         Ok(String::from_utf8_lossy(&raw)
             .split('\0')
@@ -238,13 +246,33 @@ impl Checkout {
     /// The content of the file `path` in `commit`, byte for byte; `None` when `commit` has no
     /// file there (a folder is none).
     ///
+    /// The commit may be a worker's or a PR's, so the blob's size is asked first (`cat-file -s`)
+    /// and a file over [`MAX_READ_BYTES`] is refused without being read; the read itself runs
+    /// under the listings' time and data-memory cap.
+    ///
     /// # Errors
-    /// [`GateError`] when git fails.
+    /// [`GateError::FileTooLarge`] for a file over [`MAX_READ_BYTES`]; [`GateError`] when git
+    /// fails.
     pub async fn read(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>, GateError> {
-        match self.blob_id(commit, path).await? {
-            Some(id) => Ok(Some(self.git_bytes(&["cat-file", "blob", &id]).await?)),
-            None => Ok(None),
+        let Some(id) = self.blob_id(commit, path).await? else {
+            return Ok(None);
+        };
+        let size = self.git(&["cat-file", "-s", &id]).await?;
+        let size: u64 = size
+            .parse()
+            .map_err(|_| bad_output("cat-file -s", format!("size `{size}`")))?;
+        if size > MAX_READ_BYTES {
+            return Err(GateError::FileTooLarge {
+                path: path.to_owned(),
+                size,
+                cap: MAX_READ_BYTES,
+            });
         }
+        let args = ["cat-file", "blob", id.as_str()].map(OsStr::new);
+        Ok(Some(
+            git::run_capped_with(Some(&self.path), &args, git::Input::default(), LISTING_CAPS)
+                .await?,
+        ))
     }
 
     /// The id of the blob at `path` in `commit`; `None` when `commit` has no file there.
@@ -298,7 +326,7 @@ impl Checkout {
         let mut args = vec!["log", "-z", "--format=%H%x1f%B"];
         args.extend_from_slice(selection);
         args.push("--");
-        let raw = self.git_bytes(&args).await?;
+        let raw = self.bounded(&args, MAX_LISTED, MAX_LOG_BYTES).await?;
         let text = String::from_utf8_lossy(&raw);
         text.split('\0')
             .filter(|c| !c.trim().is_empty())
@@ -318,11 +346,56 @@ impl Checkout {
         git::run_str(Some(&self.path), args).await
     }
 
+    /// `git <args>` for a listing whose size the data decides (a PR's or a run's commits): at
+    /// most `records` NUL-ended records and `bytes` bytes, read as they come, under a time and
+    /// data-memory cap. Over either, or past the time, is [`GateError::TooLarge`].
+    async fn bounded(
+        &self,
+        args: &[&str],
+        records: usize,
+        bytes: u64,
+    ) -> Result<Vec<u8>, GateError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let bound = git::Bound {
+            records,
+            bytes,
+            separator: 0,
+        };
+        match git::run_capped_bounded(Some(&self.path), &args, LISTING_CAPS, bound).await {
+            Ok(git::Bounded::Complete(out)) => Ok(out),
+            Ok(git::Bounded::Over) => Err(GateError::TooLarge(format!(
+                "`git {}` lists more than {records} entries or {bytes} bytes",
+                args.first()
+                    .map(|a| a.to_string_lossy())
+                    .unwrap_or_default()
+            ))),
+            Err(git::GitError::TimedOut { limit, .. }) => Err(GateError::TooLarge(format!(
+                "a listing did not end within {limit:?}"
+            ))),
+            Err(other) => Err(other.into()),
+        }
+    }
+
     pub(super) async fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, git::GitError> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         git::run_bytes(Some(&self.path), &args).await
     }
 }
+
+/// The most bytes [`Checkout::read`] reads of one file: a source file is far smaller, and a
+/// file over it is refused unread ([`GateError::FileTooLarge`]).
+pub const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
+/// The most entries (paths, commits) a listing gives before it is [`GateError::TooLarge`].
+const MAX_LISTED: usize = 100_000;
+/// The most bytes a listing of paths gives: a path git allows and its status, per entry.
+const MAX_LISTED_BYTES: u64 = (MAX_LISTED as u64 + 1) * (4096 + 128);
+/// The most bytes a listing of commits with their messages gives.
+const MAX_LOG_BYTES: u64 = 256 * 1024 * 1024;
+/// The time and data-memory cap of a listing.
+const LISTING_CAPS: git::Caps = git::Caps {
+    time: git::FETCH_LIMIT,
+    data_bytes: 2 * 1024 * 1024 * 1024,
+};
 
 /// A revision that git could take for an option is refused.
 pub(super) fn check_rev(rev: &str) -> Result<(), GateError> {

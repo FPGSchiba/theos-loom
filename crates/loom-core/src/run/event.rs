@@ -10,7 +10,7 @@ use super::stop::StopCause;
 use super::usage::Usage;
 
 /// The id of a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RunId(pub Uuid);
 
 impl RunId {
