@@ -810,3 +810,50 @@ async fn the_shim_returns_an_error_for_no_reply_and_for_a_reply_it_cannot_read()
     assert!(errors[1].contains("without a reply"), "{errors:?}");
     Ok(())
 }
+
+// AC: TU-05.3
+#[tokio::test]
+async fn a_document_the_shim_cannot_send_is_an_error_reply_each_with_its_reason() -> Res<()> {
+    let served = serve(Arc::new(Recording::default()), true).await?;
+    let work = clone()?;
+    std::fs::create_dir_all(work.path().join("docs/folder.md"))?;
+    std::fs::write(work.path().join("docs/binary.md"), [0xff, 0xfe, 0x00])?;
+    // A dispatch log that cannot be read: its answer is only a claim, so the call goes on.
+    std::fs::create_dir_all(work.path().join(".git/loom/dispatches.jsonl"))?;
+    let log = work.path().join(".git/loom/ask-decider.jsonl");
+    let ask_for = |document: Option<&str>| AskDecider {
+        document: document.map(str::to_owned),
+        ..plan_approval()
+    };
+
+    let mut reasons = Vec::new();
+    for document in [
+        None,
+        Some("../outside.md"),
+        Some("/etc/passwd"),
+        Some("docs/folder.md"),
+        Some("docs/binary.md"),
+    ] {
+        let (_, result) = call_shim(&served.socket, &log, &ask_for(document)).await?;
+        assert_eq!(result.is_error, Some(true), "{document:?}: {result:?}");
+    }
+    for entry in decider_log::read(work.path())? {
+        reasons.push(entry.error.unwrap_or_default());
+    }
+
+    assert_eq!(reasons.len(), 5, "{reasons:?}");
+    for (reason, wanted) in reasons.iter().zip([
+        "names no document",
+        "not a path inside the clone",
+        "not a path inside the clone",
+        "cannot read the document",
+        "not UTF-8",
+    ]) {
+        assert!(reason.contains(wanted), "{reason} lacks {wanted}");
+    }
+    assert_eq!(served.store.calls(served.run).await?.len(), 0);
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}

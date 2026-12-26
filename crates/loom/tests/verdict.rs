@@ -225,6 +225,26 @@ async fn an_approval_before_a_later_change_of_the_document_does_not_hold() -> Te
 }
 
 #[tokio::test]
+async fn an_approved_document_that_is_not_committed_does_not_hold() -> TestResult {
+    let (dir, _) = refined()?;
+    let evidence = Evidence {
+        answered: 0,
+        approvals: vec![
+            approved(dir.path(), "design.md")?,
+            approved(dir.path(), "plan.md")?,
+        ],
+    };
+    git(dir.path(), &["rm", "-q", "plan.md"])?;
+    commit(dir.path(), "docs: drop the plan")?;
+    let text = failing(&refine(dir.path(), &evidence).await?);
+    assert!(
+        text.contains("plan.md") && text.contains("not committed"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_change_to_another_file_leaves_the_approval_valid() -> TestResult {
     let (dir, _) = refined()?;
     let evidence = Evidence {
