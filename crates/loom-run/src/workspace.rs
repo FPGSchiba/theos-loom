@@ -54,6 +54,13 @@ pub fn runs_root(config: &RunConfig) -> PathBuf {
     config.data_dir.join("runs")
 }
 
+/// Arms the guard (spec §10.7 point 2): registers [`runs_root`] so that no git of
+/// [`crate::git`] and no read of [`crate::jsonl`] touches a run's clone. Idempotent;
+/// [`crate::runner::Runner::new`] calls it, and the server calls it at its start, before any run.
+pub fn guard_runs_root(config: &RunConfig) {
+    crate::clone_guard::register(&runs_root(config));
+}
+
 /// The directory of `run`: `<data_dir>/runs/<run>`; the clone is its `work` subdirectory.
 #[must_use]
 pub fn run_dir(config: &RunConfig, run: RunId) -> PathBuf {

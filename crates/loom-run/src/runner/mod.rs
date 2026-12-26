@@ -78,7 +78,7 @@ where
     /// [`crate::UnstartedClone::git`] does, before the worker starts.
     #[must_use]
     pub fn new(config: RunConfig, launcher: L, store: S, prices: Option<PriceBook>) -> Self {
-        crate::clone_guard::register(&crate::workspace::runs_root(&config));
+        crate::workspace::guard_runs_root(&config);
         Self {
             config: Arc::new(config),
             launcher: Arc::new(launcher),

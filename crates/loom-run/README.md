@@ -164,9 +164,14 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
   directory, any argument (`-C`, `--git-dir`, `--work-tree`, `include.path=`, a positional path, a
   `file://` URL) or an explicit `GIT_*` variable resolves under it (`clone_guard`: canonicalised,
   symlinks and `..` resolved). Git starts with a cleared environment and an allowlist (`git_env`:
-  no `GIT_DIR`, `GIT_CONFIG_*`, ...). `jsonl`'s readers refuse the same root. Only
-  `UnstartedClone` gets past it, before the start. `crates/loom/tests/no_host_git.rs` fails on any
-  `Command::new` in production code outside a short allowlist of modules.
+  no `GIT_DIR`, `GIT_CONFIG_*`, ...; nor `SSH_AUTH_SOCK` or `GIT_SSH_COMMAND`, so git over SSH
+  with an agent doesn't work from Loom, while HTTPS with `GitAuth`'s explicit credential is
+  unaffected). `jsonl`'s readers refuse the same root. `UnstartedClone` is checked too, but may name
+  its own run directory, before the start. Relative words also resolve against every `-C` step. A
+  word a worker influences (a branch name, a path) that holds an absolute path under the runs root
+  makes that call fail loudly with `GitError::WorkerClone`; it is never run. `crates/loom/tests/no_host_git.rs` fails on any
+  `Command::new` in production code (parsed with `syn`, test code dropped by its `cfg`) outside a
+  short allowlist of modules.
 - `decider_log`: the run's log of decider calls (`append`, `read`, `answered`), which the refiner's
   check reads to count answered questions. It and the dispatch log are read through `jsonl`, which
   opens only a regular file (no symlink, FIFO or device) and reads at most 16 MiB: the logs are in

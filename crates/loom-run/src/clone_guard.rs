@@ -11,7 +11,7 @@
 //! - [`crate::jsonl`]'s readers refuse a file under a runs root ([`refused`]).
 //!
 //! The one way past it is [`crate::UnstartedClone::git`] (and the clone that makes it), which exist
-//! only until the worker starts. Inside a container no runs root is registered, so the worker's own
+//! only until the worker starts; even they may name only their own run directory under the root. Inside a container no runs root is registered, so the worker's own
 //! git on `/work` is never refused.
 //!
 //! **What counts as "resolves under the runs root".** Every path is made absolute (against git's
@@ -19,7 +19,7 @@
 //! folder, `..` and, on Windows, `\\?\` prefixes, 8.3 short names and letter case don't matter. A
 //! path that does not exist yet is resolved through its longest existing ancestor, the rest added
 //! lexically. Checked are:
-//! - git's working directory (or the process's);
+//! - git's working directory (or the process's), and every `-C` step from it;
 //! - **every argument**, whole: this covers `-C <dir>`, `--git-dir <dir>`, `--work-tree <dir>` and
 //!   any positional path (a clone's source or target, a fetched repository, a bundle). No argument is
 //!   skipped as "not a path": the guard does not know git's grammar, so it resolves each word, which
@@ -28,6 +28,11 @@
 //!   `include.path=<file>` (also as the value after `-c`), `--reference=<dir>`;
 //! - a `file://` URL, as the path it names (`url`'s own parser);
 //! - the values of the `GIT_*` variables a caller hands git explicitly (`GIT_INDEX_FILE`, ...).
+//!
+//! Relative words resolve against the working directory and every `-C` step.
+//!
+//! A word a worker influences (a branch name, a path in a commit) that holds an absolute path under
+//! the runs root makes the call fail loudly instead of running: refused, never silently passed.
 //!
 //! Not covered (left to the reviews, directive 4): paths git reads from stdin or from a file, and
 //! paths git finds by itself in configuration the host owns.
@@ -57,29 +62,43 @@ fn roots() -> Vec<PathBuf> {
     roots.iter().map(|root| resolve(root)).collect()
 }
 
-/// The path, of those named by a git command, that resolves under a runs root; `None` when the
-/// command may run. `cwd` is git's working directory (the process's when `None`); `env` the
-/// variables the caller hands git besides the inherited allowlist.
+/// The path, of those named by a git command, that resolves under a runs root (and not under
+/// `allowed`); `None` when the command may run. `cwd` is git's working directory (the process's
+/// when `None`); `env` the variables the caller hands git besides the inherited allowlist;
+/// `allowed` the one run directory an [`crate::UnstartedClone`] may name before its start.
+///
+/// Relative words resolve against git's working directory and against every `-C` step (git
+/// applies `-C` in order, each relative to the one before). A `-C` pair after the subcommand
+/// (`commit -C <commit>`) adds a base too: a superset, which can only refuse more.
 pub(crate) fn check_git(
     cwd: Option<&Path>,
     args: &[&OsStr],
     env: &[(&OsStr, &OsStr)],
+    allowed: Option<&Path>,
 ) -> Option<PathBuf> {
     let roots = roots();
     if roots.is_empty() {
         return None;
     }
+    let allowed = allowed.map(|dir| resolve(&absolute(dir)));
     let process_dir = std::env::current_dir().unwrap_or_default();
-    let base = match cwd {
+    let mut bases = vec![match cwd {
         Some(cwd) => process_dir.join(cwd),
         None => process_dir,
-    };
-    let under = |candidate: &Path| {
-        let path = resolve(&base.join(candidate));
+    }];
+    for pair in args.windows(2) {
+        if pair[0] == "-C" {
+            let last = bases.last().cloned().unwrap_or_default();
+            bases.push(last.join(pair[1]));
+        }
+    }
+    let refused = |path: &Path| {
+        let path = resolve(path);
         roots.iter().any(|root| inside(&path, root))
+            && !allowed.as_ref().is_some_and(|dir| inside(&path, dir))
     };
-    if under(Path::new("")) {
-        return Some(base);
+    if let Some(base) = bases.iter().find(|base| refused(base)) {
+        return Some(base.clone());
     }
     let named = args.iter().copied().chain(
         env.iter()
@@ -88,12 +107,17 @@ pub(crate) fn check_git(
     );
     for word in named {
         for candidate in candidates(word) {
-            if under(&candidate) {
+            if bases.iter().any(|base| refused(&base.join(&candidate))) {
                 return Some(candidate);
             }
         }
     }
     None
+}
+
+/// `path` made absolute against the process's working directory.
+fn absolute(path: &Path) -> PathBuf {
+    std::env::current_dir().unwrap_or_default().join(path)
 }
 
 /// The runs root `path` lies under, when it does: a file [`crate::jsonl`] must not read.
@@ -102,8 +126,7 @@ pub(crate) fn refused(path: &Path) -> Option<PathBuf> {
     if roots.is_empty() {
         return None;
     }
-    let base = std::env::current_dir().unwrap_or_default();
-    let path = resolve(&base.join(path));
+    let path = resolve(&absolute(path));
     roots.into_iter().find(|root| inside(&path, root))
 }
 
@@ -172,6 +195,10 @@ fn inside(path: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
 
+    fn check(cwd: Option<&Path>, args: &[&OsStr], env: &[(&OsStr, &OsStr)]) -> Option<PathBuf> {
+        check_git(cwd, args, env, None)
+    }
+
     fn os<'a>(words: &'a [&'a str]) -> Vec<&'a OsStr> {
         words.iter().map(OsStr::new).collect()
     }
@@ -189,11 +216,11 @@ mod tests {
     #[test]
     fn a_working_directory_under_the_root_is_refused_and_one_outside_is_not() {
         let (data, root, work) = layout();
-        assert!(check_git(Some(&work), &os(&["status"]), &[]).is_some());
-        assert!(check_git(Some(&root), &os(&["status"]), &[]).is_some());
+        assert!(check(Some(&work), &os(&["status"]), &[]).is_some());
+        assert!(check(Some(&root), &os(&["status"]), &[]).is_some());
         let mirror = data.path().join("mirrors");
         std::fs::create_dir_all(&mirror).expect("mkdir");
-        assert_eq!(check_git(Some(&mirror), &os(&["status"]), &[]), None);
+        assert_eq!(check(Some(&mirror), &os(&["status"]), &[]), None);
     }
 
     #[test]
@@ -227,14 +254,14 @@ mod tests {
         for form in forms {
             let args: Vec<&OsStr> = form.iter().map(OsStr::new).collect();
             assert!(
-                check_git(Some(&outside), &args, &[]).is_some(),
+                check(Some(&outside), &args, &[]).is_some(),
                 "not refused: {form:?}"
             );
         }
         let relative = os(&["fetch", "../runs/r1/work"]);
-        assert!(check_git(Some(&outside), &relative, &[]).is_some());
+        assert!(check(Some(&outside), &relative, &[]).is_some());
         assert_eq!(
-            check_git(
+            check(
                 Some(&outside),
                 &os(&["log", "--oneline", "HEAD", "-n", "1"]),
                 &[]
@@ -248,12 +275,9 @@ mod tests {
         let (data, _root, work) = layout();
         let index = work.join(".git").join("index");
         let env = [(OsStr::new("GIT_INDEX_FILE"), index.as_os_str())];
-        assert!(check_git(Some(data.path()), &os(&["write-tree"]), &env).is_some());
+        assert!(check(Some(data.path()), &os(&["write-tree"]), &env).is_some());
         let other = [(OsStr::new("LOOM_X"), index.as_os_str())];
-        assert_eq!(
-            check_git(Some(data.path()), &os(&["write-tree"]), &other),
-            None
-        );
+        assert_eq!(check(Some(data.path()), &os(&["write-tree"]), &other), None);
     }
 
     #[test]
@@ -262,9 +286,9 @@ mod tests {
         let root = data.path().join("later").join("runs");
         register(&root);
         let target = root.join("r9").join("work");
-        assert!(check_git(None, &[target.as_os_str()], &[]).is_some());
+        assert!(check(None, &[target.as_os_str()], &[]).is_some());
         std::fs::create_dir_all(&target).expect("mkdir");
-        assert!(check_git(Some(&target), &[], &[]).is_some());
+        assert!(check(Some(&target), &[], &[]).is_some());
     }
 
     #[cfg(unix)]
@@ -273,9 +297,9 @@ mod tests {
         let (data, _root, work) = layout();
         let link = data.path().join("innocent");
         std::os::unix::fs::symlink(&work, &link).expect("symlink");
-        assert!(check_git(Some(&link), &os(&["status"]), &[]).is_some());
+        assert!(check(Some(&link), &os(&["status"]), &[]).is_some());
         let arg = link.join(".git");
-        assert!(check_git(None, &[OsStr::new("--git-dir"), arg.as_os_str()], &[]).is_some());
+        assert!(check(None, &[OsStr::new("--git-dir"), arg.as_os_str()], &[]).is_some());
     }
 
     #[cfg(windows)]
@@ -283,10 +307,10 @@ mod tests {
     fn letter_case_and_verbatim_prefixes_do_not_hide_the_root() {
         let (_data, _root, work) = layout();
         let upper = PathBuf::from(work.to_string_lossy().to_uppercase());
-        assert!(check_git(Some(&upper), &[], &[]).is_some());
+        assert!(check(Some(&upper), &[], &[]).is_some());
         let verbatim = std::fs::canonicalize(&work).expect("canonical");
         assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
-        assert!(check_git(Some(&verbatim), &[], &[]).is_some());
+        assert!(check(Some(&verbatim), &[], &[]).is_some());
     }
 
     #[test]
@@ -295,5 +319,36 @@ mod tests {
         let log = work.join(".git").join("loom").join("dispatches.jsonl");
         assert!(refused(&log).is_some_and(|r| inside(&r, &resolve(&root))));
         assert_eq!(refused(&data.path().join("captures").join("x.jsonl")), None);
+    }
+
+    #[test]
+    fn relative_words_follow_the_c_chain() {
+        let (data, _root, _work) = layout();
+        let outside = data.path().join("inspect");
+        std::fs::create_dir_all(&outside).expect("mkdir");
+        // `-C ..` from `inspect` is the data dir; `runs/r1/work` relative to it is the clone.
+        let args = os(&["-C", "..", "fetch", "runs/r1/work"]);
+        assert!(check(Some(&outside), &args, &[]).is_some());
+        let chained = os(&["-C", "..", "-C", "runs", "status"]);
+        assert!(check(Some(&outside), &chained, &[]).is_some());
+        assert_eq!(
+            check(Some(&outside), &os(&["-C", "..", "status"]), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unstarted_clone_may_name_only_its_own_run_directory() {
+        let (_data, root, work) = layout();
+        let own = root.join("r1");
+        let other = root.join("r2").join("work");
+        std::fs::create_dir_all(&other).expect("mkdir");
+        assert_eq!(
+            check_git(Some(&work), &os(&["status"]), &[], Some(&own)),
+            None
+        );
+        let reach = [OsStr::new("fetch"), other.as_os_str()];
+        assert!(check_git(Some(&work), &reach, &[], Some(&own)).is_some());
+        assert!(check_git(Some(&root), &os(&["status"]), &[], Some(&own)).is_some());
     }
 }

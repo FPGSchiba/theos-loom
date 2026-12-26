@@ -65,11 +65,15 @@ pub async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError
     Ok(trimmed(&raw))
 }
 
-/// [`run`] past the guard: only for the clone of a run before its worker starts
-/// ([`crate::UnstartedClone`], which makes it and runs its setup), the one way past
-/// [`GitError::WorkerClone`].
-pub(crate) async fn run_unstarted(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
-    let command = configured(cwd, args, &[], &[], Guard::Unstarted)?;
+/// [`run`] for the clone of a run before its worker starts ([`crate::UnstartedClone`], which makes
+/// it and runs its setup): the guard still checks the command, but lets it name paths under that
+/// run's own directory `run_dir`, and no other under the runs root.
+pub(crate) async fn run_unstarted(
+    run_dir: &Path,
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+) -> Result<String, GitError> {
+    let command = configured(cwd, args, &[], &[], Guard::Unstarted(run_dir))?;
     let raw = execute(command, &display(args), None).await?;
     Ok(trimmed(&raw))
 }
@@ -637,6 +641,10 @@ fn capped_display(args: &[&OsStr]) -> String {
 /// started, also for a caller that streams git's output itself. The caller holds the time cap;
 /// the process is killed when its handle is dropped.
 ///
+/// The guard has checked the working directory, the arguments and the environment it was given:
+/// the caller must not give the returned command another working directory, more arguments or
+/// more environment, which the guard would not see.
+///
 /// # Errors
 /// [`GitError::WorkerClone`] when the guard refuses the command.
 pub fn capped_command(
@@ -683,6 +691,10 @@ fn network_command(cwd: Option<&Path>, args: &[&OsStr], env: Env<'_>) -> Result<
 /// streams git's input or output itself. Prompts for credentials are off, stdin is closed unless
 /// the caller pipes it, and the process is killed when its handle is dropped.
 ///
+/// The guard has checked the working directory, the arguments and the environment it was given:
+/// the caller must not give the returned command another working directory, more arguments or
+/// more environment, which the guard would not see.
+///
 /// # Errors
 /// [`GitError::WorkerClone`] when the guard refuses the command.
 pub fn command(cwd: Option<&Path>, args: &[&OsStr]) -> Result<Command, GitError> {
@@ -692,21 +704,27 @@ pub fn command(cwd: Option<&Path>, args: &[&OsStr]) -> Result<Command, GitError>
 /// Variables a caller hands git explicitly.
 type Env<'a> = &'a [(&'a OsStr, &'a OsStr)];
 
-/// Whether the guard checks a command: always, except for the clone of a run before its worker
-/// starts ([`run_unstarted`]).
+/// How the guard checks a command: nothing under the runs root, or, for the clone of a run before
+/// its worker starts ([`run_unstarted`]), nothing under it but that run's own directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Guard {
+enum Guard<'a> {
     Checked,
-    Unstarted,
+    Unstarted(&'a Path),
 }
 
 /// The guard every git passes before it is built (spec §10.7 point 2, H7): refuses a command that
 /// names a path under a registered runs root ([`clone_guard`]).
-fn admit(cwd: Option<&Path>, args: &[&OsStr], env: Env<'_>, guard: Guard) -> Result<(), GitError> {
-    if guard == Guard::Unstarted {
-        return Ok(());
-    }
-    match clone_guard::check_git(cwd, args, env) {
+fn admit(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    env: Env<'_>,
+    guard: Guard<'_>,
+) -> Result<(), GitError> {
+    let allowed = match guard {
+        Guard::Checked => None,
+        Guard::Unstarted(run_dir) => Some(run_dir),
+    };
+    match clone_guard::check_git(cwd, args, env, allowed) {
         None => Ok(()),
         Some(path) => Err(GitError::WorkerClone {
             command: display(args),
@@ -722,7 +740,7 @@ fn configured(
     args: &[&OsStr],
     config: &[(&str, &str)],
     env: Env<'_>,
-    guard: Guard,
+    guard: Guard<'_>,
 ) -> Result<Command, GitError> {
     with_args(Command::new("git"), cwd, args, config, env, guard)
 }
@@ -736,7 +754,7 @@ fn with_args(
     args: &[&OsStr],
     config: &[(&str, &str)],
     env: Env<'_>,
-    guard: Guard,
+    guard: Guard<'_>,
 ) -> Result<Command, GitError> {
     admit(cwd, args, env, guard)?;
     git_env::isolate(command.as_std_mut());

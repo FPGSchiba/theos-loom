@@ -208,4 +208,49 @@ mod tests {
         assert!(error.0.contains("no-such-remote"), "{}", error.0);
         assert!(!clone.exists());
     }
+
+    #[tokio::test]
+    async fn a_clone_and_a_partial_that_are_files_are_replaced() {
+        let (_dir, url, clone) = remote();
+        std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+        std::fs::write(&clone, "not a folder").unwrap();
+        std::fs::write(partial_of(&clone), "not a folder either").unwrap();
+
+        assert!(ensure_at(&url, &clone).await.unwrap());
+
+        assert!(clone.join("a").exists());
+        assert!(!partial_of(&clone).exists());
+    }
+
+    #[tokio::test]
+    async fn a_parent_that_is_a_file_is_an_io_error() {
+        let (dir, url, _clone) = remote();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "a file").unwrap();
+        let clone = blocker.join("clone");
+        let error = ensure_at(&url, &clone).await.unwrap_err();
+        // The folder for the clone couldn't be made: nothing was cloned.
+        assert!(
+            blocker.is_file() && !partial_of(&clone).exists(),
+            "{}",
+            error.0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_setting_git_refuses_is_a_git_error_and_no_clone_is_left() {
+        let (_dir, url, clone) = remote();
+        let spec = CloneSpec {
+            remote: &url,
+            branch: "main",
+            clone: &clone,
+            options: &[],
+            config: &[("nodots", "x")],
+        };
+        let error = ensure::<TestError>(&GitAuth::ambient(), &spec)
+            .await
+            .unwrap_err();
+        assert!(error.0.contains("config"), "{}", error.0);
+        assert!(!clone.exists());
+    }
 }

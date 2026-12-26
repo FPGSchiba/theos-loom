@@ -260,6 +260,8 @@ pub async fn production(
 
     // First: a host whose git can't fsck a bundle fetch (H2) never reads run data.
     crate::inspect::check_host().await?;
+    // The guard is armed before the first run, not only when the first runner is made.
+    loom_run::workspace::guard_runs_root(&config.run);
     let url = secret(lookup, config.env.database_url.as_str())?;
     let claude = secret(lookup, config.env.claude_token.as_str())?;
     let worker = secret(lookup, config.env.github_token.as_str())?;

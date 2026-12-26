@@ -4,8 +4,9 @@
 //! Nothing that steers git to another repository or configuration is inherited: not `GIT_DIR`,
 //! `GIT_WORK_TREE`, `GIT_CONFIG_*` (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`),
 //! `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_OBJECT_DIRECTORY`, `GIT_INDEX_FILE`, `GIT_EXEC_PATH` or
-//! `GIT_SSH_COMMAND`. A caller that needs one hands it over explicitly (a push's credential, a
-//! temporary index), where the guard sees it.
+//! `GIT_SSH_COMMAND`, nor `SSH_AUTH_SOCK` (git over SSH with an agent doesn't work from Loom;
+//! HTTPS with `GitAuth`'s explicit credential does). A caller that needs one hands it over
+//! explicitly (a push's credential, a temporary index), where the guard sees it.
 
 use std::process::Command;
 

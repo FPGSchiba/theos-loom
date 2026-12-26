@@ -52,3 +52,5 @@ tracing-subscriber.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 loom = { path = ".", features = ["failpoints"] }
 loom-gate = { path = "../loom-gate", features = ["testing"] }
+# The source check of decision 0058 (`tests/no_host_git.rs`) parses the workspace's Rust.
+syn.workspace = true

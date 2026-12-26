@@ -8,7 +8,8 @@
 //!
 //! This module is the one way past the guard of [`crate::git`] (`clone_guard`, spec §10.7 point
 //! 2): [`UnstartedClone::clone_from`] and [`UnstartedClone::git`] run git under the runs root, and
-//! nothing else in Loom may.
+//! nothing else in Loom may. Even they are checked: they may name their own run directory, and no
+//! other under the runs root.
 //!
 //! An `UnstartedClone` can't be used after its start:
 //!
@@ -80,7 +81,7 @@ impl UnstartedClone {
             mirror.as_os_str(),
             work.as_os_str(),
         ];
-        git::run_unstarted(None, &args).await?;
+        git::run_unstarted(run_dir, None, &args).await?;
         Ok(Self {
             run_dir: run_dir.to_owned(),
             work,
@@ -100,7 +101,7 @@ impl UnstartedClone {
     /// [`GitError`] when git cannot start or fails.
     pub async fn git(&self, args: &[&str]) -> Result<String, GitError> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        git::run_unstarted(Some(&self.work), &args).await
+        git::run_unstarted(&self.run_dir, Some(&self.work), &args).await
     }
 
     /// Hands the clone to its worker. Called only by a launcher, right before the worker's

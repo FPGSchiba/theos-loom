@@ -208,6 +208,14 @@ async fn only_an_unstarted_clone_runs_git_in_the_runs_root() {
         &git::run_str(Some(clone.path()), &["rev-parse", "HEAD"]).await,
         "plain git in an unstarted clone",
     );
+    // Even the setup may name only its own run directory under the runs root.
+    let other = data.join("runs").join("other").join("work");
+    make_repo(&other, &[("b.txt", "b\n")]);
+    let other = other.display().to_string();
+    refused(
+        &clone.git(&["fetch", "--", &other]).await,
+        "an unstarted clone reaching another run",
+    );
     let _worker = clone.start();
 }
 
