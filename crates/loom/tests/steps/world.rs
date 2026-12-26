@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use loom::driver::RunCapturer;
 use loom::facts::Stores;
 use loom::github::Gh;
 use loom::poll::{PollConfig, Poller};
@@ -97,6 +98,20 @@ impl Loop {
         let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
         let capturer = Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom")));
         let rig = Rig::capturing(|c| c, |gh| gh, Arc::clone(&decider), capturer, limits).await?;
+        Self::over(rig, decider).await
+    }
+
+    /// A loop whose runs are captured by `capturer`, under the default caps.
+    pub async fn capturing(capturer: Arc<dyn RunCapturer>) -> Res<Self> {
+        let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
+        let rig = Rig::capturing(
+            |c| c,
+            |gh| gh,
+            Arc::clone(&decider),
+            capturer,
+            CaptureLimits::default(),
+        )
+        .await?;
         Self::over(rig, decider).await
     }
 

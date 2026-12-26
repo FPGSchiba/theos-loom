@@ -13,6 +13,10 @@
 //! `break_clone_first` does the same for a worker that leaves its clone detached from the story
 //! branch after its work, so that the capture of the clone fails (and the run still completes).
 //!
+//! `hostile` leaves the clone armed after the work with every way into whoever runs git in it
+//! next (see `hostile.rs`): `{"hostile": {"markers": "<dir>", "borrowed": "<objects dir>",
+//! "secret_log": "<file>"}}`. Every trap writes a marker file into `markers` when it runs.
+//!
 //! `commit_files` writes files (clone-relative path to text) after the role's work and commits
 //! them: a worker that changes more than its role should.
 //!
@@ -21,6 +25,7 @@
 //! slicer `stories`, `commit`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -45,6 +50,20 @@ pub struct Script {
     pub builder_check: Option<String>,
     /// The branch the pull request goes into; `main` by default.
     pub base: Option<String>,
+    /// Leave the clone hostile after the work.
+    pub hostile: Option<Hostile>,
+}
+
+/// Where a hostile clone's traps point (all on the host, outside the clone).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hostile {
+    /// The folder every trap writes its marker file into.
+    pub markers: PathBuf,
+    /// The object folder of another repository, for `objects/info/alternates`.
+    pub borrowed: PathBuf,
+    /// A file the clone's skills log links to.
+    pub secret_log: PathBuf,
 }
 
 impl Script {

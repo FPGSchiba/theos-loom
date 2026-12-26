@@ -5,8 +5,13 @@
 // Test code throughout.
 #![cfg(test)]
 
+#[cfg(target_os = "linux")]
+#[path = "support/capture_image.rs"]
+mod capture_image;
 #[path = "steps/edges.rs"]
 mod edges;
+#[path = "steps/hostile_clone.rs"]
+mod hostile_clone;
 #[path = "steps/loop_fake.rs"]
 mod loop_fake;
 #[path = "steps/world.rs"]

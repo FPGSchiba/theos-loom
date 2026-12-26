@@ -242,24 +242,23 @@ exit 3
 }
 
 #[cfg(target_os = "linux")]
+#[path = "support/capture_image.rs"]
+mod capture_image;
+
+#[cfg(target_os = "linux")]
 mod podman {
     //! The Podman capturer, on CI (Podman; the image is pulled by its digest).
 
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     use serde_json::Value;
 
     use super::*;
+    use crate::capture_image::{self, IMAGE, REAL_LOOM};
     use loom_run::capture::PodmanCapturer;
 
-    /// `buildpack-deps:trixie-scm` (Debian with git), pinned by the digest of its multi-arch
-    /// index (R-ad, decision 0014).
-    const IMAGE: &str = "docker.io/library/buildpack-deps:trixie-scm@sha256:89616a31658cb4824ce7265ae639c9240d91662ac28a88538e644b5ae277e02f";
     /// P03's test image, for a stand-in worker container.
     const TEST_IMAGE: &str = "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0";
-    /// Where this build's `loom` is mounted; the image's `loom` is a wrapper that runs it.
-    const REAL_LOOM: &str = "/usr/local/bin/loom-build";
 
     fn podman(args: &[&str]) -> Result<String, String> {
         let out = Command::new("podman")
@@ -298,17 +297,7 @@ mod podman {
 
     /// A capturer whose `loom` first runs `before` (a shell line), then this build's `loom`.
     fn capturer(world: &World, before: &str) -> PodmanCapturer {
-        podman(&["pull", "--quiet", IMAGE]).expect("pull the capture image");
-        let wrapper = world.tmp.path().join("loom-wrapper");
-        std::fs::write(
-            &wrapper,
-            format!("#!/bin/sh\n{before}\nexec {REAL_LOOM} \"$@\"\n"),
-        )
-        .expect("write the wrapper");
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        PodmanCapturer::new("podman", IMAGE)
-            .with_volume(format!("{}:{REAL_LOOM}:ro", env!("CARGO_BIN_EXE_loom")))
-            .with_volume(format!("{}:/usr/local/bin/loom:ro", wrapper.display()))
+        capture_image::capturer(world.tmp.path(), before)
     }
 
     /// `podman inspect` of the run's capture container, once it runs.

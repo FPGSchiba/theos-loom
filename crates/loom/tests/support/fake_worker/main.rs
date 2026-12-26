@@ -3,6 +3,8 @@
 //! next to `fake_gh`; the local launcher runs it as `claude`.
 //!
 //! - `update` exits 0; `--version` prints `9.9.9 (Fake)`, as P03's fake CLI does.
+//! - `hostile <clone> <markers> <borrowed> <secret log>` arms a clone with a hostile worker's
+//!   traps (`hostile.rs`) and exits.
 //! - `-p …` reads the prompt from stdin and acts by the environment:
 //!   - `LOOM_ROLE` is the role: `refiner`, `implementer` or `slicer`. The brief is the file
 //!     `LOOM_BRIEF` names.
@@ -19,6 +21,7 @@
 //! `loom kit decider`, as an MCP client. The roles are one module each.
 
 mod git;
+mod hostile;
 mod implementer;
 mod mcp;
 mod refiner;
@@ -52,6 +55,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("update") => stream::out("Up to date (fake)\n").map(|()| ExitCode::SUCCESS),
         Some("--version") => stream::out("9.9.9 (Fake)\n").map(|()| ExitCode::SUCCESS),
+        Some("hostile") => arm_only(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("-p") => prompt(args),
         _ => Err(format!("unknown arguments {args:?}")),
     };
@@ -66,6 +70,20 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `hostile <clone> <markers> <borrowed> <secret log>`: arms a clone with the traps of a hostile
+/// worker and does nothing else (for a test that runs git in it on purpose).
+fn arm_only(args: &[String]) -> Result<(), String> {
+    let [work, markers, borrowed, secret_log] = args else {
+        return Err(format!("hostile wants 4 arguments, not {args:?}"));
+    };
+    let traps = script::Hostile {
+        markers: markers.into(),
+        borrowed: borrowed.into(),
+        secret_log: secret_log.into(),
+    };
+    hostile::arm(std::path::Path::new(work), &traps)
 }
 
 fn var(name: &str) -> Result<String, String> {
@@ -117,6 +135,11 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
     if ctx.script.breaks_clone_first(&role.to_string())? {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         git::run(&work, &["checkout", "-q", "--detach"])?;
+    }
+    if let Some(traps) = &ctx.script.hostile {
+        let work = std::env::current_dir().map_err(|e| e.to_string())?;
+        hostile::arm(&work, traps)?;
+        ctx.report.step("hostile");
     }
     if fails_late {
         ctx.report.write()?;
