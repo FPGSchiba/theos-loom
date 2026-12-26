@@ -80,7 +80,7 @@ Usage of this refine step (one process, `/cost`): $13.27 API-equivalent; claude-
 this step, the P05 refinement follow-ups of 3–22 Dec (PRs #44–#47, #46's test fix, the P07/P10
 answers), whose earlier processes weren't recorded.
 
-### Addendum (decision 0058): implement, 23 Dec 2026 (in progress)
+### Addendum (decision 0058): implement, 23–26 Dec 2026
 
 Plan Part C through subagent-driven development on PR #50. Done and reviewed: C1 (`loom kit
 capture`), C2 (the capture sandbox, `UnstartedClone`/`WorkerClone`), C3 (the inspection
@@ -92,6 +92,17 @@ Usage, process 1 (`/cost`, 23 Dec 2026, 3 h 16 min wall, 1 h 17 min API): $47.16
 claude-opus-5-5 728 in, 293.7k out, 99.0M cache read, 2.3M cache write ($39.57);
 claude-sonnet-5-5 426 in, 211.6k out, 34.2M cache read, 792.2k cache write ($7.52);
 claude-haiku-5-5 351.7k in, 42.7k out ($0.08).
+
+Done on 26 Dec 2026: C5–C9 complete and reviewed (C5 approvals bound to content; C6 the verdict
+on captured data; C7 pushes and slicing from the inspection repository, with tree-bomb and
+per-commit fixes; C8 the guard, a syn-based source check, `clone_git` removed; C9 the hostile-clone
+test, 28 traps proven live and none firing on the host). PR #50 at 3145b1d, all checks green.
+
+Usage, process 2 (`/cost`, 26 Dec 2026, 6 h 48 min wall, 2 h 16 min API): $92.29 API-equivalent;
+claude-opus-5-5 1.5k in, 543.3k out, 220.5M cache read, 4.7M cache write ($83.47);
+claude-sonnet-5-5 474 in, 157.8k out, 46.1M cache read, 982.7k cache write ($8.64);
+claude-haiku-5-5 729.0k in, 81.3k out ($0.17). The addendum's implementation in total:
+$139.45 (processes 1 and 2).
 
 ## Verdict
 
