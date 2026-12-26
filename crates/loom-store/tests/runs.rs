@@ -631,3 +631,30 @@ async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
     assert!(ended <= now);
     db.drop_db().await.unwrap();
 }
+
+// AC: TU-05.3
+#[tokio::test]
+async fn the_approvals_of_two_runs_of_one_story_stay_apart() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run_a = new_run("ED-1");
+    let run_b = new_run("ED-1");
+    store.start(&run_a).await.unwrap();
+    store.start(&run_b).await.unwrap();
+    let approval = |hash: &str| DeciderCall {
+        document_sha256: Some(hash.into()),
+        document: Some(hash.as_bytes().to_vec()),
+        ..plain_call()
+    };
+
+    store.call(run_a.id, &approval("aa")).await.unwrap();
+    store.call(run_b.id, &approval("bb")).await.unwrap();
+
+    let a = store.calls(run_a.id).await.unwrap();
+    let b = store.calls(run_b.id).await.unwrap();
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].document_sha256.as_deref(), Some("aa"));
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].document_sha256.as_deref(), Some("bb"));
+    db.drop_db().await.unwrap();
+}

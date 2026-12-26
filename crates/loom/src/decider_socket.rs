@@ -26,10 +26,20 @@ use tokio_util::sync::CancellationToken;
 
 use crate::digest::sha256_hex;
 
-/// The longest request line read; a longer one gets an error reply and is skipped. A document of
-/// the cap (1 MiB by default) escapes to at most six times its size in JSON, so a line has room
-/// for it.
-pub const MAX_LINE: usize = 8 * 1024 * 1024;
+/// What a line may hold besides the document: the ask, the builder-check answer, the framing.
+const LINE_SLACK: usize = 64 * 1024;
+
+/// The longest request line read for documents of at most `max_document_bytes`; a longer one gets
+/// an error reply and is skipped. JSON escapes a byte to at most six (``), so a document at
+/// the cap always fits: an honest large document gets the clear "bigger than" error, never
+/// "unreadable".
+#[must_use]
+pub fn max_line(max_document_bytes: u64) -> usize {
+    usize::try_from(max_document_bytes)
+        .unwrap_or(usize::MAX / 8)
+        .saturating_mul(6)
+        .saturating_add(LINE_SLACK)
+}
 
 /// How much of an unreadable line is kept in its record.
 const KEPT_OF_UNREADABLE: usize = 4096;
@@ -78,6 +88,8 @@ struct Served {
     socket: RunSocket,
     seq: AtomicI32,
     cancel: CancellationToken,
+    /// The longest line read ([`max_line`] of the socket's cap).
+    max_line: usize,
 }
 
 /// Serves the calls of one run on `listener` until `cancel` fires.
@@ -87,6 +99,7 @@ struct Served {
 /// connection is served until its peer closes it.
 pub async fn serve_run(listener: UnixListener, socket: RunSocket, cancel: CancellationToken) {
     let served = Arc::new(Served {
+        max_line: max_line(socket.max_document_bytes),
         socket,
         seq: AtomicI32::new(1),
         cancel: cancel.clone(),
@@ -109,7 +122,7 @@ async fn serve_connection(served: Arc<Served>, stream: UnixStream) {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     loop {
-        let line = match read_line(&mut read).await {
+        let line = match read_line(&mut read, served.max_line).await {
             Ok(Some(line)) => line,
             Ok(None) => return,
             Err(e) => {
@@ -135,16 +148,21 @@ async fn serve_connection(served: Arc<Served>, stream: UnixStream) {
 /// What came on one line.
 #[derive(Debug, PartialEq, Eq)]
 enum Line {
-    /// A line of at most [`MAX_LINE`] bytes, without its newline.
+    /// A line of at most the limit, without its newline.
     Text(String),
-    /// A line longer than [`MAX_LINE`]; it was read to its end and dropped.
+    /// A line longer than the limit; it was read to its end and dropped.
     TooLong,
 }
 
 /// Reads the next line; `None` at the end of the stream.
-async fn read_line(read: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Option<Line>> {
+async fn read_line(
+    read: &mut (impl AsyncBufRead + Unpin),
+    max_line: usize,
+) -> std::io::Result<Option<Line>> {
     let mut buf = Vec::new();
-    let limit = u64::try_from(MAX_LINE).unwrap_or(u64::MAX) + 1;
+    let limit = u64::try_from(max_line)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
     let n = (&mut *read).take(limit).read_until(b'\n', &mut buf).await?;
     if n == 0 {
         return Ok(None);
@@ -153,7 +171,7 @@ async fn read_line(read: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Op
         buf.pop();
         return Ok(Some(Line::Text(String::from_utf8_lossy(&buf).into_owned())));
     }
-    if buf.len() <= MAX_LINE {
+    if buf.len() <= max_line {
         // The stream ended without a newline: the last line.
         return Ok(Some(Line::Text(String::from_utf8_lossy(&buf).into_owned())));
     }
@@ -181,7 +199,7 @@ impl Served {
                 .map_err(|e| (unreadable(text), format!("cannot read the call: {e}"))),
             Line::TooLong => Err((
                 unreadable(""),
-                format!("the call is longer than {MAX_LINE} bytes"),
+                format!("the call is longer than {} bytes", self.max_line),
             )),
         };
         let mut call = DeciderCall {
@@ -305,11 +323,12 @@ mod tests {
 
     #[tokio::test]
     async fn lines_are_read_one_by_one_and_a_long_one_is_skipped() {
-        let long = "x".repeat(MAX_LINE + 10);
+        const MAX: usize = 1024;
+        let long = "x".repeat(MAX + 10);
         let input = format!("a\n{long}\nb");
         let mut read = BufReader::new(input.as_bytes());
         let mut lines = Vec::new();
-        while let Some(line) = read_line(&mut read).await.expect("read") {
+        while let Some(line) = read_line(&mut read, MAX).await.expect("read") {
             lines.push(line);
         }
         assert_eq!(
@@ -319,6 +338,17 @@ mod tests {
                 Line::TooLong,
                 Line::Text("b".into())
             ]
+        );
+    }
+
+    #[test]
+    fn a_line_has_room_for_a_document_of_the_cap_escaped_to_the_worst() {
+        let cap = 1024 * 1024;
+        // `` per byte is the widest JSON escape of a byte.
+        assert!(max_line(cap) >= 6 * 1024 * 1024 + LINE_SLACK);
+        assert!(
+            max_line(u64::MAX) > 0,
+            "a huge cap saturates, it does not wrap"
         );
     }
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use loom::decider_socket::{MAX_LINE, RunSocket, serve_run};
+use loom::decider_socket::{RunSocket, max_line, serve_run};
 use loom::digest::sha256_hex;
 use loom_core::decider::{
     ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
@@ -521,7 +521,9 @@ async fn an_approval_without_a_document_or_over_the_cap_is_an_error_and_is_recor
     let recording = Arc::new(Recording::default());
     let served = serve(recording.clone(), true).await?;
     let mut client = Client::connect(&served.socket).await?;
-    let big = "x".repeat(usize::try_from(DEFAULT_MAX_DOCUMENT_BYTES)? + 1);
+    // A control character escapes to six bytes: the line is the widest it can be, and the error
+    // is still the clear one about the document, not about an unreadable line.
+    let big = "\u{1}".repeat(usize::try_from(DEFAULT_MAX_DOCUMENT_BYTES)? + 1);
 
     let none = client.ask(&plan_approval()).await?;
     let over = client.approve(&plan_approval(), &big).await?;
@@ -755,7 +757,9 @@ async fn a_line_that_is_too_long_gets_an_error_is_recorded_and_the_next_is_serve
     let served = serve(Arc::new(StandIn::default()), true).await?;
     let mut client = Client::connect(&served.socket).await?;
 
-    let long = client.send(&"x".repeat(MAX_LINE + 1)).await?;
+    let long = client
+        .send(&"x".repeat(max_line(DEFAULT_MAX_DOCUMENT_BYTES) + 1))
+        .await?;
     let good = client.ask(&question()).await?;
 
     assert!(error_of(&long)?.contains("longer than"), "{long}");
@@ -852,6 +856,30 @@ async fn a_document_the_shim_cannot_send_is_an_error_reply_each_with_its_reason(
         assert!(reason.contains(wanted), "{reason} lacks {wanted}");
     }
     assert_eq!(served.store.calls(served.run).await?.len(), 0);
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-05.3
+#[tokio::test]
+async fn a_document_of_exactly_the_cap_fits_the_line_even_when_every_byte_escapes() -> Res<()> {
+    let recording = Arc::new(Recording::default());
+    let served = serve(recording.clone(), true).await?;
+    let mut client = Client::connect(&served.socket).await?;
+    let document = "\u{1}".repeat(usize::try_from(DEFAULT_MAX_DOCUMENT_BYTES)?);
+
+    let reply = reply_of(&client.approve(&plan_approval(), &document).await?)?;
+
+    assert_eq!(reply.outcome, Outcome::Approved);
+    assert_eq!(recording.seen().len(), 1);
+    assert_eq!(
+        served.store.calls(served.run).await?[0]
+            .document_sha256
+            .as_deref(),
+        Some(sha256_hex(document.as_bytes()).as_str())
+    );
     served.cancel.cancel();
     served.server.await?;
     served.db.drop_db().await?;
