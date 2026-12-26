@@ -2,7 +2,7 @@
 
 use loom_core::reconcile::{NotCounted, RunFact, RunOutcome, outcome};
 use loom_core::state::{ItemKind, ItemRef};
-use loom_store::runs::{DeciderCall, RunRow};
+use loom_store::runs::RunRow;
 
 use super::{Cx, FactsError};
 use crate::verdict::Report;
@@ -62,8 +62,7 @@ async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError>
             note: "the run ended without a cause".to_owned(),
         });
     };
-    let calls = cx.stores.runs.calls(row.id).await?;
-    let escalated = calls.iter().any(DeciderCall::escalated);
+    let escalated = cx.stores.runs.escalated(row.id).await?;
     let findings: Option<Vec<String>> =
         Report::stored(row).map(|r| r.failures.into_iter().map(|f| f.what).collect());
     Ok(outcome(cause, findings.as_deref(), escalated))

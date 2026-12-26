@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use loom::decider_socket::{RunSocket, max_line, serve_run};
+use loom::decider_socket::{
+    MAX_ASK_BYTES, MAX_BUILDER_CHECK_BYTES, MAX_CALLS, MAX_CONNECTIONS, RunSocket, max_line,
+    serve_run,
+};
 use loom::digest::sha256_hex;
 use loom_core::decider::{
     ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
@@ -880,6 +883,71 @@ async fn a_document_of_exactly_the_cap_fits_the_line_even_when_every_byte_escape
             .as_deref(),
         Some(sha256_hex(document.as_bytes()).as_str())
     );
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+// D3: a worker can't make the decider and the store work without end, nor grow the records.
+#[tokio::test]
+async fn a_call_with_too_long_texts_is_refused_and_a_long_builder_check_is_cut() -> Res<()> {
+    let served = serve(Arc::new(Recording::default()), true).await?;
+    let mut client = Client::connect(&served.socket).await?;
+    let long = AskDecider {
+        context: "x".repeat(MAX_ASK_BYTES),
+        ..question()
+    };
+    let reply = client.ask(&long).await?;
+    assert!(error_of(&reply)?.contains("say it shorter"), "{reply}");
+
+    let check = "\u{e4}".repeat(MAX_BUILDER_CHECK_BYTES);
+    let reply = client
+        .send(&json!({"ask": plan_approval(), "document": "p", "builder_check": check}).to_string())
+        .await?;
+    reply_of(&reply)?;
+
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].ask.context.len() <= 4096 && calls[0].error.is_some());
+    let kept = calls[1].builder_check.as_ref().ok_or("no builder check")?;
+    assert_eq!(kept.len(), MAX_BUILDER_CHECK_BYTES);
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_has_a_bounded_number_of_calls_and_connections() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true).await?;
+    // Every place is taken by a connection that says nothing; the next is served when one leaves.
+    let mut idle = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        idle.push(Client::connect(&served.socket).await?);
+    }
+    let mut client = Client::connect(&served.socket).await?;
+    let ask = json!({"ask": question()}).to_string();
+    let waiting = tokio::time::timeout(std::time::Duration::from_millis(300), client.send(&ask));
+    assert!(
+        waiting.await.is_err(),
+        "a connection over the bound is served"
+    );
+    idle.pop();
+    // The call that waited was sent already: this reads its reply, then sends the rest.
+    for _ in 1..MAX_CALLS {
+        reply_of(&client.send(&ask).await?)?;
+    }
+    client
+        .lines
+        .next_line()
+        .await?
+        .ok_or("no reply to the first call")?;
+    let over = client.send(&ask).await?;
+    assert!(error_of(&over)?.contains("calls"), "{over}");
+    assert!(client.send(&ask).await.is_err(), "the connection has ended");
+    let calls = served.store.calls(served.run).await?;
+    assert_eq!(calls.len(), usize::try_from(MAX_CALLS)?);
     served.cancel.cancel();
     served.server.await?;
     served.db.drop_db().await?;

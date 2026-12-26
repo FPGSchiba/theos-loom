@@ -4,7 +4,6 @@
 use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
-use loom_store::runs::DeciderCall;
 
 use super::{StepDeps, StepError, finish_implementer, finish_refiner, finish_slicer};
 use crate::verdict::Report;
@@ -24,8 +23,7 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
             run,
             reason: "it has no record".to_owned(),
         })?;
-    let calls = deps.stores.runs.calls(run).await?;
-    let escalated = calls.iter().any(DeciderCall::escalated);
+    let escalated = deps.stores.runs.escalated(run).await?;
     if !escalated && !Report::stored_passed(&row) {
         return Err(StepError::Run {
             run,

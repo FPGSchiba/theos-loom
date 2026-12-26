@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
 
 use loom_core::decider::{ApprovalCall, Decider, DeciderContext};
 use loom_core::kit::{AskDecider, AskKind, DeciderReply};
@@ -22,12 +23,13 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::digest::sha256_hex;
 
 /// What a line may hold besides the document: the ask, the builder-check answer, the framing.
-const LINE_SLACK: usize = 64 * 1024;
+const LINE_SLACK: usize = MAX_ASK_BYTES + 6 * MAX_BUILDER_CHECK_BYTES;
 
 /// The longest request line read for documents of at most `max_document_bytes`; a longer one gets
 /// an error reply and is skipped. JSON escapes a byte to at most six (``), so a document at
@@ -40,6 +42,20 @@ pub fn max_line(max_document_bytes: u64) -> usize {
         .saturating_mul(6)
         .saturating_add(LINE_SLACK)
 }
+
+/// The most connections of one run served at once; further ones wait to be accepted. The shim opens
+/// one per call.
+pub const MAX_CONNECTIONS: usize = 16;
+/// The most calls one run may make. A refiner asks a few dozen questions at most; past this a worker
+/// is stuck or floods Loom, and every call would be a decider's work and a stored row.
+pub const MAX_CALLS: i32 = 200;
+/// The most bytes the texts of a call (the question, its context, the options) may take together, as
+/// JSON. The document of an approval has its own cap.
+pub const MAX_ASK_BYTES: usize = 64 * 1024;
+/// The most bytes kept of a builder-check answer: it is a claim shown to the decider, never proof.
+pub const MAX_BUILDER_CHECK_BYTES: usize = 64 * 1024;
+/// How long the server waits after it could not accept a connection (no file descriptor left).
+const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
 
 /// How much of an unreadable line is kept in its record.
 const KEPT_OF_UNREADABLE: usize = 4096;
@@ -94,7 +110,8 @@ struct Served {
 
 /// Serves the calls of one run on `listener` until `cancel` fires.
 ///
-/// Each connection is served on its own task. Once `cancel` fires no new connection is accepted,
+/// Each connection is served on its own task, [`MAX_CONNECTIONS`] at once. A run gets [`MAX_CALLS`]
+/// calls; a later one gets an error reply, is not recorded and ends its connection. Once `cancel` fires no new connection is accepted,
 /// and a call that still comes on an open connection gets an error reply and is recorded; such a
 /// connection is served until its peer closes it.
 pub async fn serve_run(listener: UnixListener, socket: RunSocket, cancel: CancellationToken) {
@@ -104,16 +121,28 @@ pub async fn serve_run(listener: UnixListener, socket: RunSocket, cancel: Cancel
         seq: AtomicI32::new(1),
         cancel: cancel.clone(),
     });
-    loop {
-        tokio::select! {
-            () = cancel.cancelled() => break,
-            accepted = listener.accept() => match accepted {
+    let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let connections = async {
+        // The semaphore is never closed.
+        while let Ok(place) = Arc::clone(&places).acquire_owned().await {
+            match listener.accept().await {
                 Ok((stream, _)) => {
-                    tokio::spawn(serve_connection(Arc::clone(&served), stream));
+                    let served = Arc::clone(&served);
+                    tokio::spawn(async move {
+                        serve_connection(served, stream).await;
+                        drop(place);
+                    });
                 }
-                Err(e) => tracing::warn!(run = %served.socket.run, "cannot accept on the decider socket: {e}"),
-            },
+                Err(e) => {
+                    tracing::warn!(run = %served.socket.run, "cannot accept on the decider socket: {e}");
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                }
+            }
         }
+    };
+    tokio::select! {
+        () = cancel.cancelled() => {}
+        () = connections => {}
     }
 }
 
@@ -130,7 +159,16 @@ async fn serve_connection(served: Arc<Served>, stream: UnixStream) {
                 return;
             }
         };
-        let response = served.handle(&line).await;
+        let seq = served.seq.fetch_add(1, Ordering::SeqCst);
+        let over = !(1..=MAX_CALLS).contains(&seq);
+        let response = if over {
+            tracing::warn!(run = %served.socket.run, "the run made more than {MAX_CALLS} decider calls");
+            Response::Error(format!(
+                "the run has used its {MAX_CALLS} calls: decide with what you have, or end the run"
+            ))
+        } else {
+            served.handle(seq, &line).await
+        };
         let mut text = match serde_json::to_string(&response) {
             Ok(text) => text,
             Err(e) => {
@@ -140,6 +178,9 @@ async fn serve_connection(served: Arc<Served>, stream: UnixStream) {
         text.push('\n');
         if let Err(e) = write.write_all(text.as_bytes()).await {
             tracing::warn!(run = %served.socket.run, "cannot answer on the decider socket: {e}");
+            return;
+        }
+        if over {
             return;
         }
     }
@@ -191,12 +232,13 @@ async fn read_line(
 
 impl Served {
     /// Decides and records one line's call; every failure is an error reply.
-    async fn handle(&self, line: &Line) -> Response {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst);
+    async fn handle(&self, seq: i32, line: &Line) -> Response {
         let at = OffsetDateTime::now_utc();
         let request = match line {
             Line::Text(text) => serde_json::from_str::<Request>(text)
-                .map_err(|e| (unreadable(text), format!("cannot read the call: {e}"))),
+                .map_err(|e| format!("cannot read the call: {e}"))
+                .and_then(bounded)
+                .map_err(|why| (unreadable(text), why)),
             Line::TooLong => Err((
                 unreadable(""),
                 format!("the call is longer than {} bytes", self.max_line),
@@ -279,6 +321,22 @@ impl Served {
         }
         Ok(text.clone().into_bytes())
     }
+}
+
+/// `request` with its texts within their bounds: a call whose ask is too long is refused, as the
+/// worker can say it shorter; the builder check is not the worker's text to shorten, so it is cut.
+fn bounded(mut request: Request) -> Result<Request, String> {
+    let asked = serde_json::to_vec(&request.ask).map_or(usize::MAX, |text| text.len());
+    if asked > MAX_ASK_BYTES {
+        return Err(format!(
+            "the call's question, context and options take {asked} bytes, more than \
+             {MAX_ASK_BYTES}: say it shorter"
+        ));
+    }
+    if let Some(answer) = &mut request.builder_check {
+        answer.truncate(answer.floor_char_boundary(MAX_BUILDER_CHECK_BYTES));
+    }
+    Ok(request)
 }
 
 /// The record of a line that holds no readable call: a question whose context keeps the start of

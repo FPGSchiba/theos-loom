@@ -144,7 +144,21 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
     let ended = store.end(run.id, &end).await.unwrap().unwrap();
 
     assert_eq!(store.events(run.id).await.unwrap(), events);
-    assert_eq!(store.calls(run.id).await.unwrap(), vec![call, failed]);
+    assert_eq!(
+        store.calls(run.id).await.unwrap(),
+        vec![call.clone(), failed]
+    );
+    assert!(!store.escalated(run.id).await.unwrap());
+    let escalated = DeciderCall {
+        seq: 3,
+        reply: call.reply.clone().map(|r| DeciderReply {
+            outcome: Outcome::Escalated,
+            ..r
+        }),
+        ..call
+    };
+    store.call(run.id, &escalated).await.unwrap();
+    assert!(escalated.escalated() && store.escalated(run.id).await.unwrap());
     let row = store.get(run.id).await.unwrap().unwrap();
     assert_eq!(row.id, run.id);
     assert_eq!(row.key.as_str(), "ED-1");

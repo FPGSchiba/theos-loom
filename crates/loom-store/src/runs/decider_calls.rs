@@ -45,6 +45,23 @@ impl RunStore {
         Ok(())
     }
 
+    /// Whether the decider escalated a call of `run` to a human ([`DeciderCall::escalated`]),
+    /// without reading the calls and the documents they hold: the reconciler asks it of every run of
+    /// every item on each pass.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn escalated(&self, run: RunId) -> Result<bool, StoreError> {
+        let (found,): (bool,) = sqlx::query_as(
+            "select exists (select 1 from decider_calls \
+             where run_id = $1 and reply ->> 'outcome' = 'escalated')",
+        )
+        .bind(run.0)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(found)
+    }
+
     /// The decider calls of a run, in `seq` order.
     ///
     /// # Errors
