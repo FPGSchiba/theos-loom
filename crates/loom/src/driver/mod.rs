@@ -52,7 +52,7 @@ use crate::verdict::{BranchPrs, Check, Finding, Report};
 use events::Recorded;
 use prepare::{PrepLauncher, Shared, State};
 
-pub use capture::{CAPTURES, Captured, Capturing, RunCapturer};
+pub use capture::{Captured, Capturing, RunCapturer};
 pub use spec::{ENV_LOG, ENV_SOCKET, Placement, Settings};
 
 /// What a caller does at the moment a run has its id and its files and is about to be recorded

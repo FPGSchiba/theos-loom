@@ -28,7 +28,7 @@ use loom_core::decider::BoxFuture;
 use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
 use loom_run::WorkerClone;
-use loom_run::capture::{Capture, CaptureError, CaptureSpec, Capturer};
+use loom_run::capture::{CAPTURES, Capture, CaptureError, CaptureSpec, Capturer};
 use loom_run::check::CheckError;
 use loom_run::dispatch;
 use loom_run::workspace::mirror_path;
@@ -38,9 +38,6 @@ use crate::backoff::Backoff;
 use crate::config::CaptureConfig;
 use crate::inspect::{InspectError, InspectRepo, RunRefs, base_ref};
 use crate::step::Remote;
-
-/// The folder under the data directory that holds the capture folders.
-pub const CAPTURES: &str = "captures";
 
 /// [`Capturer`] as a trait object, so that the driver's type does not name the capturer
 /// (`PodmanCapturer` in production, `LocalCapturer` in tests).

@@ -3,7 +3,7 @@
 //! The move happens inside the driver, at the moment the run has its id and is about to be
 //! recorded, with that run as the cause ([`StartHook`]). Whatever comes of the run, the next pass
 //! reads its record and decides (`finish`, `retry` or `block`); a run whose work is not to be
-//! pushed has its clone removed here.
+//! pushed has its capture removed here (its clone went when it was captured).
 
 use loom_core::kit::Role;
 use loom_core::run::RunId;

@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 /// The version of the manifest's format.
 pub const FORMAT: u32 = 1;
+/// The ref of the clone's `HEAD` in the bundle.
+pub const HEAD_REF: &str = "refs/loom/head";
+/// The ref of the work tree's snapshot in the bundle.
+pub const SNAPSHOT_REF: &str = "refs/loom/snapshot";
 
 /// What happened to one log of the clone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,9 +40,9 @@ pub struct Manifest {
     pub run: RunId,
     /// The base commit: the bundle's prerequisite.
     pub base: String,
-    /// The clone's `HEAD` (`refs/loom/head` in the bundle).
+    /// The clone's `HEAD` ([`HEAD_REF`] in the bundle).
     pub head: String,
-    /// The snapshot commit of the work tree (`refs/loom/snapshot` in the bundle).
+    /// The snapshot commit of the work tree ([`SNAPSHOT_REF`] in the bundle).
     pub snapshot: String,
     /// The logs, in a fixed order.
     pub logs: Vec<LogEntry>,

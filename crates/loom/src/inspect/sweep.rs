@@ -7,11 +7,9 @@
 use std::path::Path;
 
 use loom_gate::repo::RepoId;
+use loom_run::capture::CAPTURES;
 
 use super::{InspectError, InspectRepo};
-
-/// The folder of the capture folders, under the data directory.
-const CAPTURES: &str = "captures";
 
 /// Removes the capture folders and drops the refs of every run in every inspection repository
 /// under `data_dir`. Tries everything; returns the first error.

@@ -39,6 +39,8 @@ pub use manifest::Manifest;
 pub use podman::PodmanCapturer;
 pub use read::read;
 
+/// The folder under the data directory that holds the capture folders, one per run.
+pub const CAPTURES: &str = "captures";
 /// The logs under the clone's `.git/loom/` that a capture copies to `logs/`.
 pub const LOGS: [&str; 3] = ["dispatches.jsonl", "skills.jsonl", "ask-decider.jsonl"];
 /// The manifest's file name in the capture folder.

@@ -22,7 +22,7 @@ use loom_run::check::{self, CheckError, CloneView, RepoView};
 
 pub use captured::{CapturedView, ViewCaps, export_caps};
 pub use evidence::{Approval, Evidence};
-pub use pr::{BranchPrs, GhCli, OfBranch, PrFacts, PrView};
+pub use pr::{BranchPrs, GhCli, PrFacts, PrView};
 pub use report::{Check, Finding, Report};
 pub use rules::RulesRepo;
 

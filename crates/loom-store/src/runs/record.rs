@@ -250,7 +250,7 @@ impl RunStore {
         Ok(())
     }
 
-    /// Marks an ended run as interrupted: its work was lost with its clone in a restart (R-e).
+    /// Marks an ended run as interrupted: its work was lost with its capture in a restart (R-e).
     /// Only `interrupted_at` is set; the run's stop cause and verdict stay what they were. The
     /// facts read the run as `NotCounted::Interrupted`, so no retry is used and the step starts
     /// again with the same attempt.

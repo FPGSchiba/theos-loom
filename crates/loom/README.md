@@ -61,8 +61,9 @@ touched before the server can work: the configuration is read, a decider is requ
 App is checked, and only then the database, the network and the containers are reached. Unix only.
 
 - **The config** (`config.rs`, one TOML file, unknown keys are errors): `project`, `data_dir`,
-  `[planning]` (`url`, `branch`), `poll_interval`, `shutdown_grace`, `state_sync_interval`,
-  `max_runs`, `[kit]`, `model`, `[identity]`, the caps per role, P03's `[run]`, `[audit]`,
+  `[planning]` (`url`, `branch`), `poll_interval_secs` (60), `shutdown_grace_secs` (30; after it
+  the runs still going are cancelled, uncounted, and get up to 30 more seconds to end),
+  `state_sync_interval_secs` (60, and never less: TU-02.3), `max_runs` (1), `[kit]`, `model`, `[identity]`, the caps per role, P03's `[run]`, `[audit]`,
   `[decider]`, `[capture]` and `[env]`. `[env]` holds the **names** of the variables with the secrets (database
   URL, Claude token, GitHub token, planning token); a value in a name's place is an error and is
   never echoed. Secrets are read once at start (rotation needs a restart).
@@ -107,13 +108,19 @@ App is checked, and only then the database, the network and the containers are r
   workers' token.
   `driver/` runs one worker: it prepares the clone and the planning copy (its files and their
   hashes go into the run record, TU-05.5), starts the run, records its events, stores the run's
-  end before its verdict, and discards the run directory on any error. A restart marks open runs interrupted
-  (recorded, not counted against the item).
+  end before its verdict, and discards the run directory on any error. What the verdict asks GitHub
+  is tried again for a moment; a completed run that still has no verdict was not judged, which
+  counts as interrupted. A restart marks open runs interrupted (recorded, not counted against the
+  item); five interrupted runs of a step in a row block it. A finish that fails in the same way for
+  an hour blocks its item with the cause (`reconciler/patience.rs`).
 - **The decider's socket** (`decider_socket.rs`, `decider_mcp.rs`): each run has a socket; the
   `loom` binary in the worker image is the MCP shim that forwards `ask_decider` calls to it.
-  Every call is logged and stored.
-- **The planning token** reaches git through `git_auth.rs`, never through a URL or an agent's
-  environment.
+  Every call is logged and stored. A run has 16 connections at once, 200 calls, and 64 KiB for
+  the texts of a call.
+- **The tokens** reach git through `loom_run::git_auth`, in git's environment only, never through a
+  URL, an argument or a clone's configuration. The planning token reads and writes the planning repo
+  (a slicer's clone included) and never reaches an agent; the workers' token reads the component
+  repositories and the kit, so with private ones it must have access to them.
 - **The rule is enforced in code** (spec §10.7): `loom-run`'s guard refuses host git under
   `<data_dir>/runs/`, `tests/no_host_git.rs` fails on any `Command::new` outside an allowlist,
   and `tests/steps/hostile_clone.rs` runs a story whose worker leaves a hostile clone (fsmonitor,
@@ -230,8 +237,9 @@ There is no config file (R-v). The Loom GitHub App comes from the environment (R
 [`loom-gate`](../loom-gate/README.md)). With `--plan`, `loom audit` reads R4's merged stories
 from the state store at `LOOM_DATABASE_URL`; without it the audit stops with exit 2 and says so,
 rather than pass R4 with those stories unchecked. `loom contract` doesn't read them.
-Until P05 and P07 there are no run records and no approvals: every PR is treated as having no
-run, and none is approved. Exit codes: 0 no rule fails, 1 a rule fails, 2 the repository, the
+The run records come from the store at `LOOM_DATABASE_URL` too; without it `loom contract` stops
+with exit 2 instead of taking a run's PR for one without a run. There are no approvals until P07: no
+PR counts as approved. Exit codes: 0 no rule fails, 1 a rule fails, 2 the repository, the
 plan or GitHub can't be read, the App is not installed on the repository or its key file is
 missing (the message names the repository and the missing piece, never the key).
 
@@ -249,11 +257,12 @@ library code is in `loom-core`, `loom-plan` and `loom-run`, see their READMEs. E
 
 | Command | Does | Exit |
 | --- | --- | --- |
-| `loom kit hook <session-start\|pre-tool-use\|stop>` | handles a Claude Code hook: JSON on stdin, the answer as JSON on stdout. Reads `LOOM_ROLE`, `LOOM_BRIEF` and `CLAUDE_PLUGIN_ROOT`; without a role it prints nothing | always 0; in worker mode a failure of the hook itself is a denial or a block on stdout |
+| `loom kit hook <session-start\|pre-tool-use\|post-tool-use\|stop>` | handles a Claude Code hook: JSON on stdin, the answer as JSON on stdout. Reads `LOOM_ROLE`, `LOOM_BRIEF` and `CLAUDE_PLUGIN_ROOT`; without a role it prints nothing | always 0; in worker mode a failure of the hook itself is a denial or a block on stdout |
 | `loom kit check --role <role> --brief <file> --work <dir>` | runs the role's end-of-run check and prints `fail: <what>` and `note: <text>` lines | 0 pass, 1 failures, 2 unreadable brief or the check could not be made |
 | `loom kit keys <dir>` | gives every new story of the planning repo at `<dir>` its key and prints `<key> <path>` per story | 0, or 2 when nothing could be assigned (nothing is written) |
 | `loom kit provision <dir> --kit <kit-dir>` | copies the kit's `BMad` runtime scripts into the planning copy `<dir>` and prints the written paths | 0, or 2 |
 | `loom kit schemas <dir>` | writes `brief.json`, `ask-decider.json` and `decider-reply.json` into the existing directory `<dir>` and prints the paths | 0, or 2 when `<dir>` can't be written |
+| `loom kit decider --socket <socket> --log <file> [--max-document-bytes <n>]` | serves the `ask_decider` MCP tool on stdio inside the worker's container: forwards each call over the run's socket (an approval with its document's text) and appends it to the ask-decider log. Unix only | 0 when the client closes, 2 when it can't serve |
 | `loom kit capture --out <dir> --base <sha> --branch <branch> --run <id> [--max-log-bytes <n>]` | turns the clone in the current directory into data, inside the capture sandbox: `run.bundle` (`refs/loom/head` and a `refs/loom/snapshot` of the work tree, base as prerequisite), copies of `.git/loom/*.jsonl` (regular files only, capped) and `capture.json`; prints the snapshot sha. Fails unless `HEAD` is on `<branch>` | 0, or 2 with `loom: capture: <why>` |
 
 `<role>` is `slicer`, `refiner` or `implementer`; an unknown role is a usage error (exit 2).

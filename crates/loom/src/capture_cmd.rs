@@ -14,15 +14,10 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use loom_core::run::RunId;
 use loom_run::capture::LOGS;
-use loom_run::capture::manifest::{FORMAT, LogEntry, LogState, Manifest};
+use loom_run::capture::manifest::{FORMAT, HEAD_REF, LogEntry, LogState, Manifest, SNAPSHOT_REF};
 use loom_run::jsonl::{self, Capped};
 
 use crate::plan_cmd::{OK, UNREADABLE};
-
-/// The ref of the clone's `HEAD` in the bundle.
-const HEAD_REF: &str = "refs/loom/head";
-/// The ref of the work tree's snapshot in the bundle.
-const SNAPSHOT_REF: &str = "refs/loom/snapshot";
 
 /// What `loom kit capture` was asked to do.
 #[derive(Debug)]

@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
-use loom_run::capture::manifest::is_sha;
+use loom_run::capture::manifest::{HEAD_REF, SNAPSHOT_REF, is_sha};
 use loom_run::capture::{Capture, CaptureLimits, Manifest};
 use loom_run::git::{self, Bound, Bounded, Caps, FETCH_LIMIT, GitError, Input};
 use loom_run::locks;
@@ -333,7 +333,7 @@ impl InspectRepo {
     ///    `max_bundle_bytes`, and is copied into a temporary file of Loom's whose first line must
     ///    be a v2 or v3 bundle header (H1);
     /// 2. only the copy is fetched, with fsck, under a data-memory and time cap (H2, H5), and only
-    ///    `refs/loom/head` and `refs/loom/snapshot` are taken (H6): any other ref of the bundle is
+    ///    [`HEAD_REF`] and [`SNAPSHOT_REF`] are taken (H6): any other ref of the bundle is
     ///    not stored;
     /// 3. the fetched head and snapshot must be the manifest's, the snapshot's only parent must be
     ///    head, and head must descend from the manifest's base (H6).
@@ -404,8 +404,8 @@ impl InspectRepo {
         copy: &Path,
         base_as_head: Option<&str>,
     ) -> Result<(), InspectError> {
-        let head = format!("refs/loom/head:{}", head_ref(run));
-        let snapshot = format!("refs/loom/snapshot:{}", snapshot_ref(run));
+        let head = format!("{HEAD_REF}:{}", head_ref(run));
+        let snapshot = format!("{SNAPSHOT_REF}:{}", snapshot_ref(run));
         let refspecs: Vec<&str> = if base_as_head.is_some() {
             vec![&snapshot]
         } else {

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use loom::github::{Gh, GithubError};
-use loom::verdict::{BranchPrs, OfBranch, PrView};
+use loom::verdict::BranchPrs;
 use serde_json::{Value, json};
 
 const TOKEN: &str = "ghp_secret-value-123";
@@ -266,16 +266,19 @@ async fn a_failing_gh_is_a_typed_error_naming_the_command_without_the_token() {
 #[tokio::test]
 async fn the_verdict_client_finds_the_pr_of_the_runs_branch_by_name_not_in_the_clone() {
     let s = Setup::new();
-    let work = tempfile::tempdir().expect("work");
-    let of_branch = OfBranch {
-        prs: &s.gh,
-        repo: "o/r",
-        branch: "loom/x",
-    };
-    assert!(of_branch.pr(work.path()).await.expect("none").is_none());
+    assert!(
+        s.gh.of_branch("o/r", "loom/x")
+            .await
+            .expect("none")
+            .is_none()
+    );
     // What the clone's branch would give is never asked for.
     s.state(&json!({"current": pr_json(8, "OPEN"), "loom/x": pr_json(9, "OPEN")}));
-    let facts = of_branch.pr(work.path()).await.expect("pr").expect("a pr");
+    let facts =
+        s.gh.of_branch("o/r", "loom/x")
+            .await
+            .expect("pr")
+            .expect("a pr");
     assert_eq!(facts.number, 9);
     let call = s.calls().pop().expect("call");
     assert_eq!(call["gh_token"], TOKEN);
@@ -285,7 +288,6 @@ async fn the_verdict_client_finds_the_pr_of_the_runs_branch_by_name_not_in_the_c
         call["cwd"].as_str().expect("cwd"),
         &home_of(s.dir.path())
     ));
-    assert!(s.gh.of_branch("o/r", "loom/x").await.expect("pr").is_some());
 }
 
 #[tokio::test]
@@ -326,12 +328,6 @@ async fn a_gh_that_cannot_be_started_is_a_spawn_error() {
 #[tokio::test]
 async fn the_verdict_client_reports_a_failing_gh_as_an_error() {
     let s = Setup::new().with_env("FAKE_GH_FAIL", "1");
-    let work = tempfile::tempdir().expect("work");
-    let of_branch = OfBranch {
-        prs: &s.gh,
-        repo: "o/r",
-        branch: "loom/x",
-    };
-    let err = of_branch.pr(work.path()).await.expect_err("gh fails");
+    let err = s.gh.of_branch("o/r", "loom/x").await.expect_err("gh fails");
     assert!(err.to_string().contains("gh pr view"), "{err}");
 }
