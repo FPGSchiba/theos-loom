@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use loom::run_lookup::StoreRunLookup;
@@ -860,6 +861,47 @@ async fn the_running_loop_takes_a_sliced_epic_in_once_and_queues_its_stories() -
     assert_eq!(history(&sb, &epic).await?, ["intake", "slicing", "active"]);
     assert_eq!(runs_of(&sb, &epic).await?.len(), 1);
     assert_eq!(stories_of(&sb, BARE_EPIC).await?.len(), 2);
+    sb.finish().await
+}
+
+// The leftovers of the slicing before (its open PR, its branch) are cleaned up before the first
+// slicer of a new one, which would start on the rejected branch otherwise and never get a PR.
+// AC: TU-05.6
+#[tokio::test]
+async fn an_epic_edited_after_an_escalated_slicing_is_sliced_again_with_one_new_run() -> Res<()> {
+    let escalated = loom_core::decider::SlicingVerdict::Escalated {
+        reason: "Jann decides".into(),
+    };
+    let decider = Arc::new(crate::Custom {
+        first_slicing: std::sync::Mutex::new(Some(escalated)),
+        ..crate::Custom::default()
+    });
+    let sb = Sandbox::deciding(&ONLY_THE_BARE_EPIC, decider).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+    until_state(&sb, &epic, "blocked").await?;
+    let old = prs_of(&sb, &epic).await?[0].clone();
+    assert_eq!(sb.gh_pr(old.number)?["state"], "OPEN");
+
+    // Jann answers with an edit of the epic.
+    let file = format!("{WITHOUT_STORIES}/epic-farewell.md");
+    sb.jann_edits(&file, |text| {
+        format!(
+            "{text}
+A clearer requirement.
+"
+        )
+    })?;
+    until_state(&sb, &epic, "active").await?;
+
+    let runs = runs_of(&sb, &epic).await?;
+    assert_eq!(runs.len(), 1, "one slicer since the new intake: {runs:?}");
+    assert!(passed(&runs[0]), "{runs:?}");
+    let prs = prs_of(&sb, &epic).await?;
+    assert_eq!(prs.len(), 2, "{prs:?}");
+    assert_eq!(prs[1].run, runs[0].id);
+    assert_eq!(sb.gh_pr(prs[1].number)?["state"], "MERGED");
+    assert_eq!(sb.gh_pr(old.number)?["state"], "CLOSED");
+    assert_eq!(intakes(&sb, &epic).await?, 2);
     sb.finish().await
 }
 

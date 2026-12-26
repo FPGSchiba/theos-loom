@@ -114,24 +114,31 @@ impl Sandbox {
     /// The sandbox with the stand-in decider, without the files `without` names (paths in the
     /// planning fixture, files or folders), so that a test runs only what it is about.
     pub async fn new(without: &[&str]) -> Res<Self> {
-        Self::over(without, Rig::new().await?).await
+        Self::deciding(without, Arc::new(StandIn::default())).await
+    }
+
+    /// The sandbox whose decider is `decider`.
+    pub async fn deciding(without: &[&str], decider: Arc<dyn Decider>) -> Res<Self> {
+        let rig = Rig::with(|c| c, |gh| gh, Arc::clone(&decider)).await?;
+        Self::over(without, rig, decider).await
     }
 
     /// The sandbox with a capturer that cannot capture (Loom's side, ruling C-6).
     pub async fn unrooted(without: &[&str]) -> Res<Self> {
+        let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
         let rig = Rig::capturing(
             |c| c,
             |gh| gh,
-            Arc::new(StandIn::default()),
+            Arc::clone(&decider),
             Arc::new(Unrooted),
             loom_run::capture::CaptureLimits::default(),
         )
         .await?;
-        Self::over(without, rig).await
+        Self::over(without, rig, decider).await
     }
 
-    async fn over(without: &[&str], mut rig: Rig) -> Res<Self> {
-        let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
+    /// The sandbox over `rig`; `decider` is the one the steps ask.
+    async fn over(without: &[&str], mut rig: Rig, decider: Arc<dyn Decider>) -> Res<Self> {
         // The rig's own remotes are replaced by the sandbox's.
         let remotes = rig.world.tmp.path().join("remotes");
         let named = remotes.join("sandbox");

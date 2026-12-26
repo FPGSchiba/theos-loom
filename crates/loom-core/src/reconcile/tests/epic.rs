@@ -174,6 +174,42 @@ fn an_epic_in_slicing_without_a_slicer_run_starts_one() {
     assert_eq!(steps(vec![drifted]), vec![]);
 }
 
+// A slicing belongs to its intake: the PR of an earlier one, merged or open, says nothing about
+// the slicing that begins now.
+// AC: TU-05.6
+#[test]
+fn a_pr_of_an_earlier_slicing_does_not_count_for_a_new_one() {
+    let start = |e: &crate::reconcile::ItemFacts| Step::StartRun {
+        item: e.item.clone(),
+        role: Role::Slicer,
+        attempt: 1,
+    };
+    let states = [
+        PrState::Merged { commit: None },
+        PrState::Open,
+        PrState::Closed,
+    ];
+    for state in states {
+        let e = epic("E").epic_at(EpicStatus::Slicing).pr(
+            5,
+            99,
+            state.clone(),
+            Some(SlicingVerdict::Approved),
+        );
+        assert_eq!(steps(vec![e.clone()]), vec![start(&e)], "{state:?}");
+        // The new slicer passed: its own pull request is what comes next.
+        let passed = e.run(1, Role::Slicer, 1, RunOutcome::Passed);
+        assert_eq!(
+            steps(vec![passed.clone()]),
+            vec![Step::Finish {
+                item: passed.item,
+                run: rid(1)
+            }],
+            "{state:?}"
+        );
+    }
+}
+
 // AC: TU-05.6
 #[test]
 fn a_passed_slicer_is_finished_with_its_pr() {

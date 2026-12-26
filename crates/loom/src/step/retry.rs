@@ -2,8 +2,8 @@
 //! slicing that was returned or closed.
 //!
 //! First what the failed attempt left on the remotes is cleaned up: its open pull request is closed
-//! with a comment naming the run, and the branch is put back to where the attempt started
-//! (the refined commit for an implementer; no branch at all for a slicer) with
+//! with a comment naming the run, and an implementer's branch is put back to where the attempt
+//! started, the refined commit (a slicer's goes, as before every slicer: `start`) with
 //! `git push --force-with-lease`, so a commit that Loom did not make is never overwritten. A
 //! branch that is not where Loom's runs left it, or a lease that fails, blocks the item with that
 //! as the reason. A refiner leaves nothing on the remotes (R-g). The lease-guarded push runs in
@@ -12,10 +12,10 @@
 use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
-use loom_store::runs::{PrState, RunRow};
+use loom_store::runs::RunRow;
 
 use super::finish::passed;
-use super::{StepDeps, StepError, block, start};
+use super::{StepDeps, StepError, block, leftovers, start};
 
 /// Cleans up after run `failed` and starts the role's next attempt.
 ///
@@ -38,41 +38,19 @@ pub(super) async fn run(
             reason: "it has no record".to_owned(),
         })?;
     let clean = match role {
-        Role::Refiner => true,
         Role::Implementer => implementer(deps, item, &row).await?,
-        Role::Slicer => slicer(deps, item, &row).await?,
+        // A refiner leaves nothing, and the start of every slicer cleans up after the one before.
+        Role::Refiner | Role::Slicer => true,
     };
     if clean {
-        start::run(deps, item, role, row.attempt.saturating_add(1)).await?;
-    }
-    Ok(())
-}
-
-/// Closes the open pull request of `branch` in `repo` with a comment naming `run`.
-async fn close_open_pr(
-    deps: &StepDeps,
-    repo: &str,
-    branch: &str,
-    run: RunId,
-) -> Result<(), StepError> {
-    let Some(pr) = deps
-        .gh_for(repo)
-        .find(repo, branch)
-        .await?
-        .filter(|pr| pr.state == "OPEN")
-    else {
-        return Ok(());
-    };
-    let comment = format!(
-        "Closed by Loom: run {run} did not lead to a merge. The next attempt starts again from a \
-         clean branch."
-    );
-    deps.gh_for(repo).close(repo, pr.number, &comment).await?;
-    if deps.stores.runs.pr_for(repo, pr.number).await?.is_some() {
-        deps.stores
-            .runs
-            .pr_state(repo, pr.number, PrState::Closed)
-            .await?;
+        start::run(
+            deps,
+            item,
+            role,
+            row.attempt.saturating_add(1),
+            Some(failed),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -81,7 +59,7 @@ async fn close_open_pr(
 /// when the item was blocked instead.
 async fn implementer(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<bool, StepError> {
     let repo = deps.repos.find(&item.component).await?;
-    close_open_pr(deps, &repo.slug, &row.branch, row.id).await?;
+    leftovers::close_open_pr(deps, &repo.slug, &row.branch, Some(row.id)).await?;
     let runs = deps.stores.runs.runs_of(&item.project, &item.key).await?;
     let refined = runs
         .iter()
@@ -126,34 +104,6 @@ async fn implementer(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<bo
             let note = format!(
                 "the story branch `{branch}` moved while Loom reset it; Loom did not overwrite \
                  it (run {}): {detail}",
-                row.id
-            );
-            block::block(deps, item, Some(row.id), &note).await?;
-            Ok(false)
-        }
-        Err(other) => Err(other),
-    }
-}
-
-/// Closes the slicing pull request and deletes the slicing branch, so the next slicer starts from
-/// the planning repo's branch. `false` when the item was blocked instead.
-async fn slicer(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<bool, StepError> {
-    close_open_pr(deps, &deps.planning_repo, &row.branch, row.id).await?;
-    let url = deps.poller.config().remote.clone();
-    let remote = &deps.planning_remote;
-    let Some(tip) = remote.tip(&url, &row.branch).await? else {
-        return Ok(true);
-    };
-    let inspection = deps.driver.inspection(&deps.planning_repo).await?;
-    match remote
-        .delete_branch(&inspection, &url, &row.branch, &tip)
-        .await
-    {
-        Ok(()) => Ok(true),
-        Err(StepError::StaleBranch { branch, detail }) => {
-            let note = format!(
-                "the slicing branch `{branch}` moved while Loom removed it; Loom did not \
-                 overwrite it (run {}): {detail}",
                 row.id
             );
             block::block(deps, item, Some(row.id), &note).await?;

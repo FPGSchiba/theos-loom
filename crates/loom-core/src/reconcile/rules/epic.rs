@@ -3,7 +3,7 @@
 use super::Pass;
 use crate::decider::{IntakeVerdict, SlicingVerdict};
 use crate::kit::Role;
-use crate::reconcile::facts::{ItemFacts, Mark, PrState, RunFact, RunOutcome, SlicingMode};
+use crate::reconcile::facts::{ItemFacts, Mark, PrFact, PrState, RunFact, RunOutcome, SlicingMode};
 use crate::reconcile::failure::{Progress, failed_twice_note, progress};
 use crate::reconcile::step::Step;
 use crate::state::{Cause, EpicState, EpicStatus, ItemStatus, StoryStatus, Target};
@@ -80,7 +80,7 @@ fn taken_in(pass: &mut Pass<'_>, e: &ItemFacts) {
 
 /// An epic in `slicing`: a merged slicing PR makes it active, else its slicer's runs decide.
 fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
-    if let Some(pr) = &e.pr
+    if let Some(pr) = own_pr(e)
         && let PrState::Merged { .. } = pr.state
     {
         let cause = Cause::SlicingMerged { pr: pr.number };
@@ -112,9 +112,16 @@ fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
     }
 }
 
+/// The pull request of this slicing: one that a run since the epic's last intake opened. An
+/// earlier slicing's, merged or not, belongs to the content that intake replaced.
+fn own_pr(e: &ItemFacts) -> Option<&PrFact> {
+    e.pr.as_ref()
+        .filter(|pr| e.runs.iter().any(|r| r.id == pr.run))
+}
+
 /// After a slicer passed: open its PR, have it reviewed, merge it with `auto` (R-o).
 fn slicing_pr(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
-    let Some(pr) = e.pr.as_ref().filter(|pr| pr.run == run.id) else {
+    let Some(pr) = own_pr(e).filter(|pr| pr.run == run.id) else {
         return pass.push(Step::Finish {
             item: e.item.clone(),
             run: run.id,

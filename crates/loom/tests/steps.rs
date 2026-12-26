@@ -53,6 +53,8 @@ struct Custom {
     inner: StandIn,
     escalate: bool,
     slicing: Option<SlicingVerdict>,
+    /// The verdict on the first slicing only; the next one gets `slicing`'s or the stand-in's.
+    first_slicing: std::sync::Mutex<Option<SlicingVerdict>>,
     intake_down: bool,
     /// The verdict on every backlog story's intake, instead of the stand-in's.
     story_intake: Option<IntakeVerdict>,
@@ -94,11 +96,13 @@ impl Decider for Custom {
         pr: &'a SlicingPr,
         ctx: &'a DeciderContext,
     ) -> BoxFuture<'a, Result<SlicingVerdict, DeciderError>> {
-        match &self.slicing {
-            Some(verdict) => {
-                let verdict = verdict.clone();
-                Box::pin(async move { Ok(verdict) })
-            }
+        let first = self
+            .first_slicing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match first.or_else(|| self.slicing.clone()) {
+            Some(verdict) => Box::pin(async move { Ok(verdict) }),
             None => self.inner.review_slicing(pr, ctx),
         }
     }

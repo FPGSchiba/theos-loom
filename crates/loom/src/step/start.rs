@@ -6,9 +6,10 @@
 //! pushed has its clone removed here.
 
 use loom_core::kit::Role;
+use loom_core::run::RunId;
 use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
 
-use super::{StepDeps, StepError, transition};
+use super::{StepDeps, StepError, leftovers, transition};
 use crate::driver::{RunPlan, RunResult, StartHook};
 
 /// The state an item is in while a worker of `role` works on it.
@@ -28,7 +29,11 @@ pub(super) fn branch_of(role: Role, item: &ItemRef) -> String {
     }
 }
 
-/// Starts `attempt` of `role` on `item` and waits for it to end.
+/// Starts `attempt` of `role` on `item` and waits for it to end. `after` is the run it retries.
+///
+/// A slicer always works from the planning repo's branch: what an earlier slicing left on its
+/// branch (a rejected one, one a crash or an edit of the epic cut short) goes first. When it can't
+/// be removed safely the epic is blocked and no run starts.
 ///
 /// # Errors
 /// [`StepError`] when the run cannot be made or recorded; the item has then not been moved to the
@@ -38,7 +43,13 @@ pub(super) async fn run(
     item: &ItemRef,
     role: Role,
     attempt: u8,
+    after: Option<RunId>,
 ) -> Result<(), StepError> {
+    if role == Role::Slicer
+        && !leftovers::slicing(deps, item, &branch_of(role, item), after).await?
+    {
+        return Ok(());
+    }
     let plan = plan(deps, item, role, attempt).await?;
     let hook = move_hook(deps, item, role);
     let result = deps.driver.run(plan, Some(hook)).await?;

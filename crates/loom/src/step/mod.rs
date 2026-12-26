@@ -17,6 +17,7 @@ mod finish_implementer;
 mod finish_refiner;
 mod finish_slicer;
 mod intake;
+mod leftovers;
 mod loom_section;
 mod merge_slicing;
 mod moves;
@@ -50,7 +51,7 @@ pub async fn execute(deps: &StepDeps, step: &Step) -> Result<(), StepError> {
             item,
             role,
             attempt,
-        } => start::run(deps, item, *role, *attempt).await,
+        } => start::run(deps, item, *role, *attempt, None).await,
         Step::Finish { item, run } => finish::run(deps, item, *run).await,
         Step::Retry { item, role, failed } => retry::run(deps, item, *role, *failed).await,
         Step::Block { item, runs, note } => block::run(deps, item, runs, note).await,
