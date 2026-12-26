@@ -9,10 +9,13 @@ use loom_core::kit::{Outcome, Role};
 use loom_core::state::ItemRef;
 use loom_store::runs::RunRow;
 
+use super::pr_body::one_line;
 use super::{StepDeps, StepError};
 
-/// The heading of the section; its presence marks a body as completed.
-pub(super) const SECTION_HEADING: &str = "## Loom";
+/// The most decisions the section lists, and the most characters of each question and answer: the
+/// section must fit GitHub's limit on a body with the worker's own text; the run records have all.
+const MAX_DECISIONS: usize = 40;
+const MAX_TEXT: usize = 300;
 
 /// The section for the implementer run `row` of `item`.
 pub(super) async fn build(
@@ -21,7 +24,7 @@ pub(super) async fn build(
     row: &RunRow,
 ) -> Result<String, StepError> {
     let runs = deps.stores.runs.runs_of(&item.project, &item.key).await?;
-    let mut out = format!("{SECTION_HEADING}\n\n- Story: `{}`\n", item.key);
+    let mut out = format!("## Loom\n\n- Story: `{}`\n", item.key);
     out.push_str("- Runs:\n");
     for run in &runs {
         let end = run.stop_cause.as_ref().map_or_else(
@@ -35,25 +38,34 @@ pub(super) async fn build(
         );
     }
     let _ = writeln!(out, "- Kit: `{}` ({})", row.kit_ref, row.kit_version);
-    let _ = writeln!(out, "- Subagent dispatches: {}", dispatches(deps, row));
+    let _ = writeln!(
+        out,
+        "- Subagent dispatches (reported by the worker, not checked by Loom): {}",
+        dispatches(deps, row)
+    );
     out.push_str("- Decisions made during the story:\n");
-    let mut any = false;
+    let mut decisions = 0;
     for run in &runs {
         for call in deps.stores.runs.calls(run.id).await? {
             let Some(reply) = call.reply.filter(|r| r.outcome == Outcome::Answered) else {
                 continue;
             };
-            any = true;
+            decisions += 1;
+            if decisions > MAX_DECISIONS {
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "  - {} -> {}",
-                one_line(&call.ask.question),
-                one_line(&reply.answer)
+                one_line(&call.ask.question, MAX_TEXT),
+                one_line(&reply.answer, MAX_TEXT)
             );
         }
     }
-    if !any {
+    if decisions == 0 {
         out.push_str("  - none\n");
+    } else if decisions > MAX_DECISIONS {
+        let _ = writeln!(out, "  - and {} more", decisions - MAX_DECISIONS);
     }
     Ok(out)
 }
@@ -86,19 +98,4 @@ fn dispatches(deps: &StepDeps, row: &RunRow) -> String {
         .map(|(name, (allowed, denied))| format!("{name} {allowed} allowed, {denied} denied"))
         .collect::<Vec<_>>()
         .join("; ")
-}
-
-/// `text` on one line.
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::one_line;
-
-    #[test]
-    fn a_decision_is_one_line() {
-        assert_eq!(one_line("a\n  b\tc"), "a b c");
-    }
 }

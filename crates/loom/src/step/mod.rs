@@ -21,6 +21,7 @@ mod leftovers;
 mod loom_section;
 mod merge_slicing;
 mod moves;
+mod pr_body;
 mod pr_state;
 mod remote;
 mod repos;

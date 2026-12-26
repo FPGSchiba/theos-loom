@@ -5,8 +5,7 @@
 use loom_core::state::{Cause, ItemRef, StoryState, Target};
 use loom_store::runs::RunRow;
 
-use super::loom_section::{self, SECTION_HEADING};
-use super::{StepDeps, StepError, transition};
+use super::{StepDeps, StepError, loom_section, pr_body, transition};
 
 /// Completes the implementer's pull request and moves the story.
 pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<(), StepError> {
@@ -23,9 +22,9 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result
     if runs.pr_for(&repo.slug, pr.number).await?.is_none() {
         runs.pr(&repo.slug, pr.number, item, row.id).await?;
     }
-    if !pr.body.lines().any(|l| l.trim_end() == SECTION_HEADING) {
-        let section = loom_section::build(deps, item, row).await?;
-        let body = format!("{}\n\n{section}", pr.body.trim_end());
+    let section = loom_section::build(deps, item, row).await?;
+    let body = pr_body::complete(&pr.body, row.id, &section);
+    if body != pr.body {
         deps.gh_for(&repo.slug)
             .edit_body(&repo.slug, pr.number, &body)
             .await?;

@@ -401,7 +401,9 @@ async fn the_loom_section_says_when_there_were_no_decisions_and_no_clone_to_read
     let edits = l.gh_calls_of("pr edit")?;
     let body = edits[0].last().ok_or("no body")?;
     assert!(
-        body.contains("- Subagent dispatches: not available"),
+        body.contains(
+            "- Subagent dispatches (reported by the worker, not checked by Loom): not available"
+        ),
         "{body}"
     );
     assert!(
@@ -454,6 +456,34 @@ async fn a_merge_commit_that_gh_prints_unreadably_is_an_error() -> Res<()> {
         matches!(bad, Err(loom::github::GithubError::Unreadable { .. })),
         "{bad:?}"
     );
+    l.finish().await
+}
+
+// The worker's own text is no proof of Loom's section being there.
+#[tokio::test]
+async fn a_worker_s_own_loom_heading_does_not_keep_loom_s_section_out() -> Res<()> {
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    let run = implemented(&l).await?;
+    l.gh_pr(
+        "story/SH-2",
+        &json!({"number": 42, "state": "OPEN", "title": "t", "body": "## Loom\n\n- fine\n",
+                "headRefName": "story/SH-2", "headRefOid": "h", "baseRefName": "main"}),
+    )?;
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    let edits = l.gh_calls_of("pr edit")?;
+    let body = edits.last().and_then(|e| e.last()).ok_or("no body")?;
+    assert!(body.contains("- Story: `SH-2`"), "{body}");
+    assert!(body.contains(&format!("run={run}")), "{body}");
     l.finish().await
 }
 
