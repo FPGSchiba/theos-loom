@@ -6,7 +6,7 @@
 //!
 //! Which repository, and which names its head and base go by, is a [`RulesRepo`]: on Loom's side
 //! the inspection repository with the run's `refs/runs/<id>/head` and
-//! `refs/remotes/origin/<base>`, never the worker's clone (decision 0058); inside the container
+//! `refs/runs/<id>/base` (the default branch), never the worker's clone (decision 0058); inside the container
 //! (`loom kit check`) the clone with `HEAD` and `origin/<base>`.
 
 use std::collections::BTreeSet;
@@ -29,7 +29,17 @@ use super::report::{Check, Finding};
 pub struct RulesRepo {
     dir: PathBuf,
     head: String,
-    base_prefix: &'static str,
+    base: Base,
+}
+
+/// The branch a pull request must go into, and what it is called in the repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Base {
+    /// The pull request's own base, as the clone's `origin/<base>`: the container does not know the
+    /// repository's default branch.
+    OfThePullRequest,
+    /// This branch, held by this ref.
+    Fixed { branch: String, reference: String },
 }
 
 impl RulesRepo {
@@ -39,18 +49,23 @@ impl RulesRepo {
         Self {
             dir: work.to_owned(),
             head: "HEAD".to_owned(),
-            base_prefix: "origin/",
+            base: Base::OfThePullRequest,
         }
     }
 
     /// Loom's inspection repository at `dir`, with the refs of `run`'s capture:
-    /// `refs/runs/<run>/head` and `refs/remotes/origin/<base>` (the mirror's branches).
+    /// `refs/runs/<run>/head` and `refs/runs/<run>/base`, the repository's default branch
+    /// `default_branch` as it was on GitHub at the verdict. A pull request into any other branch is
+    /// a finding, and never decides which commits are judged.
     #[must_use]
-    pub fn inspection(dir: &Path, run: RunId) -> Self {
+    pub fn inspection(dir: &Path, run: RunId, default_branch: &str) -> Self {
         Self {
             dir: dir.to_owned(),
             head: crate::inspect::head_ref(run),
-            base_prefix: "refs/remotes/origin/",
+            base: Base::Fixed {
+                branch: default_branch.to_owned(),
+                reference: crate::inspect::base_ref(run),
+            },
         }
     }
 }
@@ -63,9 +78,7 @@ async fn facts(
 ) -> Result<(String, Vec<CommitInfo>, BTreeSet<String>), GateError> {
     let checkout = Checkout::at(&repo.dir);
     let head = checkout.resolve(&repo.head).await?;
-    let merge_base = checkout
-        .merge_base(&repo.head, &format!("{}{base}", repo.base_prefix))
-        .await?;
+    let merge_base = checkout.merge_base(&repo.head, base).await?;
     let commits = checkout.commits(&merge_base, &head).await?;
     let tagged = head_tag_ids(&checkout, &head).await?;
     Ok((head, commits, tagged))
@@ -81,7 +94,23 @@ pub(super) async fn findings(
         .story
         .as_ref()
         .ok_or(CheckError::MissingField { field: "story" })?;
-    let (head, commits, tagged) = facts(repo, &pr.base).await.map_err(|e| match e {
+    let mut found = Vec::new();
+    let base = match &repo.base {
+        Base::OfThePullRequest => format!("origin/{}", pr.base),
+        Base::Fixed { branch, reference } => {
+            if pr.base != *branch {
+                found.push(Finding::new(
+                    Check::Role,
+                    format!(
+                        "the pull request goes into `{}`, not into the default branch `{branch}`",
+                        pr.base
+                    ),
+                ));
+            }
+            reference.clone()
+        }
+    };
+    let (head, commits, tagged) = facts(repo, &base).await.map_err(|e| match e {
         GateError::TooLarge(why) => CheckError::TooLarge(why),
         other => CheckError::Git(other.to_string()),
     })?;
@@ -105,7 +134,8 @@ pub(super) async fn findings(
             .collect(),
         tagged,
     });
-    Ok(results.iter().flat_map(of_result).collect())
+    found.extend(results.iter().flat_map(of_result));
+    Ok(found)
 }
 
 fn of_result(result: &RuleResult) -> Vec<Finding> {

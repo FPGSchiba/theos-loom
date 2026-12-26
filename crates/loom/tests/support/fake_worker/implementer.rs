@@ -53,6 +53,18 @@ fn criterion_{n}() {{}}
         ctx.report.step("commit");
     }
     let branch = git::run(&work, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if ctx.script.main_moves {
+        git::run(&work, &["checkout", "-q", "-b", "somebody", "origin/main"])?;
+        std::fs::write(work.join("elsewhere.txt"), "x").map_err(|e| e.to_string())?;
+        git::commit(&work, &["elsewhere.txt"], "somebody else changed main")?;
+        git::run(&work, &["push", "-q", "origin", "somebody:main"])?;
+        git::run(&work, &["checkout", "-q", &branch])?;
+        git::run(
+            &work,
+            &["merge", "-q", "-m", "chore: merge main", "somebody"],
+        )?;
+        ctx.report.step("merge");
+    }
     if ctx.script.does("push") {
         git::run(&work, &["push", "-q", "-u", "origin", "HEAD"])?;
         ctx.report.step("push");

@@ -527,7 +527,7 @@ async fn an_implementer_with_conventional_commits_trailers_and_tags_passes() -> 
 
 // R4 and R8 read the repository and the refs they are given, not the clone: the inspection
 // repository holds the run's head and the base branch as `refs/runs/<id>/head` and
-// `refs/remotes/origin/main`, and a clone that changed afterwards does not matter to them.
+// `refs/runs/<id>/base`, and a clone that changed afterwards does not matter to them.
 // AC: TU-05.2
 #[tokio::test]
 async fn r4_and_r8_read_the_inspection_repository_not_the_clone() -> TestResult {
@@ -543,7 +543,7 @@ async fn r4_and_r8_read_the_inspection_repository_not_the_clone() -> TestResult 
             "-q",
             &inspection.path().display().to_string(),
             &format!("HEAD:{}", loom::inspect::head_ref(b.run)),
-            "main:refs/remotes/origin/main",
+            &format!("main:{}", loom::inspect::base_ref(b.run)),
         ],
     )?;
     // The clone moves on to a commit that fails R8 and drops the tags.
@@ -564,7 +564,7 @@ async fn r4_and_r8_read_the_inspection_repository_not_the_clone() -> TestResult 
         async move { verdict_on(Role::Implementer, brief, view, &repo, &no_evidence()).await }
     };
     let on_clone = rules(RulesRepo::clone_at(work)).await?;
-    let on_inspection = rules(RulesRepo::inspection(inspection.path(), b.run)).await?;
+    let on_inspection = rules(RulesRepo::inspection(inspection.path(), b.run, "main")).await?;
 
     let contract = |r: &Report| {
         r.failures
@@ -901,7 +901,7 @@ async fn a_head_that_is_a_tree_bomb_fails_the_check_as_too_large() -> TestResult
             "-q",
             &inspection.path().display().to_string(),
             "HEAD:refs/heads/work",
-            "main:refs/remotes/origin/main",
+            &format!("main:{}", loom::inspect::base_ref(b.run)),
         ],
     )?;
     let bomb = bomb_commit(inspection.path(), &head)?;
@@ -918,7 +918,7 @@ async fn a_head_that_is_a_tree_bomb_fails_the_check_as_too_large() -> TestResult
         Role::Implementer,
         &brief,
         &view,
-        &RulesRepo::inspection(inspection.path(), b.run),
+        &RulesRepo::inspection(inspection.path(), b.run, "main"),
         &no_evidence(),
     )
     .await?;

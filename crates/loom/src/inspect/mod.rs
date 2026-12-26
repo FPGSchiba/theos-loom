@@ -184,6 +184,13 @@ pub fn snapshot_ref(run: RunId) -> String {
     format!("refs/runs/{run}/snapshot")
 }
 
+/// The ref of the default branch as it was on GitHub when `run` was judged. It is the run's own, so
+/// that another run's refresh from an older mirror can't move it under the verdict.
+#[must_use]
+pub fn base_ref(run: RunId) -> String {
+    format!("refs/runs/{run}/base")
+}
+
 /// Loom's bare inspection repository of one GitHub repository.
 #[derive(Debug, Clone)]
 pub struct InspectRepo {

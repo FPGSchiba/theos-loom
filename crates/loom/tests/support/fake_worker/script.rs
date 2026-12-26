@@ -60,6 +60,9 @@ pub struct Script {
     pub builder_check: Option<String>,
     /// The branch the pull request goes into; `main` by default.
     pub base: Option<String>,
+    /// While the implementer works somebody pushes to `main`, and the worker merges it into its
+    /// branch before it pushes.
+    pub main_moves: bool,
     /// Leave the clone hostile after the work.
     pub hostile: Option<Hostile>,
 }

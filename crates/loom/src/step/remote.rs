@@ -143,7 +143,25 @@ impl Remote {
         Ok(())
     }
 
-    /// `git fetch <url> <what>` into `repo`, keeping the objects only.
+    /// Fetches the branch `branch` of `url` as it is now into `repo` as `reference`, a ref of
+    /// Loom's own, with its fsck and under its lock.
+    ///
+    /// # Errors
+    /// [`StepError`] when git fails or the remote has no such branch.
+    pub async fn fetch_as(
+        &self,
+        repo: &InspectRepo,
+        url: &str,
+        branch: &str,
+        reference: &str,
+    ) -> Result<(), StepError> {
+        guard(url)?;
+        let _guard = repo.lock().await;
+        self.fetch(repo, url, &format!("+refs/heads/{branch}:{reference}"))
+            .await
+    }
+
+    /// `git fetch <url> <what>` into `repo`: the objects, and the ref a refspec names.
     async fn fetch(&self, repo: &InspectRepo, url: &str, what: &str) -> Result<(), StepError> {
         let args = [
             "fetch",

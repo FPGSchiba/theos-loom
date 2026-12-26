@@ -36,7 +36,7 @@ use loom_run::workspace::mirror_path;
 use super::RunPlan;
 use crate::backoff::Backoff;
 use crate::config::CaptureConfig;
-use crate::inspect::{InspectError, InspectRepo, RunRefs};
+use crate::inspect::{InspectError, InspectRepo, RunRefs, base_ref};
 use crate::step::Remote;
 
 /// The folder under the data directory that holds the capture folders.
@@ -98,6 +98,28 @@ impl Capturing {
     /// The server's `[capture]` section.
     pub(super) fn config(&self) -> &CaptureConfig {
         &self.config
+    }
+
+    /// Fetches the default branch as GitHub has it now into the run's inspection repository: the
+    /// mirror's is as old as the run's start, and a worker may have merged a newer one.
+    pub(super) async fn fetch_base(
+        &self,
+        captured: &Captured,
+        plan: &RunPlan,
+        run: RunId,
+    ) -> Result<(), CheckError> {
+        let reference = base_ref(run);
+        self.backoff
+            .read("the default branch", || {
+                self.remote.fetch_as(
+                    captured.repo(),
+                    &plan.repo_url,
+                    &plan.default_branch,
+                    &reference,
+                )
+            })
+            .await
+            .map_err(|e| CheckError::Git(e.to_string()))
     }
 
     /// The tip of `branch` of the repository at `url`, asked of the remote itself (R-z).

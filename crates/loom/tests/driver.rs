@@ -456,6 +456,48 @@ async fn an_implementer_run_holds_nothing_of_the_refiners_run() -> Res<()> {
     rig.finish().await
 }
 
+// A pull request into another branch is not the work the story asked for, whatever that branch is.
+// AC: TU-05.2
+#[tokio::test]
+async fn an_implementer_whose_pull_request_goes_into_another_branch_fails_its_verdict() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+    git(&rig.world.component, &["branch", "develop", "main"])?;
+    rig.script(&serde_json::json!({"base": "develop"}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await?;
+
+    let report = result.report.expect("a verdict");
+    let found: Vec<&str> = report.failures.iter().map(|f| f.what.as_str()).collect();
+    assert!(
+        matches!(found.as_slice(), [one] if one.contains("`develop`") && one.contains("`main`")),
+        "{found:?}"
+    );
+    rig.finish().await
+}
+
+// What came to `main` while the run worked is not the run's, also when it merged it (0041).
+// AC: TU-05.2
+#[tokio::test]
+async fn a_run_that_merged_the_current_main_is_not_judged_for_main_s_own_commits() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+    rig.script(&serde_json::json!({"main_moves": true}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await?;
+
+    assert!(result.passed(), "{:?}", result.report);
+    rig.finish().await
+}
+
 #[tokio::test]
 async fn an_implementer_that_opens_no_pull_request_fails_its_verdict() -> Res<()> {
     let rig = Rig::new().await?;

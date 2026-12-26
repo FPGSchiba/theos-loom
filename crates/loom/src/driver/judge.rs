@@ -2,7 +2,8 @@
 //!
 //! The view is the run's capture in the inspection repository. What GitHub answers (the pull
 //! request, the branch's tip) or an export gives (the slicer's planning tree) is loaded first;
-//! R4 and R8 read the inspection repository with the run's refs and `refs/remotes/origin/<base>`.
+//! R4 and R8 read the inspection repository with the run's refs, the default branch as GitHub has it
+//! at the verdict (`refs/runs/<id>/base`) among them.
 //! Nothing here touches the worker's clone.
 
 use loom_core::kit::{Brief, Role};
@@ -34,6 +35,7 @@ pub(super) async fn verdict(
     github: GitHubFacts<'_>,
 ) -> Result<Report, CheckError> {
     let config = capturing.config();
+    let run = captured.capture().manifest.run;
     let mut view = CapturedView::new(
         captured.repo().clone(),
         captured.refs().clone(),
@@ -52,16 +54,16 @@ pub(super) async fn verdict(
                 })
                 .await?;
             view = view.with_pr(pr).with_tip(github.tip?);
+            capturing.fetch_base(captured, plan, run).await?;
         }
         Role::Slicer => view = view.with_plan_tree().await?,
         Role::Refiner => {}
     }
-    let run = captured.capture().manifest.run;
     verdict::verdict_captured(
         plan.role,
         brief.clone(),
         view,
-        RulesRepo::inspection(captured.repo().path(), run),
+        RulesRepo::inspection(captured.repo().path(), run, &plan.default_branch),
         Evidence::from_calls(&plan.item.key, calls),
     )
     .await
