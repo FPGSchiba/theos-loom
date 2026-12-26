@@ -21,11 +21,10 @@ use loom_core::kit::{
 };
 use loom_core::run::{RunEvent, StopCause};
 use loom_core::state::ItemRef;
-use loom_run::capture::{Capture, CaptureError, CaptureSpec, Capturer};
 use loom_run::prices::PriceBook;
 use serde_json::json;
 use support::stand_in::StandIn;
-use world::{BARE_KIT, EPIC, Res, Rig, STORY, failing, git};
+use world::{BARE_KIT, EPIC, Res, Rig, STORY, Unrooted, failing, git};
 
 /// The refiner's run, to its end; the rig, the run's result and what the fake `claude` reported.
 async fn refined(rig: &Rig) -> Res<loom::driver::RunResult> {
@@ -178,18 +177,6 @@ async fn a_refiner_run_is_recorded_with_its_inputs_events_calls_and_verdict() ->
     rig.finish().await
 }
 
-/// A capturer whose host cannot capture: Loom's failure, never the worker's.
-struct Unrooted;
-
-impl Capturer for Unrooted {
-    fn capture(
-        &self,
-        _spec: &CaptureSpec<'_>,
-    ) -> impl Future<Output = Result<Capture, CaptureError>> + Send {
-        std::future::ready(Err(CaptureError::NotRootless))
-    }
-}
-
 // The run's head is the capture's: the manifest's, checked against the run's ref in Loom's
 // inspection repository. The capture lives until the run is discarded, then its folder and refs go.
 // AC: TU-05.2
@@ -293,11 +280,11 @@ async fn a_capture_that_fails_after_a_failed_run_leaves_its_cause_alone() -> Res
     rig.finish().await
 }
 
-// A capture that fails for Loom's own reasons is not the worker's failure: the run is ended and
-// interrupted (no retry used), and the step gets the error.
+// A capture that fails for Loom's own reasons fails the run all the same (ruling C-6): a host that
+// cannot capture must not run workers for ever. The finding says what failed.
 // AC: TU-05.4
 #[tokio::test]
-async fn a_capture_that_fails_on_loom_s_side_interrupts_the_run_and_is_an_error() -> Res<()> {
+async fn a_capture_that_fails_on_loom_s_side_fails_the_run_and_uses_its_retry() -> Res<()> {
     let rig = Rig::capturing(
         |c| c,
         |gh| gh,
@@ -306,20 +293,24 @@ async fn a_capture_that_fails_on_loom_s_side_interrupts_the_run_and_is_an_error(
     )
     .await?;
 
-    let error = rig
+    let result = rig
         .driver
         .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
-        .await
-        .expect_err("the host cannot capture");
+        .await?;
 
-    assert!(matches!(error, DriverError::Capture(_)), "{error}");
-    let run = rig.runs.runs_of("shop", STORY).await?;
-    let row = run.first().expect("the run was recorded");
+    assert_eq!(result.cause, StopCause::Failed { exit_code: None });
+    let report = result.report.as_ref().expect("a report naming the capture");
+    assert_eq!(report.failures[0].check, Check::Capture);
     assert!(
-        row.ended_at.is_some() && row.interrupted_at.is_some(),
+        report.failures[0].what.contains("capture: ")
+            && report.failures[0].what.contains("rootless"),
+        "{report:?}"
+    );
+    let row = rig.runs.get(result.run).await?.expect("recorded");
+    assert!(
+        row.ended_at.is_some() && row.interrupted_at.is_none(),
         "{row:?}"
     );
-    assert_eq!(row.verdict, None);
     assert_eq!(rig.runs.open().await?.len(), 0);
     rig.finish().await
 }

@@ -13,12 +13,12 @@
 //! capture folder, which the verdict and the finish step read and which `Driver::discard` removes
 //! together with the run's refs.
 //!
-//! **Whose failure is it.** A capture that times out, makes `loom kit capture` fail, leaves an
-//! invalid folder, or brings a bundle Loom refuses is the worker's doing (it can only break its own
-//! clone): [`Failure::Worker`], which fails the run with `capture: <what>` and uses its retry
-//! (R-e, R-y). Everything else is Loom's or the host's (a bad request, Podman, rootless missing,
-//! the disk, git, the inspection repository): [`Failure::Loom`], which the driver turns into an
-//! interrupted run that uses no retry, and an error for the step.
+//! **Every failure fails the run** (ruling C-6, R-y): a capture that does not give Loom its data
+//! ends the run as failed with `capture: <what>`, and the run uses its retry, so that a story whose
+//! clone or host cannot be captured is blocked after its second run instead of run for ever. Where
+//! the fault lies is only told apart for the log: a [`Failure`] is the worker's (timeout,
+//! `loom kit capture` failed, invalid folder, bundle refused) or Loom's/the host's (a bad request,
+//! Podman, rootless missing, the disk, git, the inspection repository).
 
 use std::path::Path;
 use std::str::FromStr;
@@ -32,7 +32,7 @@ use loom_run::capture::{Capture, CaptureError, CaptureSpec, Capturer};
 use loom_run::dispatch;
 use loom_run::workspace::mirror_path;
 
-use super::{DriverError, RunPlan};
+use super::RunPlan;
 use crate::config::CaptureConfig;
 use crate::inspect::{InspectError, InspectRepo, RunRefs};
 use crate::step::Remote;
@@ -127,8 +127,7 @@ impl Capturing {
             limits,
         };
         let capture = self.capturer.capture(&spec).await.map_err(of_capture)?;
-        let repo = RepoId::from_str(&plan.repo_slug)
-            .map_err(|e| Failure::Loom(DriverError::Capture(e.to_string())))?;
+        let repo = RepoId::from_str(&plan.repo_slug).map_err(|e| Failure::loom(e.to_string()))?;
         let repo = InspectRepo::open(data_dir, &repo)
             .await
             .map_err(of_inspect)?
@@ -196,30 +195,47 @@ impl Captured {
     }
 }
 
-/// Why a run has no capture.
+/// Why a run has no capture: what the run's verdict says (`capture: <what>`), and whose fault it
+/// is, for the log.
 #[derive(Debug)]
-pub(super) enum Failure {
-    /// The worker's doing; the text is what the run's verdict says, `capture: <what>`.
-    Worker(String),
-    /// Loom's or the host's.
-    Loom(DriverError),
+pub(super) struct Failure {
+    /// `capture: <what>`.
+    pub what: String,
+    /// Whether the fault is Loom's or the host's, not the worker's.
+    pub loom: bool,
+}
+
+impl Failure {
+    fn worker(error: impl std::fmt::Display) -> Self {
+        Self {
+            what: format!("capture: {error}"),
+            loom: false,
+        }
+    }
+
+    fn loom(error: impl std::fmt::Display) -> Self {
+        Self {
+            what: format!("capture: {error}"),
+            loom: true,
+        }
+    }
 }
 
 /// The worker's capture failures are those it can cause by what it leaves in its own clone.
 fn of_capture(error: CaptureError) -> Failure {
     match error {
         CaptureError::Timeout(_) | CaptureError::Failed { .. } | CaptureError::Invalid(_) => {
-            Failure::Worker(format!("capture: {error}"))
+            Failure::worker(error)
         }
-        other => Failure::Loom(DriverError::Capture(other.to_string())),
+        other => Failure::loom(other),
     }
 }
 
 /// A bundle Loom refuses is the worker's; every other error is of Loom's own repository.
 fn of_inspect(error: InspectError) -> Failure {
     match error {
-        InspectError::Bundle(_) => Failure::Worker(format!("capture: {error}")),
-        other => Failure::Loom(DriverError::Capture(other.to_string())),
+        InspectError::Bundle(_) => Failure::worker(error),
+        other => Failure::loom(other),
     }
 }
 
@@ -230,7 +246,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_the_worker_can_break_fails_its_run_and_the_rest_is_looms() {
+    fn the_worker_s_failures_and_loom_s_are_told_apart_for_the_log() {
         let worker = [
             CaptureError::Timeout(Duration::from_secs(1)),
             CaptureError::Failed {
@@ -242,7 +258,7 @@ mod tests {
         for error in worker {
             let text = error.to_string();
             assert!(
-                matches!(of_capture(error), Failure::Worker(w) if w == format!("capture: {text}"))
+                matches!(of_capture(error), Failure { what, loom: false } if what == format!("capture: {text}"))
             );
         }
         for error in [
@@ -250,15 +266,15 @@ mod tests {
             CaptureError::NotRootless,
             CaptureError::WorkerRunning(RunId::new()),
         ] {
-            assert!(matches!(of_capture(error), Failure::Loom(_)));
+            assert!(matches!(of_capture(error), Failure { loom: true, .. }));
         }
         assert!(matches!(
             of_inspect(InspectError::Bundle("bad".into())),
-            Failure::Worker(w) if w == "capture: the bundle is refused: bad"
+            Failure { what, loom: false } if what == "capture: the bundle is refused: bad"
         ));
         assert!(matches!(
             of_inspect(InspectError::Config("c".into())),
-            Failure::Loom(_)
+            Failure { loom: true, .. }
         ));
     }
 }

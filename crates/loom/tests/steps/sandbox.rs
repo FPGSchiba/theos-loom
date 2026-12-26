@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::loop_world::{Loop, fake_ghs};
 use crate::support::stand_in::StandIn;
-use crate::world::{MAIN, Res, Rig, example, git};
+use crate::world::{MAIN, Res, Rig, Unrooted, example, git};
 
 /// The project of the sandbox planning repo.
 pub const PROJECT: &str = "sandbox";
@@ -113,7 +113,22 @@ impl Sandbox {
     /// The sandbox with the stand-in decider, without the files `without` names (paths in the
     /// planning fixture, files or folders), so that a test runs only what it is about.
     pub async fn new(without: &[&str]) -> Res<Self> {
-        let mut rig = Rig::new().await?;
+        Self::over(without, Rig::new().await?).await
+    }
+
+    /// The sandbox with a capturer that cannot capture (Loom's side, ruling C-6).
+    pub async fn unrooted(without: &[&str]) -> Res<Self> {
+        let rig = Rig::capturing(
+            |c| c,
+            |gh| gh,
+            Arc::new(StandIn::default()),
+            Arc::new(Unrooted),
+        )
+        .await?;
+        Self::over(without, rig).await
+    }
+
+    async fn over(without: &[&str], mut rig: Rig) -> Res<Self> {
         let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
         // The rig's own remotes are replaced by the sandbox's.
         let remotes = rig.world.tmp.path().join("remotes");

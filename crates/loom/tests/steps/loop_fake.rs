@@ -407,6 +407,31 @@ async fn a_refiner_whose_capture_fails_twice_blocks_the_story_naming_both_runs()
     sb.finish().await
 }
 
+// Ruling C-6: a host that cannot capture is no endless loop: two failed runs block the story.
+// AC: TU-05.4
+#[tokio::test]
+async fn two_captures_that_fail_on_loom_s_side_block_the_story_naming_both_runs() -> Res<()> {
+    let sb = Sandbox::unrooted(&ONLY_THE_STORY).await?;
+
+    until_state(&sb, &story(), "blocked").await?;
+    sb.drive(3).await?;
+
+    let runs = runs_of(&sb, &story()).await?;
+    assert_eq!(runs.len(), 2, "one retry, no more: {runs:?}");
+    for r in &runs {
+        assert_eq!(r.stop_cause, Some(StopCause::Failed { exit_code: None }));
+        assert!(r.interrupted_at.is_none(), "{r:?}");
+    }
+    let Cause::Blocked { run, note } = sb.l.cause(&story()).await? else {
+        return Err("the story was not blocked".into());
+    };
+    assert_eq!(run, Some(runs[1].id));
+    for r in &runs {
+        assert!(note.contains(&r.id.to_string()), "{note}");
+    }
+    sb.finish().await
+}
+
 // AC: TU-05.4
 #[tokio::test]
 async fn an_implementer_that_fails_once_is_retried_in_a_new_clone_and_passes() -> Res<()> {

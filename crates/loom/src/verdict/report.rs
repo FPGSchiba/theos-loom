@@ -30,8 +30,7 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// A finding of `check`.
-    pub fn new(check: Check, what: impl Into<String>) -> Self {
+    pub(crate) fn new(check: Check, what: impl Into<String>) -> Self {
         Self {
             check,
             what: what.into(),

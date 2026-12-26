@@ -40,7 +40,6 @@ use thiserror::Error;
 use tokio::sync::watch;
 
 use crate::verdict::{BranchPrs, Check, Finding, Report};
-use capture::Failure;
 use events::Recorded;
 use prepare::{PrepLauncher, Shared, State};
 
@@ -129,10 +128,6 @@ pub enum DriverError {
     /// The verdict could not be made.
     #[error("the verdict could not be made: {0}")]
     Verdict(#[from] CheckError),
-    /// The run's capture failed for a reason that is Loom's or the host's, not the worker's; the
-    /// run is interrupted and uses no retry.
-    #[error("the run's capture could not be handled: {0}")]
-    Capture(String),
 }
 
 /// Runs worker runs.
@@ -281,7 +276,6 @@ where
             ));
         };
         let taken = self.capture(run, plan, cause, state).await;
-        // A capture that is Loom's to blame ends the run as interrupted, after its end is stored.
         let (cause, head, captured, failed) = match taken {
             Taken::Captured(captured) => (
                 cause.clone(),
@@ -290,24 +284,19 @@ where
                 None,
             ),
             Taken::None => (cause.clone(), None, None, None),
-            Taken::Worker(what) => (
+            Taken::Failed(what) => (
                 StopCause::Failed { exit_code: None },
                 None,
                 None,
                 Some(what),
             ),
-            Taken::Loom(error) => {
-                self.end_run(run, cause, seen, None).await?;
-                self.runs.interrupt(run).await?;
-                return Err(error);
-            }
         };
         // Kept from here on, so that an error below still has `release` remove it.
         if let Some(captured) = &captured {
             self.captured
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(run, captured.clone());
+                .insert(run, (**captured).clone());
         }
         // The end is stored before anything that can fail: a run whose end is not stored stays
         // open, and an open record of this server reads as running for ever. Its verdict follows.
@@ -375,8 +364,8 @@ where
 
     /// Captures the run's clone, whose worker has stopped, into Loom's inspection repository.
     ///
-    /// Only a run that completed is failed by a capture that cannot be used (R-y); a run that
-    /// ended any other way keeps its cause and has no head commit, whatever the capture did.
+    /// Only a run that completed is failed by a capture that cannot be used (R-y, C-6); a run that
+    /// ended any other way keeps its own cause and has no head commit, whatever the capture did.
     async fn capture(&self, run: RunId, plan: &RunPlan, cause: &StopCause, state: &State) -> Taken {
         let (Some(worker), Some(base)) = (&state.worker, &state.base) else {
             return Taken::None;
@@ -387,16 +376,19 @@ where
             .take(&self.config.data_dir, run, plan, worker, base)
             .await
         {
-            Ok(captured) => Taken::Captured(captured),
-            Err(Failure::Worker(what)) if completed => Taken::Worker(what),
-            Err(Failure::Loom(error)) if completed => Taken::Loom(error),
-            Err(Failure::Worker(what)) => {
-                tracing::warn!(%run, "no capture of a run that did not complete: {what}");
-                Taken::None
-            }
-            Err(Failure::Loom(error)) => {
-                tracing::warn!(%run, "no capture of a run that did not complete: {error}");
-                Taken::None
+            Ok(captured) => Taken::Captured(Box::new(captured)),
+            Err(failure) => {
+                let who = if failure.loom {
+                    "Loom's or the host's"
+                } else {
+                    "the worker's"
+                };
+                tracing::error!(%run, completed, "the capture failed, {who} fault: {}", failure.what);
+                if completed {
+                    Taken::Failed(failure.what)
+                } else {
+                    Taken::None
+                }
             }
         }
     }
@@ -446,14 +438,13 @@ where
 /// What came of the capture of a run.
 enum Taken {
     /// The run is captured and its bundle fetched.
-    Captured(Captured),
+    Captured(Box<Captured>),
     /// There is no capture: the worker never started, or the run did not complete and its
     /// capture failed.
     None,
-    /// A run that completed left a clone the capture refused; the text is `capture: <what>`.
-    Worker(String),
-    /// Loom's or the host's failure.
-    Loom(DriverError),
+    /// A run that completed could not be captured, whoever's fault: the run fails with this text,
+    /// `capture: <what>`, and uses its retry (ruling C-6).
+    Failed(String),
 }
 
 /// Stops the run's socket server and removes the socket and the planning copy.

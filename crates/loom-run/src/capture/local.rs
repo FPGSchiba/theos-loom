@@ -26,6 +26,9 @@ const KEPT: [&str; 11] = [
     "TEMP",
     "TMP",
     "PATHEXT",
+    // Coverage builds only: without it an instrumented `loom` writes its profile into the clone,
+    // where the slicer's finish (which still reads the clone) finds a stray file. A path, not a
+    // secret; drop it once C7 stops reading the clone.
     "LLVM_PROFILE_FILE",
 ];
 

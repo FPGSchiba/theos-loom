@@ -22,7 +22,7 @@ use loom_store::state::MoveRequest;
 use serde_json::{Value, json};
 
 use crate::support::stand_in::StandIn;
-use crate::world::{EPIC, MAIN, Res, Rig, STORY, example, git};
+use crate::world::{EPIC, MAIN, Res, Rig, STORY, Unrooted, example, git};
 
 /// The name of the token variable of the fake `gh` on the component repositories.
 const TOKEN_VAR: &str = "LOOM_TEST_GH_TOKEN_B12B";
@@ -88,6 +88,12 @@ impl Loop {
     /// A loop whose decider is `decider`.
     pub async fn with(decider: Arc<dyn Decider>) -> Res<Self> {
         let rig = Rig::with(|c| c, |gh| gh, Arc::clone(&decider)).await?;
+        Self::over(rig, decider).await
+    }
+
+    /// A loop whose decider is `decider` and whose host cannot capture a clone (ruling C-6).
+    pub async fn unrooted(decider: Arc<dyn Decider>) -> Res<Self> {
+        let rig = Rig::capturing(|c| c, |gh| gh, Arc::clone(&decider), Arc::new(Unrooted)).await?;
         Self::over(rig, decider).await
     }
 

@@ -33,6 +33,19 @@ pub(super) async fn run(
         }
         return Ok(());
     }
+    if escalated && row.head_commit.is_none() {
+        // The escalation blocks the story either way (R-e); the checkpoint was never captured
+        // (ruling C-6: the run's capture failed, its verdict says why), so there is nothing to
+        // push.
+        tracing::warn!(run = %row.id, "the escalated refiner was not captured; its checkpoint is lost");
+        let note = format!(
+            "{}; its capture failed, so its checkpoint was lost",
+            escalated_note(row)
+        );
+        block::block(deps, item, Some(row.id), &note).await?;
+        deps.driver.discard(row.id).await;
+        return Ok(());
+    }
     let head = row.head_commit.as_deref().ok_or_else(|| StepError::Run {
         run: row.id,
         reason: "it has no head commit".to_owned(),

@@ -344,6 +344,41 @@ async fn an_escalated_refiner_whose_clone_is_lost_still_blocks_the_story() -> Re
     l.finish().await
 }
 
+// An escalated refiner whose capture failed has no head to push: the escalation still blocks the
+// story (the finish is no error), naming the lost checkpoint.
+// AC: TU-05.4
+#[tokio::test]
+async fn an_escalated_refiner_that_could_not_be_captured_still_blocks_the_story() -> Res<()> {
+    let l = Loop::unrooted(Arc::new(Custom {
+        escalate: true,
+        ..Custom::default()
+    }))
+    .await?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let Cause::Blocked { run: by, note } = l.cause(&l.story()).await? else {
+        return Err("not blocked".into());
+    };
+    assert_eq!(by, Some(run));
+    assert!(
+        note.contains("escalated") && note.contains("capture failed"),
+        "{note}"
+    );
+    l.finish().await
+}
+
 #[tokio::test]
 async fn the_loom_section_says_when_there_were_no_decisions_and_no_clone_to_read() -> Res<()> {
     let l = Loop::new().await?;

@@ -18,7 +18,9 @@ use loom_core::kit::Role;
 use loom_core::run::{RawStreamStore, RunId, StreamKind};
 use loom_core::state::{ItemKind, ItemRef};
 use loom_run::caps::Caps;
-use loom_run::capture::{CaptureLimits, LocalCapturer};
+use loom_run::capture::{
+    Capture, CaptureError, CaptureLimits, CaptureSpec, Capturer, LocalCapturer,
+};
 use loom_run::config::{KitRef, RunConfig};
 use loom_run::launcher::LocalLauncher;
 use loom_store::PgRawStreamStore;
@@ -231,6 +233,19 @@ impl World {
             repository: self.kit.display().to_string(),
             version: MAIN.into(),
         }
+    }
+}
+
+/// A capturer whose host cannot capture (Podman is not rootless): Loom's failure, never the
+/// worker's.
+pub struct Unrooted;
+
+impl Capturer for Unrooted {
+    fn capture(
+        &self,
+        _spec: &CaptureSpec<'_>,
+    ) -> impl Future<Output = Result<Capture, CaptureError>> + Send {
+        std::future::ready(Err(CaptureError::NotRootless))
     }
 }
 
