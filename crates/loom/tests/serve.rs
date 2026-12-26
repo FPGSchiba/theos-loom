@@ -67,7 +67,7 @@ fn the_config_reads_every_key() -> Res<()> {
     assert_eq!(config.planning.branch, "trunk");
     assert_eq!(config.poll_interval, Duration::from_secs(120));
     assert_eq!(config.shutdown_grace, Duration::from_secs(45));
-    assert_eq!(config.state_sync_interval, Duration::from_secs(15));
+    assert_eq!(config.state_sync_interval, Duration::from_secs(90));
     assert_eq!(config.max_runs, 3);
     assert_eq!(config.model.as_deref(), Some("claude-sonnet-4-5"));
     assert_eq!(config.kit.version, "kit-v1.2.0");
@@ -204,6 +204,28 @@ fn bad_values_are_errors() -> Res<()> {
             "{error}"
         );
     }
+    Ok(())
+}
+
+// TU-02.3: the mirror is committed at most once a minute, whatever a file says (P02 R-m).
+#[test]
+fn the_state_sync_interval_is_a_minute_and_never_less() -> Res<()> {
+    let base = fixture("no-decider.toml", Path::new("/d"), "u/p")?;
+    let config = Config::from_toml(&base)?;
+    assert_eq!(config.state_sync_interval, Duration::from_mins(1));
+    let with = |secs: u64| {
+        let line = format!(
+            "project = \"shop\"
+state_sync_interval_secs = {secs}"
+        );
+        Config::from_toml(&base.replace("project = \"shop\"", &line))
+    };
+    let error = with(59).err().ok_or("59 seconds parsed")?.to_string();
+    assert!(
+        error.contains("state_sync_interval_secs") && error.contains("60"),
+        "{error}"
+    );
+    assert_eq!(with(60)?.state_sync_interval, Duration::from_mins(1));
     Ok(())
 }
 

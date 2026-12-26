@@ -253,8 +253,11 @@ const fn default_poll() -> u64 {
 const fn default_grace() -> u64 {
     30
 }
+/// The least time between two commits of the state mirror, and the default: TU-02.3 batches them at
+/// most once a minute (P02 R-m).
+const MIN_SYNC_SECS: u64 = 60;
 const fn default_sync() -> u64 {
-    10
+    MIN_SYNC_SECS
 }
 const fn default_max_runs() -> usize {
     1
@@ -314,13 +317,22 @@ impl Config {
             }),
         })?;
         // Zero would panic the loop's timer, or never let a run start.
-        for (key, value) in [
-            ("poll_interval_secs", raw.poll_interval_secs),
-            ("max_runs", u64::try_from(raw.max_runs).unwrap_or(u64::MAX)),
+        for (key, value, least) in [
+            ("poll_interval_secs", raw.poll_interval_secs, 1),
+            (
+                "max_runs",
+                u64::try_from(raw.max_runs).unwrap_or(u64::MAX),
+                1,
+            ),
+            (
+                "state_sync_interval_secs",
+                raw.state_sync_interval_secs,
+                MIN_SYNC_SECS,
+            ),
         ] {
-            if value == 0 {
+            if value < least {
                 return Err(ConfigError::Invalid {
-                    message: format!("{key} must be at least 1"),
+                    message: format!("{key} must be at least {least}"),
                     line: None,
                 });
             }

@@ -3,7 +3,7 @@ project = "shop"
 data_dir = "@DATA_DIR@"
 poll_interval_secs = 120
 shutdown_grace_secs = 45
-state_sync_interval_secs = 15
+state_sync_interval_secs = 90
 max_runs = 3
 model = "claude-sonnet-4-5"
 
