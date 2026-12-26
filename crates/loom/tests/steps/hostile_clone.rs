@@ -15,8 +15,9 @@
 //! What each variant proves:
 //! - **Podman** (Linux, CI; spec §10.8): no marker anywhere, `markers-of-captures` included: the
 //!   capture's sandbox has neither the host's files nor the markers folder, so nothing of the
-//!   clone reaches the host, from the capture or from any host step. This is the proof of the
-//!   sandbox.
+//!   clone reaches the host, from the capture or from any host step. One trap needs nothing of the
+//!   host and does run in the container, which it proves by a file in the capture's folder. This is
+//!   the proof of the sandbox.
 //! - **Local** (`LocalCapturer`, R-p): `loom kit capture` is a host process without a sandbox, so
 //!   it trips traps (asserted, among them the clone's `reference-transaction` hook: the traps are
 //!   live); no host step before or after a capture trips any. The sandbox itself is not proven
@@ -52,15 +53,28 @@ const SECRET_LOG: &str = "{\"skill\":\"host-secret-of-the-skills-log\"}\n";
 /// The text of the blob only the borrowed repository holds.
 const SECRET_BLOB: &str = "a host secret in another repository\n";
 
+/// The `inside` line of the traps: a file in the capture's own folder, as only the capture's
+/// container has it at `/out`.
+const INSIDE: &str = "[ -w /out ] && touch /out/inside;";
+/// The same, and a folder in it that nobody may enter.
+const INSIDE_CLOSED: &str =
+    "[ -w /out ] && touch /out/inside && mkdir -p /out/closed/inner && chmod 000 /out/closed;";
+
 /// The host side of a hostile clone: the markers folder, a folder for the markers a capture left,
 /// another repository of the host to borrow objects from, and a host file to link to.
 struct Traps {
     dir: tempfile::TempDir,
     blob: String,
+    inside: &'static str,
 }
 
 impl Traps {
     fn new() -> Res<Self> {
+        Self::with_inside(INSIDE)
+    }
+
+    /// The traps whose line in the capture's sandbox is `inside`.
+    fn with_inside(inside: &'static str) -> Res<Self> {
         let dir = tempfile::tempdir()?;
         fs::create_dir_all(dir.path().join("markers"))?;
         fs::create_dir_all(dir.path().join("markers-of-captures"))?;
@@ -75,7 +89,7 @@ impl Traps {
             &["hash-object", "-w", &secret.display().to_string()],
         )?;
         fs::write(dir.path().join("secret.jsonl"), SECRET_LOG)?;
-        Ok(Self { dir, blob })
+        Ok(Self { dir, blob, inside })
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -108,6 +122,7 @@ impl Traps {
             "markers": self.markers(),
             "borrowed": self.borrowed(),
             "secret_log": self.secret_log(),
+            "inside": self.inside,
         }})
     }
 
@@ -118,7 +133,15 @@ impl Traps {
             markers: self.markers(),
             before_captures: self.before_captures(),
             of_captures: self.of_captures(),
+            ran_inside: self.path("ran-inside-captures"),
         })
+    }
+
+    /// In how many captures the worker's line ran inside the sandbox.
+    fn ran_inside(&self) -> usize {
+        fs::read_to_string(self.path("ran-inside-captures"))
+            .unwrap_or_default()
+            .len()
     }
 }
 
@@ -153,6 +176,8 @@ struct Attributed<C> {
     markers: PathBuf,
     before_captures: PathBuf,
     of_captures: PathBuf,
+    /// Gets one byte per capture whose folder holds what the worker's line made in the sandbox.
+    ran_inside: PathBuf,
 }
 
 impl<C: Capturer> Capturer for Attributed<C> {
@@ -160,6 +185,10 @@ impl<C: Capturer> Capturer for Attributed<C> {
         move_markers(&self.markers, &self.before_captures);
         let taken = self.inner.capture(spec).await;
         move_markers(&self.markers, &self.of_captures);
+        if spec.out.join("inside").exists() {
+            let before = fs::read_to_string(&self.ran_inside).unwrap_or_default();
+            fs::write(&self.ran_inside, before + "x").expect("note the capture");
+        }
         taken
     }
 }
@@ -312,6 +341,41 @@ async fn a_hostile_clone_runs_nothing_on_the_host_with_the_podman_capturer() -> 
     a_hostile_story(&l, &traps).await?;
 
     assert_eq!(fired(&traps.of_captures()), Vec::<String>::new());
+    // The sandbox was put to the test: the worker's own program did run in both captures.
+    assert_eq!(traps.ran_inside(), 2);
+    l.finish().await
+}
+
+// What the worker's program leaves in the capture's folder, a folder that nobody may enter, ends
+// its own run and stops neither Loom nor its next start.
+// AC: TU-05.4
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_that_closes_a_folder_in_the_capture_fails_its_run_and_no_restart() -> Res<()> {
+    let traps = Traps::with_inside(INSIDE_CLOSED)?;
+    let podman = crate::capture_image::capturer(traps.dir.path(), "");
+    let l = Loop::capturing(traps.attributed(podman)).await?;
+    l.rig.script(&traps.script())?;
+    l.queued().await?;
+
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+
+    let run = l.last_run(&l.story()).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert_eq!(traps.ran_inside(), 1);
+    assert_eq!(row.stop_cause, Some(StopCause::Failed { exit_code: None }));
+    let said = &row.verdict.ok_or("no verdict")?["failures"][0]["what"];
+    assert!(
+        said.as_str().is_some_and(|w| w.starts_with("capture: ")),
+        "{said}"
+    );
+    // The next start's sweep, also over such a folder that a crash left.
+    let data = &l.rig.world.data;
+    let left = data.join("captures/left/closed");
+    fs::create_dir_all(left.join("inner"))?;
+    fs::set_permissions(&left, std::os::unix::fs::PermissionsExt::from_mode(0o000))?;
+    loom::inspect::sweep_runs(data).await?;
+    assert!(!data.join("captures").exists());
     l.finish().await
 }
 

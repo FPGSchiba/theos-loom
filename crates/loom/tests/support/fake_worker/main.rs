@@ -82,6 +82,7 @@ fn arm_only(args: &[String]) -> Result<(), String> {
         markers: markers.into(),
         borrowed: borrowed.into(),
         secret_log: secret_log.into(),
+        inside: String::new(),
     };
     hostile::arm(std::path::Path::new(work), &traps)
 }

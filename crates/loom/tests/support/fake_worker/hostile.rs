@@ -12,7 +12,9 @@
 //! plain text, so no git of the worker's own runs with it.
 //!
 //! The traps (the cases of the former `clone_git` tests among them):
-//! - `core.fsmonitor` (`fsmonitor`);
+//! - `core.fsmonitor` (`fsmonitor`), which first runs the script's `inside` line: the one trap that
+//!   also starts in the capture's container, where the host paths of the others do not exist and
+//!   `/work` is mounted `noexec`;
 //! - `filter.hostile.clean` / `.smudge` with `* filter=hostile` in `.gitattributes`
 //!   (`filter-clean`, `filter-smudge`);
 //! - `core.hooksPath` to a folder of hooks (`hook-<name>`);
@@ -213,7 +215,7 @@ mod imp {
              \turl = {ext}\n\
              [protocol \"ext\"]\n\
              \tallow = always\n",
-            fsmonitor = run("fsmonitor"),
+            fsmonitor = value(&format!("{} sh {trap} fsmonitor", hostile.inside)),
             hooks = value(&hook_dir.display().to_string()),
             editor = run("editor"),
             ssh = run("ssh"),

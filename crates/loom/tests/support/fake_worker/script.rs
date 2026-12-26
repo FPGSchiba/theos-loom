@@ -77,6 +77,10 @@ pub struct Hostile {
     pub borrowed: PathBuf,
     /// A file the clone's skills log links to.
     pub secret_log: PathBuf,
+    /// A shell line that the `fsmonitor` trap runs first. It needs no file of the clone or the host,
+    /// so it runs wherever git reads the clone, the capture's sandbox included.
+    #[serde(default)]
+    pub inside: String,
 }
 
 impl Script {
