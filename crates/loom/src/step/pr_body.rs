@@ -114,6 +114,11 @@ mod tests {
     }
 
     #[test]
+    fn a_decision_is_one_line() {
+        assert_eq!(one_line("a\n  b\tc", 100), "a b c");
+    }
+
+    #[test]
     fn an_entry_is_one_short_line_that_cannot_close_the_section() {
         assert_eq!(one_line("a\n  b\tc", 10), "a b c");
         assert_eq!(one_line("\u{e4}\u{e4}\u{e4}", 2), "\u{e4}\u{e4}...");
