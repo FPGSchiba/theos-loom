@@ -288,3 +288,24 @@ fn a_missing_clone_fails_with_a_reason() -> TestResult {
     assert!(String::from_utf8_lossy(&out.stderr).contains("loom: capture:"));
     Ok(())
 }
+
+#[test]
+fn a_base_that_looks_like_an_option_is_a_rev_that_is_not_there() -> TestResult {
+    let f = fixture()?;
+    let f = Fixture {
+        base: "--all".to_owned(),
+        ..f
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_loom"))
+        .current_dir(&f.clone)
+        .args(["kit", "capture", "--out"])
+        .arg(&f.out)
+        .arg(format!("--base={}", f.base))
+        .args(["--branch", "story"])
+        .args(["--run", "22222222-2222-2222-2222-222222222222"])
+        .output()?;
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("the base commit is not in the clone"), "{err}");
+    Ok(())
+}

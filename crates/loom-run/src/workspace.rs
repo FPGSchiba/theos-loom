@@ -47,10 +47,17 @@ pub enum WorkspaceError {
     BadUrl(String),
 }
 
+/// `<data_dir>/runs`, where every run's directory lives: the runs root the guard refuses
+/// (`clone_guard`).
+#[must_use]
+pub fn runs_root(config: &RunConfig) -> PathBuf {
+    config.data_dir.join("runs")
+}
+
 /// The directory of `run`: `<data_dir>/runs/<run>`; the clone is its `work` subdirectory.
 #[must_use]
 pub fn run_dir(config: &RunConfig, run: RunId) -> PathBuf {
-    config.data_dir.join("runs").join(run.to_string())
+    runs_root(config).join(run.to_string())
 }
 
 /// The shared mirror of the repository at `repo_url`: `<data_dir>/mirrors/<hash of the url>.git`.
@@ -122,7 +129,7 @@ impl Workspace {
         let mut leftovers = if config.keep_run_dirs {
             Vec::new()
         } else {
-            entries(&config.data_dir.join("runs"), |_| true).await?
+            entries(&runs_root(config), |_| true).await?
         };
         leftovers.extend(
             entries(&config.data_dir.join("mirrors"), |name| {
@@ -201,23 +208,12 @@ async fn clone_for_run(
             })?;
     }
     let url = OsStr::new(&spec.repo_url);
-    {
+    let clone = {
         // The fetch changes the mirror and the clone reads it: hold the lock for both.
         let _guard = locks::lock(mirror).await;
         refresh_mirror(mirror, url, git::FETCH_LIMIT, git::CLONE_LIMIT).await?;
-        let args = [
-            "clone".as_ref(),
-            "--local".as_ref(),
-            // Copy the objects: hard links would let a run rewrite the shared mirror (decision 0026).
-            "--no-hardlinks".as_ref(),
-            "--quiet".as_ref(),
-            "--".as_ref(),
-            mirror.as_os_str(),
-            work.as_os_str(),
-        ];
-        git::run(None, &args).await?;
-    }
-    let clone = UnstartedClone::new(run_dir.to_owned(), work);
+        UnstartedClone::clone_from(mirror, run_dir, work).await?
+    };
     let origin_branch = format!("refs/remotes/origin/{}", spec.story_branch);
     let exists = clone
         .git(&["rev-parse", "--verify", "--quiet", &origin_branch])

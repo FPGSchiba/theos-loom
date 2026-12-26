@@ -72,8 +72,13 @@ where
 {
     /// A runner. Without `prices`, a run with a spend cap stops with `NoPrice` (R-g) and no
     /// spend is cross-checked.
+    ///
+    /// It registers `<data_dir>/runs` as the runs root of this process (spec §10.7 point 2): from
+    /// now on no git of [`crate::git`] and no read of [`crate::jsonl`] touches a run's clone; only
+    /// [`crate::UnstartedClone::git`] does, before the worker starts.
     #[must_use]
     pub fn new(config: RunConfig, launcher: L, store: S, prices: Option<PriceBook>) -> Self {
+        crate::clone_guard::register(&crate::workspace::runs_root(&config));
         Self {
             config: Arc::new(config),
             launcher: Arc::new(launcher),

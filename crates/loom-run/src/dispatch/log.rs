@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::Template;
-use crate::{clone_git, jsonl};
+use crate::{git, jsonl};
 
 /// One subagent start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,9 +51,7 @@ impl Entry {
 ///
 /// When git does not run or `work` is not in a git work tree.
 pub(crate) fn git_dir(work: &Path) -> io::Result<PathBuf> {
-    let out = clone_git::run_ok(work, None, &["rev-parse".as_ref(), "--git-dir".as_ref()])
-        .map_err(io::Error::other)?;
-    Ok(work.join(out.trim()))
+    Ok(work.join(git_text(work, &["rev-parse", "--git-dir"])?))
 }
 
 /// The top level of the work tree that holds `dir` (`git rev-parse --show-toplevel`).
@@ -62,13 +60,25 @@ pub(crate) fn git_dir(work: &Path) -> io::Result<PathBuf> {
 ///
 /// When git does not run or `dir` is not in a git work tree.
 pub(crate) fn top_level(dir: &Path) -> io::Result<PathBuf> {
-    let out = clone_git::run_ok(
+    Ok(PathBuf::from(git_text(
         dir,
-        None,
-        &["rev-parse".as_ref(), "--show-toplevel".as_ref()],
-    )
-    .map_err(io::Error::other)?;
-    Ok(PathBuf::from(out.trim()))
+        &["rev-parse", "--show-toplevel"],
+    )?))
+}
+
+/// The trimmed stdout of `git args` in `dir`, which must succeed. It runs inside the worker's
+/// container, on its own clone (plain [`git::run_blocking`]).
+fn git_text(dir: &Path, args: &[&str]) -> io::Result<String> {
+    let words: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    let out = git::run_blocking(Some(dir), &words).map_err(io::Error::other)?;
+    if !out.ok {
+        return Err(io::Error::other(format!(
+            "git {}: {}",
+            args.join(" "),
+            out.stderr
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// `<git dir>/loom/dispatches.jsonl` of the work tree `work`.

@@ -158,13 +158,20 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
 
 ## What P05 added
 
-- `clone_git`: the one way Loom runs git in a worker's clone (`in_clone`, `run`, `run_ok`,
-  `fetch_from`). The clone is untrusted, so its config is blanked and only an allow-list is read;
-  includes and alternates are refused. Every check and step that touches a clone uses it.
+- The guard (decision 0058, spec §10.7 point 2, H7): `Runner::new` registers `<data_dir>/runs` as
+  the runs root, and every git `loom_run::git` builds (all entries: `run*`, `command`,
+  `capped_command`, the blocking ones) is refused with `GitError::WorkerClone` when its working
+  directory, any argument (`-C`, `--git-dir`, `--work-tree`, `include.path=`, a positional path, a
+  `file://` URL) or an explicit `GIT_*` variable resolves under it (`clone_guard`: canonicalised,
+  symlinks and `..` resolved). Git starts with a cleared environment and an allowlist (`git_env`:
+  no `GIT_DIR`, `GIT_CONFIG_*`, ...). `jsonl`'s readers refuse the same root. Only
+  `UnstartedClone` gets past it, before the start. `crates/loom/tests/no_host_git.rs` fails on any
+  `Command::new` in production code outside a short allowlist of modules.
 - `decider_log`: the run's log of decider calls (`append`, `read`, `answered`), which the refiner's
   check reads to count answered questions. It and the dispatch log are read through `jsonl`, which
   opens only a regular file (no symlink, FIFO or device) and reads at most 16 MiB: the logs are in
-  the worker's clone. `clone_hooks` writes the `commit-msg` hook that adds the `Loom-Story` and `Loom-Run` trailers.
+  the worker's clone, and are read inside the container or from a capture, never from the clone on
+  the host. `clone_hooks` writes the `commit-msg` hook that adds the `Loom-Story` and `Loom-Run` trailers.
 - The clone before and after its start (decision 0058, spec §10.7): `Workspace::prepare` returns
   an `UnstartedClone`, Loom's own; the setup before the start (P03's branch switch, the hook, the
   base commit) runs through `UnstartedClone::git`. A launcher calls `start()`, which leaves a

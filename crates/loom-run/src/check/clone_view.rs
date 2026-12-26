@@ -2,7 +2,6 @@
 //!
 //! Only the container uses it, for the Stop hook and `loom kit check`: there the clone is the
 //! worker's own business. Loom's side reads `loom::verdict::CapturedView` instead (decision 0058).
-//! Every git call goes through [`crate::clone_git`], so nothing of the clone's configuration runs.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -82,14 +81,7 @@ impl<'a> CloneView<'a> {
 
     /// The bytes of the blob `object`, as git stores them.
     fn head_bytes(&self, object: &str) -> Result<Vec<u8>, CheckError> {
-        let args = [
-            "cat-file".as_ref(),
-            "blob".as_ref(),
-            std::ffi::OsStr::new(object),
-        ];
-        let out = crate::clone_git::run_bytes(&self.dir, &args)
-            .map_err(|e| CheckError::Git(e.to_string()))?;
-        Ok(out)
+        git::bytes_ok(&self.dir, &["cat-file", "blob", object])
     }
 
     /// The file `path` at `HEAD`.

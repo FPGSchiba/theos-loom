@@ -6,6 +6,10 @@
 //! [`WorkerClone`], which has no path, no `Deref` and no git outside this crate: only the
 //! launcher's mount and the capturer take its folder.
 //!
+//! This module is the one way past the guard of [`crate::git`] (`clone_guard`, spec §10.7 point
+//! 2): [`UnstartedClone::clone_from`] and [`UnstartedClone::git`] run git under the runs root, and
+//! nothing else in Loom may.
+//!
 //! An `UnstartedClone` can't be used after its start:
 //!
 //! ```compile_fail,E0382
@@ -41,6 +45,7 @@
 //! }
 //! ```
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::git::{self, GitError};
@@ -55,9 +60,31 @@ pub struct UnstartedClone {
 }
 
 impl UnstartedClone {
-    /// The clone `work` inside the run directory `run_dir`.
-    pub(crate) fn new(run_dir: PathBuf, work: PathBuf) -> Self {
-        Self { run_dir, work }
+    /// Makes the clone `work` inside the run directory `run_dir`: a `git clone --local
+    /// --no-hardlinks` of `mirror`, past the guard. The caller holds the mirror's lock.
+    ///
+    /// # Errors
+    /// [`GitError`] when git cannot start or fails.
+    pub(crate) async fn clone_from(
+        mirror: &Path,
+        run_dir: &Path,
+        work: PathBuf,
+    ) -> Result<Self, GitError> {
+        let args = [
+            "clone".as_ref(),
+            "--local".as_ref(),
+            // Copy the objects: hard links would let a run rewrite the shared mirror (decision 0026).
+            "--no-hardlinks".as_ref(),
+            "--quiet".as_ref(),
+            "--".as_ref(),
+            mirror.as_os_str(),
+            work.as_os_str(),
+        ];
+        git::run_unstarted(None, &args).await?;
+        Ok(Self {
+            run_dir: run_dir.to_owned(),
+            work,
+        })
     }
 
     /// The clone's folder, for the setup before the start (files written into it, the run's
@@ -72,7 +99,8 @@ impl UnstartedClone {
     /// # Errors
     /// [`GitError`] when git cannot start or fails.
     pub async fn git(&self, args: &[&str]) -> Result<String, GitError> {
-        git::run_str(Some(&self.work), args).await
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        git::run_unstarted(Some(&self.work), &args).await
     }
 
     /// Hands the clone to its worker. Called only by a launcher, right before the worker's
@@ -115,6 +143,14 @@ impl WorkerClone {
     /// process in). Never a working directory of a host `git`.
     pub(crate) fn mount_source(&self) -> &Path {
         &self.work
+    }
+}
+
+#[cfg(test)]
+impl UnstartedClone {
+    /// A clone at `work` in `run_dir` that already exists, for the unit tests of its setup.
+    pub(crate) fn new(run_dir: PathBuf, work: PathBuf) -> Self {
+        Self { run_dir, work }
     }
 }
 

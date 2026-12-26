@@ -93,22 +93,15 @@ impl GitAuth {
         let token = (self.source)(var)
             .filter(|t| !t.is_empty())
             .ok_or_else(|| AuthError::MissingToken { var: var.clone() })?;
-        let count: usize = std::env::var("GIT_CONFIG_COUNT")
-            .ok()
-            .and_then(|c| c.parse().ok())
-            .unwrap_or(0);
+        // Git inherits no `GIT_CONFIG_*` from Loom (`loom_run::git`'s environment allowlist, spec
+        // H7), so these are the only entries: the first clears any helper the host configures,
+        // the second reads the token.
         let env = vec![
-            ("GIT_CONFIG_COUNT".to_owned(), (count + 2).to_string()),
-            (
-                format!("GIT_CONFIG_KEY_{count}"),
-                "credential.helper".into(),
-            ),
-            (format!("GIT_CONFIG_VALUE_{count}"), String::new()),
-            (
-                format!("GIT_CONFIG_KEY_{}", count + 1),
-                "credential.helper".into(),
-            ),
-            (format!("GIT_CONFIG_VALUE_{}", count + 1), HELPER.into()),
+            ("GIT_CONFIG_COUNT".to_owned(), "2".to_owned()),
+            ("GIT_CONFIG_KEY_0".to_owned(), "credential.helper".into()),
+            ("GIT_CONFIG_VALUE_0".to_owned(), String::new()),
+            ("GIT_CONFIG_KEY_1".to_owned(), "credential.helper".into()),
+            ("GIT_CONFIG_VALUE_1".to_owned(), HELPER.into()),
             (TOKEN_ENV.to_owned(), token.clone()),
         ];
         Ok((env, Some(token)))

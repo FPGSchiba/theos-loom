@@ -93,6 +93,9 @@ fn capture(args: &CaptureArgs, clone: &Path) -> Result<Manifest> {
         &[
             "rev-parse",
             "--verify",
+            // `--base` comes from the command line: a value starting with `-` is a rev, never an
+            // option.
+            "--end-of-options",
             &format!("{}^{{commit}}", args.base),
         ],
     )

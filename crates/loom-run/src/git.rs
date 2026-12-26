@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use crate::procgroup::{self, GroupKill};
+use crate::{clone_guard, git_env};
 
 /// A git command that did not run or did not succeed.
 #[derive(Debug, Error)]
@@ -33,14 +34,14 @@ pub enum GitError {
         /// What git wrote to stderr, trimmed.
         stderr: String,
     },
-    /// A worker's clone that Loom does not run git on: its configuration cannot be made harmless
-    /// (see `clone_git`).
-    #[error("the clone {work} is not trusted: {reason}")]
-    Untrusted {
-        /// The clone.
-        work: String,
-        /// Why not.
-        reason: String,
+    /// The command names a path under a registered runs root: a worker's clone, on which Loom never
+    /// runs git once the worker has started (spec §10.7, decision 0058). Not started.
+    #[error("`{command}` refused: {path} is in a worker's clone")]
+    WorkerClone {
+        /// The command line, for the message.
+        command: String,
+        /// The path that resolves under the runs root.
+        path: String,
     },
     /// Git did not end within its time limit and was killed.
     #[error("`{command}` did not end within {limit:?}")]
@@ -59,8 +60,59 @@ pub enum GitError {
 /// # Errors
 /// [`GitError`] when git cannot start or exits with an error.
 pub async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
-    let raw = execute(configured(cwd, args, &[]), &display(args), None).await?;
+    let command = configured(cwd, args, &[], &[], Guard::Checked)?;
+    let raw = execute(command, &display(args), None).await?;
     Ok(trimmed(&raw))
+}
+
+/// [`run`] past the guard: only for the clone of a run before its worker starts
+/// ([`crate::UnstartedClone`], which makes it and runs its setup), the one way past
+/// [`GitError::WorkerClone`].
+pub(crate) async fn run_unstarted(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
+    let command = configured(cwd, args, &[], &[], Guard::Unstarted)?;
+    let raw = execute(command, &display(args), None).await?;
+    Ok(trimmed(&raw))
+}
+
+/// What a synchronous git ([`run_blocking`]) printed, and whether it succeeded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    /// True when git exited with status 0.
+    pub ok: bool,
+    /// Stdout as git wrote it.
+    pub stdout: Vec<u8>,
+    /// Stderr as text, trimmed.
+    pub stderr: String,
+}
+
+/// Runs `git <args>` (in `cwd` when given) synchronously, without a time cap, and returns what it
+/// printed whether it succeeded or not: for the checks inside the worker's container
+/// (`CloneView`), where git on `/work` is the worker's own business and no runs root is
+/// registered.
+///
+/// # Errors
+/// [`GitError::WorkerClone`] when the guard refuses the command, [`GitError::Spawn`] when git
+/// cannot start.
+pub fn run_blocking(cwd: Option<&Path>, args: &[&OsStr]) -> Result<Ran, GitError> {
+    admit(cwd, args, &[], Guard::Checked)?;
+    let mut command = std::process::Command::new("git");
+    git_env::isolate(&mut command);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let out = command
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|source| GitError::Spawn {
+            command: display(args),
+            source,
+        })?;
+    Ok(Ran {
+        ok: out.status.success(),
+        stdout: out.stdout,
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+    })
 }
 
 /// Runs `git <args>` (in `cwd` when given) and returns stdout as it is: not trimmed, not decoded.
@@ -69,7 +121,8 @@ pub async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError
 /// # Errors
 /// As [`run`].
 pub async fn run_bytes(cwd: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
-    execute(configured(cwd, args, &[]), &display(args), None).await
+    let command = configured(cwd, args, &[], &[], Guard::Checked)?;
+    execute(command, &display(args), None).await
 }
 
 /// stdout as trimmed text.
@@ -91,8 +144,9 @@ pub const CLONE_LIMIT: Duration = Duration::from_mins(30);
 ///   time limit, and never repacks a mirror that the next run's clone is copying.
 ///
 /// Passed as `-c key=value` before the subcommand, which git carries in
-/// `GIT_CONFIG_PARAMETERS`: that adds to config the environment passes through
-/// `GIT_CONFIG_COUNT` (a deployment's credentials or `http.extraHeader`) instead of replacing it.
+/// `GIT_CONFIG_PARAMETERS`: that adds to config a caller passes explicitly through
+/// `GIT_CONFIG_COUNT` (a push's credential helper) instead of replacing it. Nothing of the kind is
+/// inherited from Loom's environment (`git_env`).
 const NETWORK_CONFIG: [(&str, &str); 4] = [
     ("http.lowSpeedLimit", "1024"),
     ("http.lowSpeedTime", "60"),
@@ -117,7 +171,8 @@ pub async fn run_network(
     args: &[&OsStr],
     limit: Duration,
 ) -> Result<String, GitError> {
-    let raw = execute(network_command(cwd, args), &display(args), Some(limit)).await?;
+    let command = network_command(cwd, args, &[])?;
+    let raw = execute(command, &display(args), Some(limit)).await?;
     Ok(trimmed(&raw))
 }
 
@@ -132,8 +187,11 @@ pub async fn run_network_env(
     limit: Duration,
     env: &[(String, String)],
 ) -> Result<String, GitError> {
-    let mut command = network_command(cwd, args);
-    command.envs(env.iter().map(|(k, v)| (k, v)));
+    let env: Vec<(&OsStr, &OsStr)> = env
+        .iter()
+        .map(|(k, v)| (OsStr::new(k.as_str()), OsStr::new(v.as_str())))
+        .collect();
+    let command = network_command(cwd, args, &env)?;
     let raw = execute(command, &display(args), Some(limit)).await?;
     Ok(trimmed(&raw))
 }
@@ -164,7 +222,7 @@ pub async fn run_capped(
     args: &[&OsStr],
     caps: Caps,
 ) -> Result<String, GitError> {
-    let mut command = capped_command(cwd, args, caps);
+    let mut command = capped(cwd, args, caps, &[])?;
     procgroup::isolate(&mut command);
     let raw = execute(command, &capped_display(args), Some(caps.time)).await?;
     Ok(trimmed(&raw))
@@ -191,9 +249,13 @@ pub async fn run_capped_with(
     input: Input<'_>,
     caps: Caps,
 ) -> Result<Vec<u8>, GitError> {
-    let mut command = capped_command(cwd, args, caps);
+    let env: Vec<(&OsStr, &OsStr)> = input
+        .env
+        .iter()
+        .map(|(k, v)| (OsStr::new(*k), *v))
+        .collect();
+    let mut command = capped(cwd, args, caps, &env)?;
     procgroup::isolate(&mut command);
-    command.envs(input.env.iter().copied());
     if input.stdin.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -244,7 +306,7 @@ pub async fn run_capped_bounded(
         command: line.clone(),
         source,
     };
-    let mut command = capped_command(cwd, args, caps);
+    let mut command = capped(cwd, args, caps, &[])?;
     procgroup::isolate(&mut command);
     let mut child = command
         .stdout(Stdio::piped())
@@ -350,7 +412,7 @@ pub fn run_capped_blocking(
         command: line.clone(),
         source,
     };
-    let mut child = blocking_command(cwd, args, caps)
+    let mut child = blocking_command(cwd, args, caps)?
         .spawn()
         .map_err(spawn_error)?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
@@ -412,11 +474,15 @@ pub fn run_capped_blocking(
     }
 }
 
-/// The command line of [`run_capped`] for messages: on Linux it names `prlimit`, so a host
-/// without it is told what is missing.
 /// The blocking `git <args>` process under `caps`' data-memory cap (Linux: `prlimit --data`),
-/// with stdin closed and stdout and stderr piped, not started.
-fn blocking_command(cwd: Option<&Path>, args: &[&OsStr], caps: Caps) -> std::process::Command {
+/// with stdin closed and stdout and stderr piped, not started; refused by the guard like every
+/// other git ([`admit`]).
+fn blocking_command(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    caps: Caps,
+) -> Result<std::process::Command, GitError> {
+    admit(cwd, args, &[], Guard::Checked)?;
     let mut command = if cfg!(target_os = "linux") {
         let mut command = std::process::Command::new("prlimit");
         command
@@ -427,16 +493,16 @@ fn blocking_command(cwd: Option<&Path>, args: &[&OsStr], caps: Caps) -> std::pro
     } else {
         std::process::Command::new("git")
     };
+    git_env::isolate(&mut command);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
     command
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    command
+    Ok(command)
 }
 
 /// [`run_capped_bounded`] for a caller that is not async (the synchronous `RepoView` of a
@@ -459,7 +525,7 @@ pub fn run_capped_bounded_blocking(
         command: line.clone(),
         source,
     };
-    let mut child = blocking_command(cwd, args, caps)
+    let mut child = blocking_command(cwd, args, caps)?
         .spawn()
         .map_err(spawn_error)?;
     let stdout = child.stdout.take();
@@ -556,6 +622,8 @@ pub fn run_capped_bounded_blocking(
     }
 }
 
+/// The command line of [`run_capped`] for messages: on Linux it names `prlimit`, so a host
+/// without it is told what is missing.
 fn capped_display(args: &[&OsStr]) -> String {
     if cfg!(target_os = "linux") {
         format!("prlimit -- {}", display(args))
@@ -565,54 +633,113 @@ fn capped_display(args: &[&OsStr]) -> String {
 }
 
 /// The command [`run_capped`] runs: the `git <args>` process under `caps`' data-memory cap
-/// (through `prlimit --data`), not started, also for a caller that streams git's output itself. The caller holds the time cap; the
-/// process is killed when its handle is dropped.
+/// (through `prlimit --data` on Linux; outside Linux only the caller's time cap holds), not
+/// started, also for a caller that streams git's output itself. The caller holds the time cap;
+/// the process is killed when its handle is dropped.
+///
+/// # Errors
+/// [`GitError::WorkerClone`] when the guard refuses the command.
+pub fn capped_command(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    caps: Caps,
+) -> Result<Command, GitError> {
+    capped(cwd, args, caps, &[])
+}
+
+/// [`capped_command`] with `env` added to git's environment.
 #[cfg(target_os = "linux")]
-#[must_use]
-pub fn capped_command(cwd: Option<&Path>, args: &[&OsStr], caps: Caps) -> Command {
+fn capped(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    caps: Caps,
+    env: Env<'_>,
+) -> Result<Command, GitError> {
     let limit = format!("--data={0}:{0}", caps.data_bytes);
     let mut command = Command::new("prlimit");
     command.arg(limit).arg("--").arg("git");
-    with_args(command, cwd, args, &[])
+    with_args(command, cwd, args, &[], env, Guard::Checked)
 }
 
-/// The command [`run_capped`] runs, not started: no memory cap outside Linux, where only the
-/// caller's time cap holds.
+/// [`capped_command`] with `env` added to git's environment.
 #[cfg(not(target_os = "linux"))]
-#[must_use]
-pub fn capped_command(cwd: Option<&Path>, args: &[&OsStr], _caps: Caps) -> Command {
-    configured(cwd, args, &[])
+fn capped(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    _caps: Caps,
+    env: Env<'_>,
+) -> Result<Command, GitError> {
+    configured(cwd, args, &[], env, Guard::Checked)
 }
 
 /// The command [`run_network`] runs.
-fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
-    let mut command = configured(cwd, args, &NETWORK_CONFIG);
+fn network_command(cwd: Option<&Path>, args: &[&OsStr], env: Env<'_>) -> Result<Command, GitError> {
+    let mut command = configured(cwd, args, &NETWORK_CONFIG, env, Guard::Checked)?;
     procgroup::isolate(&mut command);
-    command
+    Ok(command)
 }
 
 /// The `git <args>` process (in `cwd` when given), not started: the one entry for a caller that
 /// streams git's input or output itself. Prompts for credentials are off, stdin is closed unless
 /// the caller pipes it, and the process is killed when its handle is dropped.
-#[must_use]
-pub fn command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
-    configured(cwd, args, &[])
+///
+/// # Errors
+/// [`GitError::WorkerClone`] when the guard refuses the command.
+pub fn command(cwd: Option<&Path>, args: &[&OsStr]) -> Result<Command, GitError> {
+    configured(cwd, args, &[], &[], Guard::Checked)
+}
+
+/// Variables a caller hands git explicitly.
+type Env<'a> = &'a [(&'a OsStr, &'a OsStr)];
+
+/// Whether the guard checks a command: always, except for the clone of a run before its worker
+/// starts ([`run_unstarted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Guard {
+    Checked,
+    Unstarted,
+}
+
+/// The guard every git passes before it is built (spec §10.7 point 2, H7): refuses a command that
+/// names a path under a registered runs root ([`clone_guard`]).
+fn admit(cwd: Option<&Path>, args: &[&OsStr], env: Env<'_>, guard: Guard) -> Result<(), GitError> {
+    if guard == Guard::Unstarted {
+        return Ok(());
+    }
+    match clone_guard::check_git(cwd, args, env) {
+        None => Ok(()),
+        Some(path) => Err(GitError::WorkerClone {
+            command: display(args),
+            path: path.display().to_string(),
+        }),
+    }
 }
 
 /// `git -c <key=value>… <args>` in `cwd`, with prompts off and stdin closed. Errors show the
 /// command without the `-c` pairs: [`display`] of `args`.
-fn configured(cwd: Option<&Path>, args: &[&OsStr], config: &[(&str, &str)]) -> Command {
-    with_args(Command::new("git"), cwd, args, config)
+fn configured(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    config: &[(&str, &str)],
+    env: Env<'_>,
+    guard: Guard,
+) -> Result<Command, GitError> {
+    with_args(Command::new("git"), cwd, args, config, env, guard)
 }
 
-/// `command` (git, or a wrapper that `exec`s git) with the working directory, the `-c` pairs,
-/// `args`, prompts off and stdin closed.
+/// `command` (git, or a wrapper that `exec`s git) past the guard ([`admit`]), with the isolated
+/// environment (`git_env`) plus `env`, the working directory, the `-c` pairs, `args`, prompts off
+/// and stdin closed. Every async git is built here.
 fn with_args(
     mut command: Command,
     cwd: Option<&Path>,
     args: &[&OsStr],
     config: &[(&str, &str)],
-) -> Command {
+    env: Env<'_>,
+    guard: Guard,
+) -> Result<Command, GitError> {
+    admit(cwd, args, env, guard)?;
+    git_env::isolate(command.as_std_mut());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -621,10 +748,10 @@ fn with_args(
     }
     command
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .kill_on_drop(true);
-    command
+    Ok(command)
 }
 
 /// The command line `git <args>` as Loom meant it, for messages.
@@ -806,15 +933,16 @@ mod tests {
         assert_eq!(detach, ["false", "false"]);
     }
 
-    /// Runs `git config --get <key>` as a network call would, with config the environment
-    /// already passes through git's `GIT_CONFIG_*` variables.
-    async fn get_with_inherited_config(cwd: &Path, key: &str) -> String {
+    /// Runs `git config --get <key>` as a network call would, with config the caller passes
+    /// through git's `GIT_CONFIG_*` variables.
+    async fn get_with_explicit_config(cwd: &Path, key: &str) -> String {
         let args = ["config".as_ref(), "--get".as_ref(), OsStr::new(key)];
-        let mut command = network_command(Some(cwd), &args);
-        command
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "loom.inherited")
-            .env("GIT_CONFIG_VALUE_0", "kept");
+        let env: [(&OsStr, &OsStr); 3] = [
+            ("GIT_CONFIG_COUNT".as_ref(), "1".as_ref()),
+            ("GIT_CONFIG_KEY_0".as_ref(), "loom.inherited".as_ref()),
+            ("GIT_CONFIG_VALUE_0".as_ref(), "kept".as_ref()),
+        ];
+        let command = network_command(Some(cwd), &args, &env).expect("built");
         let raw = execute(command, &display(&args), Some(Duration::from_secs(30)))
             .await
             .expect("git config runs");
@@ -892,10 +1020,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_network_call_keeps_config_the_environment_passes() {
+    async fn a_network_call_keeps_config_a_caller_passes() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let inherited = get_with_inherited_config(tmp.path(), "loom.inherited").await;
-        let speed = get_with_inherited_config(tmp.path(), "http.lowSpeedLimit").await;
+        let inherited = get_with_explicit_config(tmp.path(), "loom.inherited").await;
+        let speed = get_with_explicit_config(tmp.path(), "http.lowSpeedLimit").await;
         assert_eq!((inherited.as_str(), speed.as_str()), ("kept", "1024"));
     }
 
@@ -941,7 +1069,10 @@ mod tests {
             pidfile.display()
         );
         let args = ["-c".as_ref(), OsStr::new(&alias), "linger".as_ref()];
-        (network_command(Some(cwd), &args), display(&args))
+        (
+            network_command(Some(cwd), &args, &[]).expect("built"),
+            display(&args),
+        )
     }
 
     /// Waits up to 10 s for `pidfile` and returns the pid in it.

@@ -169,7 +169,7 @@ impl Checkout {
         caps: ExportCaps,
     ) -> Result<(), GateError> {
         let args = [OsStr::new("cat-file"), OsStr::new("--batch")];
-        let mut child = git::capped_command(Some(self.path()), &args, caps.git())
+        let mut child = git::capped_command(Some(self.path()), &args, caps.git())?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

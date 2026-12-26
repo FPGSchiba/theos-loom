@@ -1,5 +1,6 @@
 //! The JSON-lines logs a run's clone holds under its git directory (the dispatch log and the
-//! ask-decider log): one writer, inside the container, and one reader that may be Loom itself.
+//! ask-decider log): one writer, inside the container, and readers inside the container or in a
+//! capture. On the host, a file under a registered runs root is never read (`clone_guard`).
 //!
 //! The clone is the worker's, so a log Loom reads is untrusted: it may be a symlink to a file
 //! elsewhere on the host, a FIFO that would block the read for ever, a device, or very large.
@@ -102,8 +103,20 @@ pub fn read_capped(path: &Path, cap: u64) -> io::Result<Option<Capped>> {
     Ok(Some(Capped::Cut(bytes)))
 }
 
-/// Opens `path` for reading when it is a regular file; `None` when it does not exist.
+/// Opens `path` for reading when it is a regular file; `None` when it does not exist. A file under
+/// a registered runs root (a worker's clone on the host) is refused with `PermissionDenied`
+/// (spec §10.7 point 2): Loom reads a run's logs from its capture, never from its clone.
 fn open_regular(path: &Path) -> io::Result<Option<File>> {
+    if let Some(root) = crate::clone_guard::refused(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is in a worker's clone (under {}), which Loom does not read",
+                path.display(),
+                root.display()
+            ),
+        ));
+    }
     let not_regular = || {
         io::Error::new(
             io::ErrorKind::InvalidData,

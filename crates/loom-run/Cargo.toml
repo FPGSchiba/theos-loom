@@ -27,6 +27,7 @@ rustls.workspace = true
 rustls-native-certs.workspace = true
 sha2.workspace = true
 toml.workspace = true
+url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # `fs`: the logs of a run's clone are opened without following a symlink (`jsonl`).

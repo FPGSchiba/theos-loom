@@ -74,6 +74,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io
 tokio-util = "0.7"
 toml = "1.1"
 tracing = "0.1"
+# `file://` URLs a git command names, resolved for the guard (`loom-run::clone_guard`).
+url = "2.5"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

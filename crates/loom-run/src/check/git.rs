@@ -1,5 +1,6 @@
-//! `git -C <dir> ...`, synchronously (T5), for the checks. The directory is a worker's clone, so
-//! every call goes through [`crate::clone_git`]: nothing of the clone's configuration runs.
+//! `git` in a clone, synchronously (T5), for the checks. They run inside the worker's container
+//! (`CloneView`), where git on `/work` is the worker's own business, so this is plain
+//! [`crate::git::run_blocking`] (spec §10.6, §10.7).
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -28,16 +29,30 @@ fn failed(args: &[&str], error: &GitError) -> CheckError {
     }
 }
 
-/// Runs `git -C dir args`; an `Err` only when git cannot be started or the clone is refused.
+/// Runs `git args` in `dir`; an `Err` only when git cannot be started or the guard refuses it.
 pub(super) fn run(dir: &Path, args: &[&str]) -> Result<Out, CheckError> {
-    let out = crate::clone_git::run(dir, &os(args)).map_err(|e| failed(args, &e))?;
+    let out = crate::git::run_blocking(Some(dir), &os(args)).map_err(|e| failed(args, &e))?;
     Ok(Out {
         ok: out.ok,
-        stdout: out.stdout,
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
     })
 }
 
 /// Like [`run`], but a non-zero exit is an error too.
 pub(super) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, CheckError> {
-    crate::clone_git::run_ok(dir, None, &os(args)).map_err(|e| failed(args, &e))
+    bytes_ok(dir, args).map(|out| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Like [`run_ok`], but stdout as the bytes git wrote, for a blob that is not text.
+pub(super) fn bytes_ok(dir: &Path, args: &[&str]) -> Result<Vec<u8>, CheckError> {
+    let out = crate::git::run_blocking(Some(dir), &os(args)).map_err(|e| failed(args, &e))?;
+    if out.ok {
+        Ok(out.stdout)
+    } else {
+        Err(CheckError::Git(format!(
+            "git {}: {}",
+            args.join(" "),
+            out.stderr
+        )))
+    }
 }
