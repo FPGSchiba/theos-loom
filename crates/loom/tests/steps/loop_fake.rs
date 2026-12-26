@@ -294,10 +294,9 @@ async fn a_question_gets_the_stand_ins_answer_and_the_design_lists_the_assumptio
 /// What a failing run of `role` leaves: the work dir of the first run is gone, the second's is
 /// another one.
 fn clones_differ(sb: &Sandbox, first: &RunRow, second: &RunRow) {
-    let driver = &sb.l.deps.driver;
-    assert_ne!(driver.work_dir(first.id), driver.work_dir(second.id));
+    assert_ne!(sb.l.run_dir(first.id), sb.l.run_dir(second.id));
     assert!(
-        !driver.work_dir(first.id).exists(),
+        !sb.l.run_dir(first.id).exists(),
         "the failed run's clone is gone"
     );
 }

@@ -1,25 +1,39 @@
-//! `finish` of a slicer (R-o): in the run's clone of the planning repo, keys the new stories, checks
-//! the planning repo, commits what the stop hook left, checks that only the epic's `tickets/`
-//! folder changed, pushes the slicing branch with the planning token and opens the pull request.
+//! `finish` of a slicer (R-o, spec §10.4): from the run's capture in Loom's inspection repository of
+//! the planning repo, keys the new stories, checks the planning repo, commits the keys, pushes the
+//! slicing branch with the planning token and opens the pull request.
+//!
+//! Nothing of the worker's clone is read. In this order:
+//! 1. the run's snapshot is exported into a scratch folder of Loom's (P06's `export_tree`, which
+//!    refuses escaping paths and is capped, H5);
+//! 2. `keys::assign` and `loom plan check` run there; errors block the epic;
+//! 3. what the keys changed in the epic's `tickets/` folder is committed in the inspection
+//!    repository on top of the run's head (H11: blobs written without filters, an index read from
+//!    head; every other entry stays head's), under Loom's identity with the `Loom-Run` trailer;
+//! 4. that commit (or head, when the keys changed nothing) is pushed, checked first against the
+//!    run's base: only the epic's `tickets/` may differ, the range has no merge commit (H4).
+//!    Anything else blocks the epic with the paths named.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use loom_core::state::ItemRef;
+use loom_gate::GateError;
+use loom_gate::repo::Checkout;
 use loom_plan::Severity;
-use loom_run::clone_git;
 use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError, block};
+use crate::driver::Captured;
+use crate::inspect::{FolderCommit, InspectError, PushLimits, PushPaths};
+use crate::verdict::export_caps;
 
 /// Opens the slicing pull request for the slicer run `row` of `epic`.
 pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result<(), StepError> {
-    let work = deps.driver.work_dir(row.id);
-    if !work.is_dir() {
-        // The clone went with a restart: Loom's own interruption, not a failure (R-e).
-        tracing::warn!(run = %row.id, "the slicer's clone is gone; the run is interrupted");
+    let Some(captured) = deps.driver.captured(row.id) else {
+        // The capture went with a restart: Loom's own interruption, not a failure (R-e).
+        tracing::warn!(run = %row.id, "the slicer's capture is gone; the run is interrupted");
         return Ok(deps.stores.runs.interrupt(row.id).await?);
-    }
+    };
     let folder = row
         .inputs
         .brief
@@ -30,34 +44,37 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
             reason: "its brief names no epic".to_owned(),
         })?;
     let tickets = format!("{}/tickets", folder.trim_end_matches('/'));
-    if !keyed_and_clean(&work, &folder).await? {
+    let export = tempfile::tempdir().map_err(StepError::io("cannot make a scratch folder"))?;
+    if let Some(why) = exported(&captured, export.path()).await? {
+        let note = format!("the slicing (run {}) cannot be read: {why}", row.id);
+        return refuse(deps, epic, row, &note).await;
+    }
+    if !keyed_and_clean(export.path(), &folder).await? {
         let note = format!(
             "the slicing (run {}) leaves the planning repo with errors in `loom plan check`",
             row.id
         );
         return refuse(deps, epic, row, &note).await;
     }
-    commit_leftovers(deps, &work, &tickets, row, epic).await?;
-    let base = deps.poller.config().branch.clone();
-    let files = changed(&work, &base).await?;
-    let outside: Vec<&String> = files
-        .iter()
-        .filter(|f| !f.starts_with(&format!("{tickets}/")) && !f.starts_with("_bmad/"))
-        .collect();
-    if !outside.is_empty() {
-        let names: Vec<&str> = outside.iter().map(|f| f.as_str()).collect();
-        let note = format!(
-            "the slicing (run {}) changed files outside `{tickets}/`: {}",
-            row.id,
-            names.join(", ")
-        );
-        return refuse(deps, epic, row, &note).await;
-    }
-    let head = clone_git::run_str(&work, None, &["rev-parse", "HEAD"]).await?;
+    let made = commit_keys(deps, &captured, export.path(), &tickets, row, epic).await?;
+    let limits = PushLimits {
+        base: &row.base_commit,
+        paths: PushPaths::Under(&tickets),
+    };
     let url = deps.poller.config().remote.clone();
-    deps.planning_remote
-        .push(&work, &url, &head, &row.branch)
-        .await?;
+    let pushed = deps
+        .planning_remote
+        .push(captured.repo(), &url, &made, &row.branch, &limits)
+        .await;
+    let files = match pushed {
+        Ok(files) => files,
+        Err(StepError::Inspect(InspectError::Refused(why))) => {
+            let note = format!("Loom did not push the slicing (run {}): {why}", row.id);
+            return refuse(deps, epic, row, &note).await;
+        }
+        Err(other) => return Err(other),
+    };
+    let base = deps.poller.config().branch.clone();
     let number = open_pr(deps, epic, row, &files, &base).await?;
     let runs = &deps.stores.runs;
     if runs.pr_for(&deps.planning_repo, number).await?.is_none() {
@@ -67,7 +84,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
     Ok(())
 }
 
-/// Blocks the epic and drops the run's clone: its work is not pushed.
+/// Blocks the epic and drops the run's capture: its work is not pushed.
 async fn refuse(
     deps: &StepDeps,
     epic: &ItemRef,
@@ -79,14 +96,28 @@ async fn refuse(
     Ok(())
 }
 
+/// Exports the run's snapshot into `into`; `Some(why)` when the snapshot is the worker's fault
+/// (over the caps, two paths that are one file here).
+async fn exported(captured: &Captured, into: &Path) -> Result<Option<String>, StepError> {
+    let caps = export_caps(captured.repo());
+    match Checkout::at(captured.repo().path())
+        .export_tree(&captured.refs().snapshot, into, caps)
+        .await
+    {
+        Ok(()) => Ok(None),
+        Err(e @ (GateError::TooLarge(_) | GateError::PathClash { .. })) => Ok(Some(e.to_string())),
+        Err(e) => Err(StepError::Plan(format!("cannot export the slicing: {e}"))),
+    }
+}
+
 /// Gives the new stories their keys and reads the tree back; whether `loom plan check` finds no
 /// error.
-async fn keyed_and_clean(work: &Path, folder: &str) -> Result<bool, StepError> {
-    let (work, folder) = (work.to_path_buf(), folder.to_owned());
+async fn keyed_and_clean(export: &Path, folder: &str) -> Result<bool, StepError> {
+    let (export, folder) = (export.to_path_buf(), folder.to_owned());
     tokio::task::spawn_blocking(move || {
-        loom_plan::keys::assign(&work, Some(&folder))
+        loom_plan::keys::assign(&export, Some(&folder))
             .map_err(|e| StepError::Plan(e.to_string()))?;
-        let repo = loom_plan::read(&work).map_err(|e| StepError::Plan(e.to_string()))?;
+        let repo = loom_plan::read(&export).map_err(|e| StepError::Plan(e.to_string()))?;
         Ok(!loom_plan::check(&repo)
             .iter()
             .any(|f| f.severity == Severity::Error))
@@ -95,65 +126,35 @@ async fn keyed_and_clean(work: &Path, folder: &str) -> Result<bool, StepError> {
     .map_err(|e| StepError::Plan(e.to_string()))?
 }
 
-/// `git <args>` in the worker's clone `work`, through [`clone_git`] (nothing of the clone's
-/// configuration runs), with Loom's identity when it has one.
-async fn git_as_loom(deps: &StepDeps, work: &Path, args: &[&str]) -> Result<String, StepError> {
-    let who = deps
+/// Commits what the export's `tickets/` folder has that the run's head has not: a Conventional
+/// Commit with the run's trailer, under Loom's identity when it has one. Returns the commit to
+/// push: the new one, or head when nothing differs.
+async fn commit_keys(
+    deps: &StepDeps,
+    captured: &Captured,
+    export: &Path,
+    tickets: &str,
+    row: &RunRow,
+    epic: &ItemRef,
+) -> Result<String, StepError> {
+    let title = format!("feat: slice epic {} into stories", epic.key);
+    let trailer = format!("Loom-Run: {}", row.id);
+    let identity = deps
         .settings
         .identity
         .as_ref()
         .map(|who| (who.name.as_str(), who.email.as_str()));
-    Ok(clone_git::run_str(work, who, args).await?)
-}
-
-/// Commits what the epic's `tickets/` folder has uncommitted: a Conventional Commit with the run's
-/// trailer.
-async fn commit_leftovers(
-    deps: &StepDeps,
-    work: &Path,
-    tickets: &str,
-    row: &RunRow,
-    epic: &ItemRef,
-) -> Result<(), StepError> {
-    if !work.join(tickets).exists() {
-        return Ok(());
-    }
-    git_as_loom(deps, work, &["add", "-A", "--", tickets]).await?;
-    if git_as_loom(deps, work, &["diff", "--cached", "--name-only"])
-        .await?
-        .is_empty()
-    {
-        return Ok(());
-    }
-    let title = format!("feat: slice epic {} into stories", epic.key);
-    let trailer = format!("Loom-Run: {}", row.id);
-    git_as_loom(
-        deps,
-        work,
-        &["commit", "-q", "--no-verify", "-m", &title, "-m", &trailer],
-    )
-    .await?;
-    Ok(())
-}
-
-/// The files the slicing changed against `base`: committed, and any left uncommitted.
-async fn changed(work: &Path, base: &str) -> Result<Vec<String>, StepError> {
-    let range = format!("origin/{base}...HEAD");
-    let committed = clone_git::run_str(work, None, &["diff", "--name-only", &range]).await?;
-    let left = clone_git::run_str(
-        work,
-        None,
-        &["ls-files", "--modified", "--others", "--exclude-standard"],
-    )
-    .await?;
-    let mut files: Vec<String> = committed
-        .lines()
-        .chain(left.lines())
-        .map(str::to_owned)
-        .collect();
-    files.sort();
-    files.dedup();
-    Ok(files)
+    Ok(captured
+        .repo()
+        .commit_folder(&FolderCommit {
+            run: row.id,
+            head: &captured.refs().head,
+            export,
+            folder: tickets,
+            message: &[&title, &trailer],
+            identity,
+        })
+        .await?)
 }
 
 /// The number of the open slicing pull request of `row`'s branch, made now when there is none.

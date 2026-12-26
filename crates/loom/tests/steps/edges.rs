@@ -228,7 +228,7 @@ async fn a_reset_that_the_remote_refuses_is_an_error_and_starts_no_run() -> Res<
 #[tokio::test]
 async fn a_slicing_branch_that_the_remote_refuses_to_delete_is_an_error() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     finished(&l, run).await?;
     refuse_pushes(&l.rig.world.planning_remote)?;
 
@@ -251,7 +251,7 @@ async fn a_slicing_branch_that_the_remote_refuses_to_delete_is_an_error() -> Res
 #[tokio::test]
 async fn a_slicing_branch_that_moved_during_its_removal_blocks_the_epic() -> Res<()> {
     let mut l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     finished(&l, run).await?;
     let remote = l.rig.world.planning_remote.clone();
     let other = l.rig.world.file("slice-racer");
@@ -264,11 +264,12 @@ async fn a_slicing_branch_that_moved_during_its_removal_blocks_the_epic() -> Res
     git(&other, &["add", "."])?;
     git(&other, &["commit", "-q", "-m", "late"])?;
     let late = git(&other, &["rev-parse", "HEAD"])?;
-    // It is pushed after Loom read the branch's tip and before Loom pushes the deletion.
+    // It is pushed after Loom read the branch's tip (the first git call) and before Loom pushes
+    // the deletion (the second, from the inspection repository).
     let calls = Arc::new(AtomicUsize::new(0));
     let (count, racer) = (Arc::clone(&calls), other.clone());
     l.deps.planning_remote = Remote::with_token_var("T").with_env_source(move |_| {
-        if count.fetch_add(1, Ordering::SeqCst) == 2 {
+        if count.fetch_add(1, Ordering::SeqCst) == 1 {
             let _ = git(&racer, &["push", "-q", "origin", "loom/slice-SH-1"]);
         }
         Some("token".into())
@@ -296,7 +297,7 @@ async fn a_slicing_branch_that_moved_during_its_removal_blocks_the_epic() -> Res
 #[tokio::test]
 async fn a_slicer_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     l.rig.driver.discard(run).await;
 
     finished(&l, run).await?;
@@ -424,14 +425,21 @@ async fn a_commit_that_is_on_another_branch_is_fetched_by_its_id_for_the_reset()
     git(&side, &["commit", "-q", "-m", "elsewhere"])?;
     git(&side, &["push", "-q", "origin", "elsewhere"])?;
     let wanted = git(&side, &["rev-parse", "HEAD"])?;
-    let scratch = l.rig.world.file("scratch-by-id");
-    fs::create_dir_all(&scratch)?;
+    let inspection = l.deps.driver.inspection(COMPONENT_SLUG).await?;
 
     Remote::ambient()
-        .fetch_into(&scratch, &url, "main", &wanted)
+        .fetch_into(&inspection, &url, "main", &wanted)
         .await?;
 
-    assert_eq!(git(&scratch, &["cat-file", "-t", &wanted])?, "commit");
+    assert_eq!(
+        git(inspection.path(), &["cat-file", "-t", &wanted])?,
+        "commit"
+    );
+    // Only the objects are kept: the fetch wrote no ref.
+    assert_eq!(
+        git(inspection.path(), &["for-each-ref", "refs/heads/"])?,
+        ""
+    );
     l.finish().await
 }
 
@@ -516,7 +524,7 @@ async fn only_an_open_pull_request_completes_an_implementer_run() -> Res<()> {
 async fn the_head_is_loom_s_own_before_the_merge_and_a_pull_request_jann_closed_is_not_merged()
 -> Res<()> {
     let l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     finished(&l, run).await?;
     step(
         &l,
@@ -567,16 +575,20 @@ async fn the_head_is_loom_s_own_before_the_merge_and_a_pull_request_jann_closed_
     l.finish().await
 }
 
-// The clone is the worker's, so its configuration is the worker's too: a hook, a `pushurl` or an
-// `insteadOf` rewrite in it must neither see Loom's token nor redirect the push.
+// The clone is the worker's, so its configuration is the worker's too: a hook, a `pushurl`, an
+// `insteadOf` rewrite, alternates or an alternate refs command in it must neither see Loom's token
+// nor redirect or feed the push. The push goes from Loom's inspection repository, so nothing of
+// the clone is read at all (decision 0058); the clone is kept here (`keep_run_dirs`) only so the
+// worker's traps are still there when Loom finishes.
 #[tokio::test]
-async fn a_push_does_not_read_the_clones_hooks_or_url_rewrites() -> Res<()> {
+async fn a_push_reads_nothing_of_the_clone() -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mut l = Loop::new().await?;
+    let mut l = Loop::keeping_run_dirs().await?;
     l.queued().await?;
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
     let run = l.last_run(&l.story()).await?;
-    let work = l.rig.driver.work_dir(run);
+    let work = l.run_dir(run).join("work");
+    assert!(work.join(".git").is_dir(), "the clone is kept for the test");
     let component = l.rig.world.component.clone();
     // A decoy the worker would like the push (and the token) to go to.
     let decoy = l.rig.world.file("decoy.git");
@@ -590,30 +602,24 @@ async fn a_push_does_not_read_the_clones_hooks_or_url_rewrites() -> Res<()> {
     )?;
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
     let url = component.display().to_string();
-    git(
-        &work,
-        &[
-            "config",
-            &format!("url.{}.insteadOf", decoy.display()),
-            &url,
-        ],
+    let decoy_url = decoy.display().to_string();
+    let alternate = l.rig.world.file("alternate-ran.txt");
+    let elsewhere = l.rig.world.file("elsewhere");
+    fs::create_dir_all(&elsewhere)?;
+    fs::write(
+        work.join(".git/objects/info/alternates"),
+        format!("{}\n", elsewhere.display()),
     )?;
-    git(
-        &work,
-        &[
-            "config",
-            "remote.origin.pushurl",
-            &decoy.display().to_string(),
-        ],
-    )?;
-    git(
-        &work,
-        &[
-            "config",
-            "core.hooksPath",
-            &work.join(".git/hooks").display().to_string(),
-        ],
-    )?;
+    let hooks = work.join(".git/hooks").display().to_string();
+    let touch = format!("touch '{}'", alternate.display());
+    for (key, value) in [
+        (format!("url.{decoy_url}.insteadOf"), url.as_str()),
+        ("remote.origin.pushurl".to_owned(), decoy_url.as_str()),
+        ("core.hooksPath".to_owned(), hooks.as_str()),
+        ("core.alternateRefsCommand".to_owned(), touch.as_str()),
+    ] {
+        git(&work, &["config", &key, value])?;
+    }
     l.deps.component_remote =
         Remote::with_token_var("T").with_env_source(|_| Some("s3cr3t-token".into()));
 
@@ -631,56 +637,9 @@ async fn a_push_does_not_read_the_clones_hooks_or_url_rewrites() -> Res<()> {
         "the clone's hook ran: {:?}",
         fs::read_to_string(&marker)
     );
+    assert!(!alternate.exists(), "the clone's command ran");
     assert!(has_branch(&component, "story/SH-2"));
     assert!(!has_branch(&decoy, "story/SH-2"), "the push was redirected");
     assert_eq!(l.state(&l.story()).await?, "refined");
-    l.finish().await
-}
-
-// A worker can give its clone alternates and a `core.alternateRefsCommand`, which `upload-pack`
-// would run as Loom when Loom fetches from the clone. Loom refuses such a clone, and the fetch is
-// isolated anyway.
-#[tokio::test]
-async fn a_clone_with_alternates_and_a_command_to_run_is_not_fetched_from() -> Res<()> {
-    let l = Loop::new().await?;
-    l.queued().await?;
-    step(&l, start(l.story(), Role::Refiner, 1)).await?;
-    let run = l.last_run(&l.story()).await?;
-    let work = l.rig.driver.work_dir(run);
-    let marker = l.rig.world.file("alternate-ran.txt");
-    let elsewhere = l.rig.world.file("elsewhere");
-    fs::create_dir_all(&elsewhere)?;
-    fs::write(
-        work.join(".git/objects/info/alternates"),
-        format!("{}\n", elsewhere.display()),
-    )?;
-    git(
-        &work,
-        &[
-            "config",
-            "core.alternateRefsCommand",
-            &format!("touch '{}'", marker.display()),
-        ],
-    )?;
-
-    let refused = step(
-        &l,
-        Step::Finish {
-            item: l.story(),
-            run,
-        },
-    )
-    .await;
-
-    assert!(
-        matches!(
-            refused,
-            Err(StepError::Git(loom_run::git::GitError::Untrusted { .. }))
-        ),
-        "{refused:?}"
-    );
-    assert!(!marker.exists(), "the clone's command ran");
-    assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
-    assert_eq!(l.state(&l.story()).await?, "refining");
     l.finish().await
 }

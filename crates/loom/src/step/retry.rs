@@ -6,7 +6,8 @@
 //! (the refined commit for an implementer; no branch at all for a slicer) with
 //! `git push --force-with-lease`, so a commit that Loom did not make is never overwritten. A
 //! branch that is not where Loom's runs left it, or a lease that fails, blocks the item with that
-//! as the reason. A refiner leaves nothing on the remotes (R-g).
+//! as the reason. A refiner leaves nothing on the remotes (R-g). The lease-guarded push runs in
+//! Loom's inspection repository of the repository, like every push Loom makes.
 
 use loom_core::kit::Role;
 use loom_core::run::RunId;
@@ -112,12 +113,12 @@ async fn implementer(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<bo
         block::block(deps, item, Some(row.id), &note).await?;
         return Ok(false);
     }
-    let scratch = tempfile::tempdir().map_err(StepError::io("cannot make a scratch directory"))?;
+    let inspection = deps.driver.inspection(&repo.slug).await?;
     remote
-        .fetch_into(scratch.path(), &repo.url, &row.branch, &refined)
+        .fetch_into(&inspection, &repo.url, &row.branch, &refined)
         .await?;
     match remote
-        .force_branch(scratch.path(), &repo.url, &row.branch, Some(&refined), &tip)
+        .force_branch(&inspection, &repo.url, &row.branch, Some(&refined), &tip)
         .await
     {
         Ok(()) => Ok(true),
@@ -143,9 +144,9 @@ async fn slicer(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<bool, S
     let Some(tip) = remote.tip(&url, &row.branch).await? else {
         return Ok(true);
     };
-    let scratch = tempfile::tempdir().map_err(StepError::io("cannot make a scratch directory"))?;
+    let inspection = deps.driver.inspection(&deps.planning_repo).await?;
     match remote
-        .delete_branch(scratch.path(), &url, &row.branch, &tip)
+        .delete_branch(&inspection, &url, &row.branch, &tip)
         .await
     {
         Ok(()) => Ok(true),

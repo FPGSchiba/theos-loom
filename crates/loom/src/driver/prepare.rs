@@ -47,10 +47,6 @@ fn at<E: Display>(what: &'static str) -> impl FnOnce(E) -> PrepareError {
 pub(super) struct State {
     /// The run's directory.
     pub run_dir: Option<PathBuf>,
-    /// Where the run's clone is on disk: the step that pushes from it (until it pushes from
-    /// Loom's repository) and [`Driver::discard`](super::Driver::discard) use the path; nothing
-    /// here runs git in it or reads a file from it once the worker started.
-    pub work: Option<PathBuf>,
     /// The clone's handle once its worker started: all the capturer gets of it.
     pub worker: Option<WorkerClone>,
     /// The commit the run started from, the capture's prerequisite.
@@ -93,10 +89,7 @@ impl Shared {
         let run = ctx.run;
         let dir = run_dir(&self.config, run);
         let layout = Layout::new(self.settings.placement, &dir, ctx.workspace.path());
-        self.note(|s| {
-            s.run_dir = Some(dir.clone());
-            s.work = Some(ctx.workspace.path().to_owned());
-        });
+        self.note(|s| s.run_dir = Some(dir.clone()));
         let (brief, mut inputs) = self.assemble(&ctx, &layout)?;
         self.note(|s| s.brief = Some(brief.clone()));
         if self.plan.role != Role::Slicer {

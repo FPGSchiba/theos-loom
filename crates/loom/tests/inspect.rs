@@ -11,7 +11,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use loom::git_auth::GitAuth;
-use loom::inspect::{InspectError, InspectRepo, check_version, head_ref, snapshot_ref};
+use loom::inspect::{
+    FolderCommit, InspectError, InspectRepo, PushLimits, PushPaths, check_version, head_ref,
+    made_ref, snapshot_ref,
+};
 use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
 use loom_run::capture::manifest::FORMAT;
@@ -497,13 +500,19 @@ async fn push_sends_a_runs_head_to_the_branch_of_a_remote() {
     let auth =
         GitAuth::with_token_var("T").with_env_source(|n| (n == "T").then(|| "s3cr3t".into()));
 
-    world
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["b.txt"]),
+    };
+
+    let changed = world
         .repo
-        .push(&url, &head_ref(run), "story/ED-12", &auth)
+        .push(&url, &head_ref(run), "story/ED-12", &limits, &auth)
         .await
         .expect("the push");
 
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/story/ED-12"]), head);
+    assert_eq!(changed, ["b.txt"]);
     // What git would read otherwise than meant is refused before git runs.
     for (url, rev, branch) in [
         ("--upload-pack=x", head_ref(run).as_str(), "b"),
@@ -514,7 +523,7 @@ async fn push_sends_a_runs_head_to_the_branch_of_a_remote() {
         (url.as_str(), head.as_str(), "a..b"),
         (url.as_str(), head.as_str(), ""),
     ] {
-        let pushed = world.repo.push(url, rev, branch, &auth).await;
+        let pushed = world.repo.push(url, rev, branch, &limits, &auth).await;
         assert!(
             matches!(pushed, Err(InspectError::Name(_))),
             "{url} {rev} {branch}: {pushed:?}"
@@ -859,4 +868,244 @@ async fn fetches_into_one_repository_run_one_after_the_other() {
     drop(held);
     other.fetch_bundle(&capture).await.expect("the fetch");
     assert_eq!(world.refs("refs/runs/").len(), 2);
+}
+
+/// A bare remote in `world`'s folder, for pushes; its url.
+fn remote_of(world: &World, name: &str) -> String {
+    git(world.tmp.path(), &["init", "-q", "--bare", name]);
+    world.tmp.path().join(name).to_string_lossy().into_owned()
+}
+
+/// The reason of a refused push.
+fn refused_push(result: Result<Vec<String>, InspectError>) -> String {
+    match result {
+        Err(InspectError::Refused(why)) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+// H4: what a push may carry is checked before git pushes anything, and a refusal names why.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_push_outside_its_limits_is_refused_and_pushes_nothing() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let (capture, head, _) = world.honest(run);
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+    let url = remote_of(&world, "remote.git");
+    let auth = GitAuth::ambient();
+    let remote = world.tmp.path().join("remote.git");
+    let pushed = |branch: &str| {
+        git_out(
+            &remote,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        )
+        .status
+        .success()
+    };
+
+    // A path outside the role's list.
+    let only_design = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["docs/design.md"]),
+    };
+    let why = refused_push(
+        world
+            .repo
+            .push(&url, &head_ref(run), "outside", &only_design, &auth)
+            .await,
+    );
+    assert!(why.contains("outside") && why.contains("b.txt"), "{why}");
+    assert!(!pushed("outside"));
+    let under = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Under("tickets"),
+    };
+    let why = refused_push(world.repo.check_push(&head, &under).await);
+    assert!(why.contains("`tickets/`") && why.contains("b.txt"), "{why}");
+
+    // A head that does not descend from the base.
+    let other_root = {
+        let tree = world.tree_with(&world.base, "x.txt");
+        git(&world.src, &["commit-tree", "-m", "root", &tree])
+    };
+    let stray = world.commit_on(&other_root, "y.txt");
+    // Into the inspection repository as plain objects, as a fetch would have left them.
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &stray],
+    );
+    let all = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["a.txt", "b.txt", "x.txt", "y.txt"]),
+    };
+    let why = refused_push(world.repo.check_push(&stray, &all).await);
+    assert!(why.contains("does not descend from the base"), "{why}");
+
+    // A merge commit in the range.
+    let side = world.commit_on(&world.base, "x.txt");
+    let tree = world.tree_with(&head, "x.txt");
+    let merge = git(
+        &world.src,
+        &[
+            "commit-tree",
+            "-p",
+            &head,
+            "-p",
+            &side,
+            "-m",
+            "merge",
+            &tree,
+        ],
+    );
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &merge],
+    );
+    let why = refused_push(world.repo.check_push(&merge, &all).await);
+    assert!(
+        why.contains("merge commits") && why.contains(&merge),
+        "{why}"
+    );
+    let refused = world.repo.push(&url, &merge, "merged", &all, &auth).await;
+    assert!(
+        matches!(refused, Err(InspectError::Refused(_))),
+        "{refused:?}"
+    );
+    assert!(!pushed("merged"));
+
+    // A base the repository does not have is Loom's error, not a refusal.
+    let unknown = PushLimits {
+        base: "0123456789012345678901234567890123456789",
+        paths: PushPaths::Files(vec!["b.txt"]),
+    };
+    let missing = world.repo.check_push(&head, &unknown).await;
+    assert!(matches!(missing, Err(InspectError::Git(_))), "{missing:?}");
+
+    // Within the limits, the changed paths come back.
+    let changed = world.repo.check_push(&head, &all).await.expect("allowed");
+    assert_eq!(changed, ["b.txt"]);
+}
+
+// H11: Loom's commit of one folder of an export writes its files' bytes as they are, whatever the
+// export's `.gitattributes` say, and keeps every other entry of head, mode and all.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_folder_commit_keeps_the_bytes_and_every_other_entry_of_head() {
+    let world = World::new().await;
+    let run = RunId::new();
+    // Head: an executable script, attributes that would rewrite text, and the folder's files.
+    let head = {
+        let dir = world.tmp.path().join("work");
+        git(world.tmp.path(), &["clone", "-q", "src", "work"]);
+        std::fs::write(dir.join(".gitattributes"), "* text eol=crlf ident\n").expect("attrs");
+        std::fs::write(dir.join("run.sh"), "#!/bin/sh\n").expect("script");
+        std::fs::create_dir_all(dir.join("e/tickets")).expect("folder");
+        std::fs::write(dir.join("e/tickets/old.md"), "old\n").expect("old");
+        std::fs::write(dir.join("e/tickets/gone.md"), "gone\n").expect("gone");
+        std::fs::write(dir.join("e/tickets/tool.sh"), "#!/bin/sh\n").expect("tool");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["update-index", "--chmod=+x", "run.sh"]);
+        git(&dir, &["update-index", "--chmod=+x", "e/tickets/tool.sh"]);
+        git(&dir, &["commit", "-q", "-m", "head"]);
+        git(&dir, &["push", "-q", "origin", "HEAD:refs/heads/work"]);
+        git(&dir, &["rev-parse", "HEAD"])
+    };
+    git(
+        world.tmp.path(),
+        &[
+            "--git-dir",
+            "mirror.git",
+            "fetch",
+            "-q",
+            "origin",
+            "+refs/heads/*:refs/heads/*",
+        ],
+    );
+    world
+        .repo
+        .refresh_from_mirror(&world.mirror)
+        .await
+        .expect("refresh");
+    // The export: the head's files as Loom changed them, CRLF and an expanded `$Id` included.
+    let export = world.tmp.path().join("export");
+    std::fs::create_dir_all(export.join("e/tickets/new")).expect("export");
+    std::fs::write(export.join(".gitattributes"), "* text eol=crlf ident\n").expect("attrs");
+    std::fs::write(export.join("run.sh"), "changed outside the folder\n").expect("outside");
+    std::fs::write(
+        export.join("e/tickets/old.md"),
+        "old\r\nkey: X-1 $Id: kept $\n",
+    )
+    .expect("old");
+    std::fs::write(export.join("e/tickets/new/story.md"), "new\n").expect("new");
+    std::fs::write(export.join("e/tickets/tool.sh"), "#!/bin/sh\necho\n").expect("tool");
+
+    let made = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run,
+            head: &head,
+            export: &export,
+            folder: "e/tickets/",
+            message: &["feat: slice", "Loom-Run: 1"],
+            identity: Some(("Loom Test", "loom@example.test")),
+        })
+        .await
+        .expect("the commit");
+
+    let repo = world.repo.path();
+    assert_eq!(git(repo, &["rev-parse", &made_ref(run)]), made);
+    assert_eq!(git(repo, &["rev-parse", &format!("{made}^")]), head);
+    assert_eq!(
+        git(repo, &["log", "-1", "--format=%an <%ae>|%B", &made]),
+        "Loom Test <loom@example.test>|feat: slice\n\nLoom-Run: 1"
+    );
+    let shown = git_out(repo, &["show", &format!("{made}:e/tickets/old.md")]).stdout;
+    assert_eq!(shown, b"old\r\nkey: X-1 $Id: kept $\n", "bytes as written");
+    assert_eq!(
+        git(repo, &["show", &format!("{made}:e/tickets/new/story.md")]),
+        "new"
+    );
+    let changed = git(repo, &["diff", "--name-status", &head, &made]);
+    assert_eq!(
+        changed.lines().collect::<Vec<_>>(),
+        [
+            "D\te/tickets/gone.md",
+            "A\te/tickets/new/story.md",
+            "M\te/tickets/old.md",
+            "M\te/tickets/tool.sh"
+        ]
+    );
+    // A changed file keeps its executable mode; a new one is a plain file.
+    assert!(git(repo, &["ls-tree", &made, "--", "e/tickets/tool.sh"]).starts_with("100755"));
+    assert!(git(repo, &["ls-tree", &made, "--", "e/tickets/new/story.md"]).starts_with("100644"));
+    // Outside the folder every entry is head's, mode included.
+    for path in ["run.sh", ".gitattributes", "a.txt"] {
+        assert_eq!(
+            git(repo, &["ls-tree", &made, "--", path]),
+            git(repo, &["ls-tree", &head, "--", path]),
+            "{path}"
+        );
+    }
+    assert!(git(repo, &["ls-tree", &made, "--", "run.sh"]).starts_with("100755"));
+
+    // A folder as head has it makes no commit.
+    let same = world.tmp.path().join("same");
+    std::fs::create_dir_all(same.join("e/tickets")).expect("same");
+    std::fs::write(same.join("e/tickets/old.md"), "old\n").expect("old");
+    std::fs::write(same.join("e/tickets/gone.md"), "gone\n").expect("gone");
+    std::fs::write(same.join("e/tickets/tool.sh"), "#!/bin/sh\n").expect("tool");
+    let unchanged = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run: RunId::new(),
+            head: &head,
+            export: &same,
+            folder: "e/tickets",
+            message: &["feat: slice"],
+            identity: None,
+        })
+        .await
+        .expect("nothing to commit");
+    assert_eq!(unchanged, head);
 }

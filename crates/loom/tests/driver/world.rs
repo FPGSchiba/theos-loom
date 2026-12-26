@@ -269,15 +269,17 @@ impl Rig {
         decider: Arc<dyn loom_core::decider::Decider>,
     ) -> Res<Self> {
         let capturer = Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom")));
-        Self::capturing(config, gh, decider, capturer).await
+        Self::capturing(config, gh, decider, capturer, CaptureLimits::default()).await
     }
 
-    /// Like [`Rig::with`], with the capturer the test names instead of the local one.
+    /// Like [`Rig::with`], with the capturer the test names instead of the local one, under the
+    /// capture caps `limits`.
     pub async fn capturing(
         config: impl FnOnce(RunConfig) -> RunConfig,
         gh: impl FnOnce(Gh) -> Gh,
         decider: Arc<dyn loom_core::decider::Decider>,
         capturer: Arc<dyn RunCapturer>,
+        limits: CaptureLimits,
     ) -> Res<Self> {
         let world = World::new()?;
         let db = TestDb::create().await?;
@@ -324,7 +326,7 @@ impl Rig {
                 Capturing::new(
                     capturer,
                     CaptureConfig {
-                        limits: CaptureLimits::default(),
+                        limits,
                         max_document_bytes: loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES,
                         image: "i".to_owned(),
                     },

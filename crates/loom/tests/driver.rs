@@ -11,6 +11,7 @@ mod world;
 use std::sync::Arc;
 
 use loom::driver::DriverError;
+use loom::inspect::head_ref;
 use loom::verdict::Check;
 use loom_core::decider::{
     ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
@@ -164,16 +165,22 @@ async fn a_refiner_run_is_recorded_with_its_inputs_events_calls_and_verdict() ->
         calls.iter().filter(|c| c.document_sha256.is_some()).count(),
         2
     );
-    // The commit-msg hook named the story and the run on every commit.
-    let log = git(&result.work, &["log", "--format=%B", "origin/main..HEAD"])?;
+    // The commit-msg hook named the story and the run on every commit (read from the capture).
+    let captured = rig.driver.captured(run).expect("the run is captured");
+    let range = format!("{}..{}", row.base_commit, head_ref(run));
+    let log = git(captured.repo().path(), &["log", "--format=%B", &range])?;
     assert!(log.contains(&format!("Loom-Story: {STORY}")), "{log}");
     assert_eq!(log.matches(&format!("Loom-Run: {run}")).count(), 2, "{log}");
-    // The socket and the planning copy are gone, the clone is kept until it is discarded.
+    // The socket, the planning copy and the clone are gone once the run is captured: nothing on
+    // the host reads the clone after its capture. The capture stays until it is discarded.
     assert!(!dir.join("decider.sock").exists());
     assert!(!dir.join("plan").exists());
-    assert!(result.work.join(".git").exists());
+    assert!(
+        !dir.exists(),
+        "the run directory is removed after the capture"
+    );
     rig.driver.discard(run).await;
-    assert!(!dir.exists());
+    assert!(rig.driver.captured(run).is_none());
     rig.finish().await
 }
 
@@ -182,13 +189,14 @@ async fn a_refiner_run_is_recorded_with_its_inputs_events_calls_and_verdict() ->
 // AC: TU-05.2
 #[tokio::test]
 async fn a_run_is_captured_its_head_is_the_manifests_and_discard_removes_the_capture() -> Res<()> {
-    let rig = Rig::new().await?;
+    // The clone is kept here (`keep_run_dirs`), so the test can read its real HEAD.
+    let rig = Rig::with(keep_run_dirs, |gh| gh, Arc::new(StandIn::default())).await?;
 
     let result = refined(&rig).await?;
 
     let run = result.run;
     let captured = rig.driver.captured(run).expect("the run is captured");
-    let head = git(&result.work, &["rev-parse", "HEAD"])?;
+    let head = git(&clone_of(&rig, run), &["rev-parse", "HEAD"])?;
     assert_eq!(captured.refs().head, head);
     assert_eq!(captured.capture().manifest.head, head);
     assert_eq!(result.head.as_deref(), Some(head.as_str()));
@@ -290,6 +298,7 @@ async fn a_capture_that_fails_on_loom_s_side_fails_the_run_and_uses_its_retry() 
         |gh| gh,
         Arc::new(StandIn::default()),
         Arc::new(Unrooted),
+        loom_run::capture::CaptureLimits::default(),
     )
     .await?;
 
@@ -322,7 +331,7 @@ async fn a_capture_that_fails_on_loom_s_side_fails_the_run_and_uses_its_retry() 
 async fn an_implementer_without_tests_fails_r4_on_the_captured_commits() -> Res<()> {
     let rig = Rig::new().await?;
     let refiner = refined(&rig).await?;
-    push_refined(&refiner.work)?;
+    push_refined(&rig, refiner.run)?;
     rig.script(&json!({"skip": ["tests", "commit"]}))?;
 
     let result = rig
@@ -393,7 +402,7 @@ async fn a_refiner_that_skips_an_approval_fails_its_verdict() -> Res<()> {
 async fn an_implementer_run_holds_nothing_of_the_refiners_run() -> Res<()> {
     let rig = Rig::new().await?;
     let refiner = refined(&rig).await?;
-    push_refined(&refiner.work)?;
+    push_refined(&rig, refiner.run)?;
     let refiner_row = rig.runs.get(refiner.run).await?.expect("recorded");
     rig.driver.discard(refiner.run).await;
 
@@ -451,7 +460,7 @@ async fn an_implementer_run_holds_nothing_of_the_refiners_run() -> Res<()> {
 async fn an_implementer_that_opens_no_pull_request_fails_its_verdict() -> Res<()> {
     let rig = Rig::new().await?;
     let refiner = refined(&rig).await?;
-    push_refined(&refiner.work)?;
+    push_refined(&rig, refiner.run)?;
     rig.script(&json!({"skip": ["pr"]}))?;
 
     let result = rig
@@ -472,28 +481,26 @@ async fn an_implementer_that_opens_no_pull_request_fails_its_verdict() -> Res<()
 
 #[tokio::test]
 async fn a_slicer_run_works_in_a_clone_of_the_planning_repo_and_passes() -> Res<()> {
-    let rig = Rig::new().await?;
+    let rig = Rig::with(keep_run_dirs, |gh| gh, Arc::new(StandIn::default())).await?;
 
     let result = rig.driver.run(rig.world.slicing_plan()).await?;
+    let work = clone_of(&rig, result.run);
 
     assert!(result.passed(), "{:?}", result.report);
     // The slicer's clone is the planning repo, on the slicing branch, at the output folder.
     assert_eq!(
         result.brief.output_dir.as_deref(),
-        Some(&*result.work.display().to_string())
+        Some(&*work.display().to_string())
     );
     assert_eq!(
-        git(&result.work, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+        git(&work, &["rev-parse", "--abbrev-ref", "HEAD"])?,
         format!("loom/slice-{EPIC}")
     );
     assert!(
-        result.work.join("_bmad/scripts").is_dir(),
+        work.join("_bmad/scripts").is_dir(),
         "the kit's runtime is provisioned"
     );
-    let stories = git(
-        &result.work,
-        &["diff", "--name-only", "origin/main", "HEAD"],
-    )?;
+    let stories = git(&work, &["diff", "--name-only", "origin/main", "HEAD"])?;
     assert_eq!(stories.lines().count(), 2, "{stories}");
     let row = rig.runs.get(result.run).await?.expect("recorded");
     assert_eq!(
@@ -502,7 +509,7 @@ async fn a_slicer_run_works_in_a_clone_of_the_planning_repo_and_passes() -> Res<
         "a slicer has a brief and no planning copy"
     );
     assert_eq!(result.brief.story_runs, []);
-    assert!(!result.work.join(".git/hooks/commit-msg").exists());
+    assert!(!work.join(".git/hooks/commit-msg").exists());
     rig.finish().await
 }
 
@@ -556,7 +563,7 @@ async fn a_verdict_that_cannot_be_made_is_an_error_after_the_run_is_ended() -> R
     )
     .await?;
     let refiner = refined(&rig).await?;
-    push_refined(&refiner.work)?;
+    push_refined(&rig, refiner.run)?;
 
     let error = rig
         .driver
@@ -761,7 +768,7 @@ async fn a_configuration_that_keeps_run_directories_keeps_them_on_discard() -> R
 
     rig.driver.discard(result.run).await;
 
-    assert!(result.work.join(".git").exists());
+    assert!(clone_of(&rig, result.run).join(".git").exists());
     rig.finish().await
 }
 
@@ -775,10 +782,27 @@ impl Rig {
 }
 
 /// Pushes a finished refiner's clone to the component's remote, as the loop's step does.
-fn push_refined(work: &std::path::Path) -> Res<()> {
-    git(
-        work,
-        &["push", "-q", "origin", &format!("HEAD:story/{STORY}")],
-    )?;
+/// Pushes the refiner run `run`'s head to the story branch, from Loom's inspection repository, as
+/// its finish would.
+fn push_refined(rig: &Rig, run: loom_core::run::RunId) -> Res<()> {
+    let captured = rig.driver.captured(run).ok_or("the refiner is captured")?;
+    let spec = format!("{}:refs/heads/story/{STORY}", head_ref(run));
+    let url = rig.world.component.display().to_string();
+    git(captured.repo().path(), &["push", "-q", &url, &spec])?;
     Ok(())
+}
+
+/// A configuration that keeps run directories, so a test can read a run's clone.
+fn keep_run_dirs(mut config: loom_run::config::RunConfig) -> loom_run::config::RunConfig {
+    config.keep_run_dirs = true;
+    config
+}
+
+/// Where the run `run`'s clone is (kept only with `keep_run_dirs`).
+fn clone_of(rig: &Rig, run: loom_core::run::RunId) -> std::path::PathBuf {
+    rig.world
+        .data
+        .join("runs")
+        .join(run.to_string())
+        .join("work")
 }

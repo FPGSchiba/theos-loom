@@ -230,17 +230,7 @@ exit 3
     let env = std::fs::read_to_string(&seen).expect("the stand-in ran");
     // The test process has CARGO_* and NEXTEST_* variables; none of them gets through.
     let allowed = [
-        "PATH",
-        "HOME",
-        "LANG",
-        "LC_ALL",
-        "TMPDIR",
-        "PWD",
-        "SHLVL",
-        "_",
-        "OLDPWD",
-        // Set by the coverage run: a path for the profile of an instrumented build.
-        "LLVM_PROFILE_FILE",
+        "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD",
     ];
     for line in env.lines() {
         let name = line.split('=').next().unwrap_or_default();

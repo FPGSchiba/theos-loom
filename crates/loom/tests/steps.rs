@@ -37,6 +37,9 @@ use serde_json::json;
 use support::stand_in::{ANSWER, StandIn};
 use world::{EPIC, Res, STORY, failing, git};
 
+/// The epic's folder in the planning fixture: the brief's `epic`.
+const EPIC_FOLDER: &str = "components/web/initiative-shop/tickets/epic-cart";
+
 use loop_world::{COMPONENT_SLUG, Loop, PLANNING_SLUG, has_branch, tip};
 
 /// The stand-in, with the calls a test wants to decide differently.
@@ -187,7 +190,11 @@ async fn a_refiner_run_is_pushed_after_its_verdict_and_the_story_is_refined() ->
     assert_eq!(l.cause(&l.story()).await?, Cause::RunSucceeded { run });
     let head = row.head_commit.ok_or("no head")?;
     assert_eq!(tip(&l.rig.world.component, "story/SH-2"), head);
-    assert!(!l.rig.driver.work_dir(run).exists(), "the clone is removed");
+    assert!(!l.run_dir(run).exists(), "the clone is removed");
+    assert!(
+        l.rig.driver.captured(run).is_none(),
+        "the capture is removed"
+    );
     l.finish().await
 }
 
@@ -222,6 +229,86 @@ async fn an_escalated_refiner_is_pushed_as_a_checkpoint_and_the_story_blocks() -
             note
         }
     );
+    l.finish().await
+}
+
+// H4: the refiner's push carries its design and plan only; a worker that committed more is
+// blocked with the paths named, and nothing is pushed.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_refiner_that_changed_more_than_its_documents_is_blocked_and_not_pushed() -> Res<()> {
+    let l = Loop::new().await?;
+    l.rig
+        .script(&json!({"commit_files": {"src/sneaky.rs": "fn main() {}\n"}}))?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert!(
+        row.verdict
+            .as_ref()
+            .is_some_and(|v| v["failures"] == json!([])),
+        "the refiner passed its check: {:?}",
+        row.verdict
+    );
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    let design = row.inputs.brief.design_path.clone().ok_or("no design")?;
+    assert!(
+        note.contains("src/sneaky.rs") && note.contains(&design) && note.contains(&run.to_string()),
+        "{note}"
+    );
+    assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
+    assert!(l.rig.driver.captured(run).is_none());
+    l.finish().await
+}
+
+// The checkpoint of an escalated refiner is limited the same way: the story blocks with both.
+// AC: TU-05.1
+#[tokio::test]
+async fn an_escalated_refiner_whose_checkpoint_changed_more_is_blocked_with_both_reasons() -> Res<()>
+{
+    let l = Loop::with(Arc::new(Custom {
+        escalate: true,
+        ..Custom::default()
+    }))
+    .await?;
+    l.rig
+        .script(&json!({"commit_files": {"src/sneaky.rs": "fn main() {}\n"}}))?;
+    l.queued().await?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    assert!(
+        note.contains(&format!("the refiner escalated in run {run}"))
+            && note.contains("src/sneaky.rs"),
+        "{note}"
+    );
+    assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
     l.finish().await
 }
 
@@ -275,7 +362,7 @@ async fn an_implementer_run_gets_its_pull_request_completed_and_the_story_goes_i
     ] {
         assert!(body.contains(part), "{part} is not in {body}");
     }
-    assert!(!l.rig.driver.work_dir(run).exists());
+    assert!(!l.run_dir(run).exists());
     l.finish().await
 }
 
@@ -287,7 +374,7 @@ async fn a_refiner_that_fails_once_is_retried_in_a_new_clone_and_passes() -> Res
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
     let first = l.last_run(&l.story()).await?;
     // The failed run's clone is not kept: nothing of it is pushed.
-    assert!(!l.rig.driver.work_dir(first).exists());
+    assert!(!l.run_dir(first).exists());
     l.rig.script(&json!({}))?;
 
     step(
@@ -511,7 +598,8 @@ async fn a_lease_that_fails_blocks_the_story_and_overwrites_nothing() -> Res<()>
     let (_, failed) = failed_implementer(&l).await?;
     let component = l.rig.world.component.clone();
     // A commit on top of the branch, made now and pushed while Loom resets the branch: after it
-    // read the branch's tip and before it pushes (the fifth git call of the retry).
+    // read the branch's tip and before it pushes (the fourth git call of the retry: the tip, the
+    // fetch into the inspection repository, the check for the commit, the push).
     let other = l.rig.world.file("racer");
     git(
         l.rig.world.tmp.path(),
@@ -526,7 +614,7 @@ async fn a_lease_that_fails_blocks_the_story_and_overwrites_nothing() -> Res<()>
     let armed = Arc::new(AtomicBool::new(false));
     let (count, flag, racer) = (Arc::clone(&calls), Arc::clone(&armed), other.clone());
     l.deps.component_remote = Remote::with_token_var("T").with_env_source(move |_| {
-        if flag.load(Ordering::SeqCst) && count.fetch_add(1, Ordering::SeqCst) == 4 {
+        if flag.load(Ordering::SeqCst) && count.fetch_add(1, Ordering::SeqCst) == 3 {
             let _ = git(&racer, &["push", "-q", "origin", "story/SH-2"]);
         }
         Some("token".into())
@@ -559,10 +647,9 @@ async fn a_lease_refuses_a_branch_that_moved_and_a_missing_token_is_an_error() -
     let url = component.display().to_string();
     let remote = Remote::ambient();
     let old = tip(&component, "main");
-    let scratch = l.rig.world.file("scratch");
-    fs::create_dir_all(&scratch)?;
-    remote.fetch_into(&scratch, &url, "main", &old).await?;
-    // The branch moves on after the scratch repository saw it.
+    let inspection = l.deps.driver.inspection(COMPONENT_SLUG).await?;
+    remote.fetch_into(&inspection, &url, "main", &old).await?;
+    // The branch moves on after the inspection repository saw it.
     let other = l.rig.world.file("mover");
     git(l.rig.world.tmp.path(), &["clone", "-q", &url, "mover"])?;
     fs::write(other.join("n.txt"), "n")?;
@@ -571,7 +658,7 @@ async fn a_lease_refuses_a_branch_that_moved_and_a_missing_token_is_an_error() -
     git(&other, &["push", "-q", "origin", "main"])?;
 
     let refused = remote
-        .force_branch(&scratch, &url, "main", Some(&old), &old)
+        .force_branch(&inspection, &url, "main", Some(&old), &old)
         .await;
 
     assert!(
@@ -684,8 +771,8 @@ async fn a_failing_push_leaves_the_story_where_it_is_and_the_next_try_pushes() -
     assert!(matches!(failed, Err(StepError::Git(_))), "{failed:?}");
     assert_eq!(l.state(&l.story()).await?, "refining");
     assert!(
-        l.rig.driver.work_dir(run).exists(),
-        "the clone is kept for the retry"
+        l.rig.driver.captured(run).is_some(),
+        "the capture is kept for the retry"
     );
     assert_eq!(
         l.runs(&l.story()).await?.len(),
@@ -966,17 +1053,21 @@ async fn an_unavailable_decider_records_no_verdict_and_marks_nothing_seen() -> R
     l.finish().await
 }
 
-/// The slicer run on the epic, to its end; its id and its clone.
-async fn sliced(l: &Loop) -> Res<(RunId, std::path::PathBuf)> {
+/// The slicer run on the epic, to its end; its id.
+async fn sliced(l: &Loop) -> Res<RunId> {
     l.slicing().await?;
     step(l, start(l.epic(), Role::Slicer, 1)).await?;
     let run = l.last_run(&l.epic()).await?;
     let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
     assert!(
-        row.verdict.is_some_and(|v| v["failures"] == json!([])),
-        "the slicer passed"
+        row.verdict
+            .as_ref()
+            .is_some_and(|v| v["failures"] == json!([])),
+        "the slicer did not pass: {:?} {:?}",
+        row.stop_cause,
+        row.verdict
     );
-    Ok((run, l.rig.driver.work_dir(run)))
+    Ok(run)
 }
 
 /// Finishes the slicer run `run`: the slicing pull request is opened.
@@ -995,18 +1086,25 @@ async fn finished(l: &Loop, run: RunId) -> Result<(), StepError> {
 #[tokio::test]
 async fn a_slicing_is_keyed_checked_committed_pushed_and_opened_as_a_pull_request() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, work) = sliced(&l).await?;
+    // An older draft of the epic without a key: the slicer check leaves it to `loom plan check`
+    // (it is not new, and paused), and the finish gives it its key (how the commit keeps bytes and
+    // modes, H11, is proven on the inspection repository itself). The fake slicer keys every story
+    // it finds, so it writes no story here, and the draft is left to Loom.
+    l.rig.script(&json!({"skip": ["stories", "commit"]}))?;
+    let draft = format!("{EPIC_FOLDER}/tickets/story-third.md");
+    l.commit_to_planning(&[(
+        &draft,
+            "---\ntype: story\ntitle: \"the third slice\"\nparent: epic-cart\ncovers: [\"R1\"]\nloom: paused\n---\n\n\
+             # The third slice\n\n## Requirements\n\n1. **It works**\n   \
+             **Given** a cart\n   **When** a third\n   **Then** the total follows\n",
+    )])?;
+    let run = sliced(&l).await?;
     let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
     let folder = row.inputs.brief.epic.clone().ok_or("no epic")?;
-    // What the stop hook leaves behind: a new story without a key, not committed.
-    fs::write(
-        work.join(&folder).join("tickets/story-third.md"),
-        "---\ntype: story\ntitle: \"the third slice\"\nparent: epic-cart\ncovers: [\"R1\"]\norigin: sliced\n---\n\n\
-         # The third slice\n\n## Requirements\n\n1. **It works**\n   **Given** a cart\n   **When** a third\n   \
-         **Then** the total follows\n",
-    )?;
+    assert_eq!(folder, EPIC_FOLDER);
     let remote = l.rig.world.planning_remote.clone();
     assert!(!has_branch(&remote, "loom/slice-SH-1"));
+    assert!(!l.run_dir(run).exists(), "the clone went with the capture");
 
     finished(&l, run).await?;
 
@@ -1023,14 +1121,11 @@ async fn a_slicing_is_keyed_checked_committed_pushed_and_opened_as_a_pull_reques
         &["log", "-1", "--format=%an <%ae>", "loom/slice-SH-1"],
     )?;
     assert_eq!(author, "Loom Test <loom@example.test>");
-    let third = git(
-        &remote,
-        &[
-            "show",
-            &format!("loom/slice-SH-1:{folder}/tickets/story-third.md"),
-        ],
-    )?;
+    let third = git(&remote, &["show", &format!("loom/slice-SH-1:{draft}")])?;
     assert!(third.contains("key: SH-"), "{third}");
+    // Loom's commit sits on the run's head and only adds the key.
+    let parent = git(&remote, &["rev-parse", "loom/slice-SH-1^"])?;
+    assert_eq!(parent, row.head_commit.clone().ok_or("no head")?);
     // Only the epic's `tickets/` folder differs from the planning repo's branch.
     let changed = git(&remote, &["diff", "--name-only", "main", "loom/slice-SH-1"])?;
     assert!(
@@ -1057,7 +1152,10 @@ async fn a_slicing_is_keyed_checked_committed_pushed_and_opened_as_a_pull_reques
         (prs[0].repo.as_str(), prs[0].number, prs[0].run),
         (PLANNING_SLUG, 42, run)
     );
-    assert!(!work.exists(), "the clone is removed");
+    assert!(
+        l.rig.driver.captured(run).is_none(),
+        "the capture is removed"
+    );
     l.finish().await
 }
 
@@ -1065,7 +1163,7 @@ async fn a_slicing_is_keyed_checked_committed_pushed_and_opened_as_a_pull_reques
 #[tokio::test]
 async fn an_approved_slicing_is_merged_by_loom_and_its_commits_are_loom_s_own() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     finished(&l, run).await?;
     let review = Step::ReviewSlicing {
         epic: l.epic(),
@@ -1149,7 +1247,7 @@ async fn an_approved_slicing_is_merged_by_loom_and_its_commits_are_loom_s_own() 
 async fn with_review_nothing_merges_until_the_remote_shows_janns_merge_and_it_is_recorded()
 -> Res<()> {
     let l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     finished(&l, run).await?;
     step(
         &l,
@@ -1216,7 +1314,7 @@ async fn with_review_nothing_merges_until_the_remote_shows_janns_merge_and_it_is
 #[tokio::test]
 async fn a_slicing_pull_request_merged_before_any_review_counts_as_approved() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     finished(&l, run).await?;
     l.gh_pr(
         "42",
@@ -1272,7 +1370,7 @@ async fn a_returned_slicing_is_closed_with_the_reasons_and_sliced_again_from_a_c
         ..Custom::default()
     }))
     .await?;
-    let (first, _) = sliced(&l).await?;
+    let first = sliced(&l).await?;
     finished(&l, first).await?;
     let remote = l.rig.world.planning_remote.clone();
     assert!(has_branch(&remote, "loom/slice-SH-1"));
@@ -1330,50 +1428,100 @@ async fn a_returned_slicing_is_closed_with_the_reasons_and_sliced_again_from_a_c
 #[tokio::test]
 async fn a_slicing_that_changed_files_outside_the_epic_s_tickets_blocks_the_epic() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, work) = sliced(&l).await?;
-    fs::write(work.join("README.md"), "changed by the slicer\n")?;
+    l.rig
+        .script(&json!({"commit_files": {"README.md": "changed by the slicer\n"}}))?;
+    let run = sliced(&l).await?;
 
     finished(&l, run).await?;
 
+    // H4: the push is refused before git pushes anything, and the block names the path.
     assert_eq!(l.state(&l.epic()).await?, "blocked");
     let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {
         return Err("not a block".into());
     };
     assert!(
-        note.contains("outside") && note.contains("README.md"),
+        note.contains("outside") && note.contains("README.md") && note.contains("tickets/"),
         "{note}"
     );
     assert!(!has_branch(&l.rig.world.planning_remote, "loom/slice-SH-1"));
-    assert!(!work.exists(), "the clone is removed");
+    assert!(
+        l.rig.driver.captured(run).is_none(),
+        "the capture is removed"
+    );
     l.finish().await
 }
 
 #[tokio::test]
 async fn a_slicing_whose_plan_check_fails_blocks_the_epic() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, work) = sliced(&l).await?;
-    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
-    let folder = row.inputs.brief.epic.clone().ok_or("no epic")?;
-    // A story whose front matter is broken makes `loom plan check` fail.
-    fs::write(
-        work.join(&folder).join("tickets/story-broken.md"),
-        "---\ntype: [\n---\n",
-    )?;
+    l.slicing().await?;
+    // A story whose front matter is broken makes `loom plan check` fail. The slicer's own check
+    // fails on it too, so the verdict is set to passed here, to reach the finish's check.
+    let broken = format!("{EPIC_FOLDER}/tickets/story-broken.md");
+    l.rig
+        .script(&json!({"commit_files": {broken: "---\ntype: [\n---\n"}}))?;
+    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
+    l.deps
+        .stores
+        .runs
+        .set_verdict(result.run, &json!({"failures": [], "notes": []}))
+        .await?;
 
-    finished(&l, run).await?;
+    finished(&l, result.run).await?;
 
     assert_eq!(l.state(&l.epic()).await?, "blocked");
     let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {
         return Err("not a block".into());
     };
     assert!(note.contains("plan check"), "{note}");
+    assert!(!has_branch(&l.rig.world.planning_remote, "loom/slice-SH-1"));
+    l.finish().await
+}
+
+// H5: a snapshot whose files are bigger than the export's cap (here a small bundle of a big,
+// compressible file) is neither read as a planning tree by the verdict nor exported by the finish.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicing_too_big_to_export_fails_its_check_and_blocks_its_finish() -> Res<()> {
+    let limits = loom_run::capture::CaptureLimits {
+        max_bundle_bytes: 200_000,
+        ..loom_run::capture::CaptureLimits::default()
+    };
+    let l = Loop::limited(limits).await?;
+    l.slicing().await?;
+    l.rig
+        .script(&json!({"commit_files": {"big.txt": "a".repeat(1_000_000)}}))?;
+    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
+    let report = result.report.clone().ok_or("no verdict")?;
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|f| f.what.contains("planning tree") && f.what.contains("too large")),
+        "{report:?}"
+    );
+    // Were the verdict passed, the finish refuses the export the same way.
+    l.deps
+        .stores
+        .runs
+        .set_verdict(result.run, &json!({"failures": [], "notes": []}))
+        .await?;
+
+    finished(&l, result.run).await?;
+
+    assert_eq!(l.state(&l.epic()).await?, "blocked");
+    let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {
+        return Err("not a block".into());
+    };
+    assert!(note.contains("too large"), "{note}");
+    assert!(!has_branch(&l.rig.world.planning_remote, "loom/slice-SH-1"));
     l.finish().await
 }
 
 #[tokio::test]
 async fn a_slicing_pull_request_that_is_already_open_is_reused_after_a_crash() -> Res<()> {
     let l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     // The pull request was opened by an earlier try that died before recording it.
     l.gh_pr(
         "loom/slice-SH-1",
@@ -1397,7 +1545,7 @@ async fn a_slicing_pull_request_that_is_already_open_is_reused_after_a_crash() -
 #[tokio::test]
 async fn a_failing_gh_leaves_a_pushed_slicing_without_a_recorded_pull_request() -> Res<()> {
     let mut l = Loop::new().await?;
-    let (run, _) = sliced(&l).await?;
+    let run = sliced(&l).await?;
     let good = l.deps.planning_gh.clone();
     l.deps.planning_gh = good.clone().with_env("FAKE_GH_FAIL", "1");
 

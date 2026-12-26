@@ -6,7 +6,7 @@
 //! `world`; it uses all of it (see `common/mod.rs`).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use loom::facts::Stores;
@@ -18,6 +18,7 @@ use loom::step::{
 use loom_core::decider::{BoxFuture, Decider};
 use loom_core::run::RunId;
 use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, StoryState, Target};
+use loom_run::capture::{CaptureLimits, LocalCapturer};
 use loom_store::state::MoveRequest;
 use serde_json::{Value, json};
 
@@ -91,9 +92,36 @@ impl Loop {
         Self::over(rig, decider).await
     }
 
+    /// A loop whose captures run under `limits`.
+    pub async fn limited(limits: CaptureLimits) -> Res<Self> {
+        let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
+        let capturer = Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom")));
+        let rig = Rig::capturing(|c| c, |gh| gh, Arc::clone(&decider), capturer, limits).await?;
+        Self::over(rig, decider).await
+    }
+
+    /// A loop whose driver keeps run directories (`keep_run_dirs`), so a test can reach a run's
+    /// clone after its capture.
+    pub async fn keeping_run_dirs() -> Res<Self> {
+        let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
+        let keep = |mut c: loom_run::config::RunConfig| {
+            c.keep_run_dirs = true;
+            c
+        };
+        let rig = Rig::with(keep, |gh| gh, Arc::clone(&decider)).await?;
+        Self::over(rig, decider).await
+    }
+
     /// A loop whose decider is `decider` and whose host cannot capture a clone (ruling C-6).
     pub async fn unrooted(decider: Arc<dyn Decider>) -> Res<Self> {
-        let rig = Rig::capturing(|c| c, |gh| gh, Arc::clone(&decider), Arc::new(Unrooted)).await?;
+        let rig = Rig::capturing(
+            |c| c,
+            |gh| gh,
+            Arc::clone(&decider),
+            Arc::new(Unrooted),
+            CaptureLimits::default(),
+        )
+        .await?;
         Self::over(rig, decider).await
     }
 
@@ -139,6 +167,36 @@ impl Loop {
             },
         };
         Ok(Self { rig, deps })
+    }
+
+    /// The run directory of `run`, which holds its clone while it exists.
+    pub fn run_dir(&self, run: RunId) -> PathBuf {
+        self.rig.world.data.join("runs").join(run.to_string())
+    }
+
+    /// Commits `files` (path, text) to the planning remote's `main`, as somebody's push would.
+    pub fn commit_to_planning(&self, files: &[(&str, &str)]) -> Res<()> {
+        let work = self.rig.world.file("planning-push");
+        let remote = self.rig.world.planning_remote.display().to_string();
+        git(
+            self.rig.world.tmp.path(),
+            &["clone", "-q", &remote, "planning-push"],
+        )?;
+        for (path, text) in files {
+            let target = work.join(path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(target, text)?;
+        }
+        git(&work, &["add", "-A"])?;
+        git(
+            &work,
+            &["commit", "-q", "-m", "docs: a change of somebody's"],
+        )?;
+        git(&work, &["push", "-q", "origin", "HEAD:main"])?;
+        fs::remove_dir_all(&work)?;
+        Ok(())
     }
 
     /// The story of the fixture.

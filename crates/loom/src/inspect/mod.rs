@@ -15,7 +15,10 @@
 //! - [`InspectRepo::fetch_bundle`] fetches Loom's copy of the bundle (H1), only its two refs
 //!   (H6), with fsck (H2) and under a memory and time cap (H5), and checks what it got against
 //!   the manifest.
-//! - [`InspectRepo::push`] pushes a run's commit from here to the real repository.
+//! - [`InspectRepo::push`] pushes a run's commit from here to the real repository, after checking
+//!   what it carries against the run's base and the role's paths (H4, `content`).
+//! - [`InspectRepo::commit_folder`] makes Loom's own commit of one folder of an export on top of a
+//!   run's head (H11, `commit`): the slicer's keys.
 //! - [`InspectRepo::drop_run`] deletes a run's refs when its finish is done.
 //!
 //! Fetches into one inspection repository run one after the other: each holds
@@ -29,6 +32,8 @@
 //! process must pass the server's one `data_dir`, spelt the same way (`Config.data_dir`).
 
 mod bundle;
+mod commit;
+mod content;
 mod host_git;
 mod setup;
 mod sweep;
@@ -41,13 +46,15 @@ use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
 use loom_run::capture::manifest::is_sha;
 use loom_run::capture::{Capture, CaptureLimits, Manifest};
-use loom_run::git::{self, Caps, FETCH_LIMIT, GitError};
+use loom_run::git::{self, Caps, FETCH_LIMIT, GitError, Input};
 use loom_run::locks;
 use thiserror::Error;
 use tokio::sync::OwnedMutexGuard;
 
 use crate::git_auth::{AuthError, GitAuth};
 
+pub use commit::{FolderCommit, made_ref};
+pub use content::{PushLimits, PushPaths};
 pub use host_git::{MIN_GIT, check_host, check_version};
 pub use sweep::sweep_runs;
 
@@ -95,6 +102,11 @@ pub enum InspectError {
     /// The inspection repository is not as Loom made it.
     #[error("the inspection repository is not as Loom made it: {0}")]
     Config(String),
+    /// A push or a commit Loom refuses to make from a run's data, and why: the commit does not
+    /// descend from the base, has a merge in its range, or changes a path outside the role's list
+    /// (H4). The step blocks the item with this.
+    #[error("{0}")]
+    Refused(String),
     /// A repository name, rev or branch that Loom does not pass to git.
     #[error("invalid {0}")]
     Name(String),
@@ -203,6 +215,12 @@ impl InspectRepo {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The capture caps this repository reads run data under.
+    #[must_use]
+    pub fn limits(&self) -> CaptureLimits {
+        self.limits
     }
 
     /// Waits for the lock of this repository: every fetch into it holds it, and so must anything
@@ -476,19 +494,24 @@ impl InspectRepo {
 
     /// Pushes `rev` of this repository (such as [`head_ref`] of a run) to the branch `branch` of
     /// the repository at `url`, signed in with `auth` (a token only in git's environment, never
-    /// in an argument or a message). The push runs here, in Loom's own repository, never in a
-    /// worker's clone; no hook runs.
+    /// in an argument or a message), and returns the paths it changes against the base. The push
+    /// runs here, in Loom's own repository, never in a worker's clone; no hook runs.
+    ///
+    /// Before git pushes anything, `rev` is checked against `limits` ([`InspectRepo::check_push`],
+    /// H4): every push Loom makes is limited in what it carries.
     ///
     /// # Errors
     /// [`InspectError::Name`] for a url, rev or branch git would read otherwise than meant;
-    /// [`InspectError::Auth`] when the token is missing or the push fails.
+    /// [`InspectError::Refused`] when `rev` is not within `limits`; [`InspectError::Auth`] when the
+    /// token is missing or the push fails.
     pub async fn push(
         &self,
         url: &str,
         rev: &str,
         branch: &str,
+        limits: &PushLimits<'_>,
         auth: &GitAuth,
-    ) -> Result<(), InspectError> {
+    ) -> Result<Vec<String>, InspectError> {
         if url.is_empty() || url.starts_with('-') {
             return Err(InspectError::Name(format!("repository url {url:?}")));
         }
@@ -505,6 +528,7 @@ impl InspectRepo {
         {
             return Err(InspectError::Name(format!("branch {branch:?}")));
         }
+        let changed = self.check_push(rev, limits).await?;
         let spec = format!("{rev}:{target}");
         let args = [
             "--git-dir".as_ref(),
@@ -515,7 +539,7 @@ impl InspectRepo {
             OsStr::new(&spec),
         ];
         auth.network(None, &args, FETCH_LIMIT).await?;
-        Ok(())
+        Ok(changed)
     }
 
     /// Runs `git <args>` on this repository, under [`CHECK_CAPS`], without waiting on the
@@ -525,6 +549,13 @@ impl InspectRepo {
         let mut all: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.path.as_os_str()];
         all.extend(args.iter().map(OsStr::new));
         git::run_capped_blocking(None, &all, CHECK_CAPS)
+    }
+
+    /// Runs `git <args>` on this repository with `input`, under [`CHECK_CAPS`]; stdout as it is.
+    async fn git_with(&self, args: &[&str], input: Input<'_>) -> Result<Vec<u8>, GitError> {
+        let mut all: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.path.as_os_str()];
+        all.extend(args.iter().map(OsStr::new));
+        git::run_capped_with(None, &all, input, CHECK_CAPS).await
     }
 
     /// Runs `git <args>` on this repository, under [`CHECK_CAPS`].

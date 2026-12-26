@@ -6,9 +6,11 @@
 //! `run_events` while the run goes on (`events`). When it ends the driver stores its end and
 //! stop cause and runs the capture (`capture`): the clone is data from then on (decision 0058).
 //! The verdict is computed from the capture in Loom's inspection repository and the run's decider
-//! calls (`judge`) and stored, and the socket and the planning copy are removed. The capture stays
-//! for the finish step; the clone stays too, until the step pushes from Loom's repository (C7).
-//! [`Driver::discard`] removes both, and the run's refs.
+//! calls (`judge`) and stored, and the socket and the planning copy are removed. Nothing on the host
+//! reads the clone after its capture, so the run directory (the clone) is removed then, unless the
+//! configuration keeps run directories for debugging (`keep_run_dirs`). The capture stays for the
+//! finish step, which pushes from Loom's repository; [`Driver::discard`] removes it and the run's
+//! refs.
 //!
 //! Unix only: the decider's socket is a Unix socket.
 
@@ -21,6 +23,7 @@ mod spec;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use loom_core::decider::{BoxFuture, Decider};
@@ -39,6 +42,9 @@ use loom_store::runs::{DeciderCall, RunEnd, RunStore};
 use thiserror::Error;
 use tokio::sync::watch;
 
+use loom_gate::repo::RepoId;
+
+use crate::inspect::{InspectError, InspectRepo};
 use crate::verdict::{BranchPrs, Check, Finding, Report};
 use events::Recorded;
 use prepare::{PrepLauncher, Shared, State};
@@ -85,7 +91,7 @@ pub struct RunPlan {
 
 /// How a run ended.
 ///
-/// Its clone stays on disk: the caller pushes from [`RunResult::work`] when the run's work is to be
+/// Its capture stays: the caller pushes from it ([`Driver::captured`]) when the run's work is to be
 /// kept, and in every case hands the result's run to [`Driver::discard`] when it is done with it.
 #[derive(Debug, Clone)]
 pub struct RunResult {
@@ -97,9 +103,7 @@ pub struct RunResult {
     pub report: Option<Report>,
     /// Whether the decider escalated a call of the run to a human.
     pub escalated: bool,
-    /// The run's clone, still on disk for the step that pushes from it; see [`Driver::discard`].
-    pub work: PathBuf,
-    /// The clone's head commit at the end.
+    /// The run's head commit at the end, as its capture brought it.
     pub head: Option<String>,
     /// The brief the run got.
     pub brief: Brief,
@@ -196,8 +200,9 @@ where
 
     /// Runs `plan` to its end and returns how it ended.
     ///
-    /// The run's clone is kept (see [`Driver::discard`]); when this fails nothing of the run is
-    /// left, except what its record says.
+    /// The run's capture is kept (see [`Driver::discard`]); the clone is removed once captured,
+    /// unless `keep_run_dirs`. When this fails nothing of the run is left, except what its record
+    /// says.
     ///
     /// # Errors
     /// [`DriverError`] when the run cannot start or be prepared, its record cannot be written, or
@@ -228,7 +233,8 @@ where
             started: Mutex::new(started),
         });
         // The runner removes the run directory when the run ends, before the capture could read
-        // the clone: it keeps it, and `discard` removes it (unless `keep_run_dirs`).
+        // the clone: it keeps it, and this driver removes it once the run is captured (unless
+        // `keep_run_dirs`).
         let mut config = self.config.clone();
         config.keep_run_dirs = true;
         let launcher = PrepLauncher {
@@ -248,11 +254,13 @@ where
         let state = shared.take();
         let finished = self.finish(run, &shared.plan, &cause, &seen, &state).await;
         cleanup(state).await;
-        if finished.is_err() {
+        if finished.is_err() || !self.config.keep_run_dirs {
             // By the run's id, not by what the preparation noted: a run that failed before its
             // launcher was asked (a bad spec, a failed clone) has noted nothing, and the runner
-            // keeps run directories for this driver.
+            // keeps run directories for this driver. Nothing reads the clone after the capture.
             discard_dir(&run_dir(&self.config, run));
+        }
+        if finished.is_err() {
             self.release(run).await;
         }
         finished
@@ -270,7 +278,7 @@ where
         if let Some(error) = &state.error {
             return Err(DriverError::Prepare(error.clone()));
         }
-        let (Some(work), Some(brief)) = (state.work.clone(), state.brief.clone()) else {
+        let Some(brief) = state.brief.clone() else {
             return Err(DriverError::Prepare(
                 "the run ended before it was prepared".to_owned(),
             ));
@@ -333,7 +341,6 @@ where
             cause,
             report,
             escalated,
-            work,
             head,
             brief,
         })
@@ -403,20 +410,25 @@ where
             .cloned()
     }
 
-    /// The clone of `run`: where [`RunResult::work`] points, for a step that runs after a restart.
-    #[must_use]
-    pub fn work_dir(&self, run: RunId) -> PathBuf {
-        run_dir(&self.config, run).join("work")
+    /// Opens Loom's inspection repository of the repository `slug` (`owner/name`), under the
+    /// server's capture caps: where a step pushes from when it has no run's capture (a retry's
+    /// lease-guarded reset).
+    ///
+    /// # Errors
+    /// [`InspectError`] when the slug is not `owner/name` or the repository cannot be opened.
+    pub async fn inspection(&self, slug: &str) -> Result<InspectRepo, InspectError> {
+        let repo = RepoId::from_str(slug)
+            .map_err(|e| InspectError::Name(format!("repository {slug:?}: {e}")))?;
+        Ok(InspectRepo::open(&self.config.data_dir, &repo)
+            .await?
+            .with_limits(self.capturing.config().limits))
     }
 
-    /// Removes the run directory (the clone) of a [`RunResult`], unless the configuration keeps run
-    /// directories (`keep_run_dirs`), and the run's capture: its folder and its refs in the
-    /// inspection repository. Every result must be passed here once its work is pushed or dropped;
-    /// a run that failed with an error has already been removed.
+    /// Removes the run's capture: its folder and its refs in the inspection repository. Every
+    /// result must be passed here once its work is pushed or dropped; a run that failed with an
+    /// error has already been removed. The clone went right after the capture (unless
+    /// `keep_run_dirs`, which keeps it for debugging).
     pub async fn discard(&self, run: RunId) {
-        if !self.config.keep_run_dirs {
-            discard_dir(&run_dir(&self.config, run));
-        }
         self.release(run).await;
     }
 

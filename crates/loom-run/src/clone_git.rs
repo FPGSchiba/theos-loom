@@ -329,69 +329,6 @@ pub fn run_bytes(work: &Path, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
     }
 }
 
-/// [`run_ok`] for an async caller, with `&str` arguments; trimmed stdout.
-///
-/// # Errors
-/// [`GitError`].
-pub async fn run_str(
-    work: &Path,
-    identity: Option<(&str, &str)>,
-    args: &[&str],
-) -> Result<String, GitError> {
-    let work = work.to_path_buf();
-    let identity = identity.map(|(n, e)| (n.to_owned(), e.to_owned()));
-    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    tokio::task::spawn_blocking(move || {
-        let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        let who = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
-        run_ok(&work, who, &os).map(|s| s.trim().to_owned())
-    })
-    .await
-    .map_err(|e| GitError::Spawn {
-        command: "git".to_owned(),
-        source: std::io::Error::other(e),
-    })?
-}
-
-/// Fetches `sha` from the worker's clone `work` into the repository `into` (Loom's own), the way
-/// Loom takes a worker's commits: no credential in git's environment, and `work`'s configuration
-/// made harmless for the `upload-pack` that git starts inside it.
-///
-/// # Errors
-/// [`GitError`].
-pub fn fetch_from(into: &Path, work: &Path, sha: &str) -> Result<(), GitError> {
-    let overrides = overrides(work)?;
-    let mut command = bare_git(into);
-    for setting in &overrides {
-        command.arg("-c").arg(setting);
-    }
-    let from = work.display().to_string();
-    let args = [
-        "fetch",
-        "-q",
-        "--no-tags",
-        "--no-recurse-submodules",
-        &from,
-        sha,
-    ];
-    let out = command
-        .args(args)
-        .output()
-        .map_err(|source| GitError::Spawn {
-            command: "git fetch".to_owned(),
-            source,
-        })?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(GitError::Failed {
-            command: "git fetch".to_owned(),
-            status: out.status,
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        })
-    }
-}
-
 fn display(args: &[&OsStr]) -> String {
     let rendered: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
     format!("git {}", rendered.join(" "))

@@ -1,13 +1,12 @@
 //! The part of the run driver the steps use, as a trait: the steps hold one `Arc<dyn RunDriver>`
 //! and stay free of the driver's launcher and stream-store types.
 
-use std::path::PathBuf;
-
 use loom_core::decider::BoxFuture;
 use loom_core::run::{RawStreamStore, RunId};
 use loom_run::launcher::Launcher;
 
 use crate::driver::{Captured, Driver, DriverError, RunPlan, RunResult, StartHook};
+use crate::inspect::{InspectError, InspectRepo};
 
 /// What the steps ask of the run driver.
 pub trait RunDriver: Send + Sync {
@@ -18,14 +17,14 @@ pub trait RunDriver: Send + Sync {
         started: Option<StartHook>,
     ) -> BoxFuture<'_, Result<RunResult, DriverError>>;
 
-    /// The clone of `run`, where it was or is on disk.
-    fn work_dir(&self, run: RunId) -> PathBuf;
+    /// Loom's inspection repository of the repository `slug` (`owner/name`).
+    fn inspection<'a>(&'a self, slug: &'a str) -> BoxFuture<'a, Result<InspectRepo, InspectError>>;
 
     /// The capture of `run` (its refs in the inspection repository and its folder), while the
     /// run's finish is not done; `None` after a restart.
     fn captured(&self, run: RunId) -> Option<Captured>;
 
-    /// Removes the clone and the capture of `run`, once its work is pushed or dropped.
+    /// Removes the capture of `run`, once its work is pushed or dropped.
     fn discard(&self, run: RunId) -> BoxFuture<'_, ()>;
 }
 
@@ -42,8 +41,8 @@ where
         Box::pin(self.run_with(plan, started))
     }
 
-    fn work_dir(&self, run: RunId) -> PathBuf {
-        Driver::work_dir(self, run)
+    fn inspection<'a>(&'a self, slug: &'a str) -> BoxFuture<'a, Result<InspectRepo, InspectError>> {
+        Box::pin(Driver::inspection(self, slug))
     }
 
     fn captured(&self, run: RunId) -> Option<Captured> {

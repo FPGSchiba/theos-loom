@@ -51,6 +51,9 @@ pub enum GateError {
     /// A component name that is not one folder name.
     #[error("`{0}` is not a component name usable as a folder")]
     BadComponent(String),
+    /// A tree to export holds more bytes or files than its caps allow; nothing was written.
+    #[error("the tree is too large to export: {0}")]
+    TooLarge(String),
 }
 
 /// A `.loom/` file that is missing or does not meet its format: it names the file, and the key or

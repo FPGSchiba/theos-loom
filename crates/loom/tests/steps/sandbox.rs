@@ -123,6 +123,7 @@ impl Sandbox {
             |gh| gh,
             Arc::new(StandIn::default()),
             Arc::new(Unrooted),
+            loom_run::capture::CaptureLimits::default(),
         )
         .await?;
         Self::over(without, rig).await

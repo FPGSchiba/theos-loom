@@ -13,6 +13,9 @@
 //! `break_clone_first` does the same for a worker that leaves its clone detached from the story
 //! branch after its work, so that the capture of the clone fails (and the run still completes).
 //!
+//! `commit_files` writes files (clone-relative path to text) after the role's work and commits
+//! them: a worker that changes more than its role should.
+//!
 //! Steps a role can skip, by name: refiner `question`, `builder_check`, `design_approval`,
 //! `plan_approval`, `commit`; implementer `tests`, `dispatches`, `commit`, `push`, `pr`;
 //! slicer `stories`, `commit`.
@@ -35,6 +38,8 @@ pub struct Script {
     pub fail_after_first: BTreeMap<String, u32>,
     /// How many of the first runs of a role leave their clone off the story branch at the end.
     pub break_clone_first: BTreeMap<String, u32>,
+    /// Files the run writes and commits after its work, by clone-relative path.
+    pub commit_files: BTreeMap<String, String>,
     /// The final answer of the refiner's builder check; the stand-in approves a design whose
     /// check says "nothing important left" (the default).
     pub builder_check: Option<String>,

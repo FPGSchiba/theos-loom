@@ -101,6 +101,19 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         Role::Implementer => implementer::run(&mut ctx)?,
         Role::Slicer => slicer::run(&mut ctx)?,
     }
+    if !ctx.script.commit_files.is_empty() {
+        let work = std::env::current_dir().map_err(|e| e.to_string())?;
+        let mut paths = Vec::new();
+        for (path, text) in &ctx.script.commit_files {
+            let target = work.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&target, text).map_err(|e| e.to_string())?;
+            paths.push(path.as_str());
+        }
+        git::commit(&work, &paths, "chore: more than the role asks")?;
+    }
     if ctx.script.breaks_clone_first(&role.to_string())? {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         git::run(&work, &["checkout", "-q", "--detach"])?;

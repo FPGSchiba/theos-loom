@@ -30,6 +30,9 @@ use loom_run::capture::manifest::is_sha;
 use loom_run::capture::{Capture, CaptureError};
 use loom_run::check::{CheckError, PlanTree, PrView, RepoView, Rev, validate_repo_path};
 
+use loom_gate::GateError;
+use loom_gate::repo::ExportCaps;
+
 use crate::inspect::{InspectRepo, RunRefs};
 #[cfg(unix)]
 use crate::step::{Remote, StepError};
@@ -70,7 +73,7 @@ pub struct CapturedView {
     max_log_bytes: u64,
     pr: Asked<PrView>,
     tip: Asked<String>,
-    plan: Option<PlanTree>,
+    plan: Option<Result<PlanTree, String>>,
 }
 
 impl CapturedView {
@@ -130,21 +133,32 @@ impl CapturedView {
     }
 
     /// The same view with the snapshot exported into a folder of Loom's (P06's `export_tree`,
-    /// which refuses paths that escape), for the slicer check to read as a planning tree.
+    /// which refuses paths that escape), for the slicer check to read as a planning tree. The
+    /// export is capped (H5): at most `max_bundle_bytes` of files, and
+    /// [`ExportCaps::default`]'s file count and time. A snapshot over its caps, or with two paths
+    /// that are one file here, is the check's failure, not an error.
     ///
     /// # Errors
-    /// [`CheckError`] when the folder cannot be made or the snapshot cannot be exported.
+    /// [`CheckError`] when the folder cannot be made or git cannot export the snapshot.
     pub async fn with_plan_tree(mut self) -> Result<Self, CheckError> {
         let dir = tempfile::tempdir().map_err(|source| CheckError::Io {
             what: "cannot make a folder for the planning tree".to_owned(),
             source,
         })?;
-        loom_gate::repo::Checkout::at(self.repo.path())
-            .export_tree(&self.refs.snapshot, dir.path())
-            .await
-            .map_err(|e| CheckError::Git(e.to_string()))?;
-        let path = dir.path().to_owned();
-        self.plan = Some(PlanTree::owning(path, Arc::new(dir)));
+        let caps = export_caps(&self.repo);
+        let exported = loom_gate::repo::Checkout::at(self.repo.path())
+            .export_tree(&self.refs.snapshot, dir.path(), caps)
+            .await;
+        self.plan = Some(match exported {
+            Ok(()) => {
+                let path = dir.path().to_owned();
+                Ok(PlanTree::owning(path, Arc::new(dir)))
+            }
+            Err(e @ (GateError::TooLarge(_) | GateError::PathClash { .. })) => Err(format!(
+                "the snapshot cannot be read as a planning tree: {e}"
+            )),
+            Err(e) => return Err(CheckError::Git(e.to_string())),
+        });
         Ok(self)
     }
 
@@ -258,11 +272,19 @@ impl RepoView for CapturedView {
     }
 
     fn plan_tree(&self) -> Result<Result<PlanTree, String>, CheckError> {
-        let tree = self
-            .plan
+        self.plan
             .clone()
-            .ok_or(CheckError::NotLoaded("the planning tree"))?;
-        Ok(Ok(tree))
+            .ok_or(CheckError::NotLoaded("the planning tree"))
+    }
+}
+
+/// The caps of an export of `repo`'s run data (H5): its bundle cap as the bytes, the default
+/// file count and time.
+#[must_use]
+pub fn export_caps(repo: &InspectRepo) -> ExportCaps {
+    ExportCaps {
+        max_bytes: repo.limits().max_bundle_bytes,
+        ..ExportCaps::default()
     }
 }
 

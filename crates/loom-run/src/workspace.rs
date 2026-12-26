@@ -261,6 +261,11 @@ async fn refresh_mirror(
     create_mirror(mirror, url, clone_limit).await
 }
 
+/// Every object a mirror takes from its remote is checked (spec P05 §10.10 H4), on the fetch and
+/// on the first clone. The clone is `--no-local`, so a remote that is a local path goes through
+/// the same transport and the same check.
+const FSCK: &str = "fetch.fsckObjects=true";
+
 /// Fetches `mirror`, bounded by git's low-speed limits and `limit` ([`git::run_network`]).
 async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceError> {
     // Run outside the mirror (`--git-dir`), so no process of the fetch has it as its working
@@ -268,6 +273,8 @@ async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceErr
     let args = [
         "--git-dir".as_ref(),
         mirror.as_os_str(),
+        "-c".as_ref(),
+        FSCK.as_ref(),
         "fetch".as_ref(),
         "--prune".as_ref(),
         "--quiet".as_ref(),
@@ -336,6 +343,10 @@ async fn create_mirror(mirror: &Path, url: &OsStr, limit: Duration) -> Result<()
     let args = [
         "clone".as_ref(),
         "--mirror".as_ref(),
+        // `clone -c` sets it in the mirror's own config, before the first fetch.
+        "-c".as_ref(),
+        FSCK.as_ref(),
+        "--no-local".as_ref(),
         "--quiet".as_ref(),
         "--".as_ref(),
         url,

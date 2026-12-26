@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::driver::DriverError;
 use crate::github::GithubError;
+use crate::inspect::InspectError;
 use crate::poll::PollError;
 
 /// A step could not be done.
@@ -22,6 +23,10 @@ pub enum StepError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// Loom's inspection repository could not be used, or refused what a run would push
+    /// ([`InspectError::Refused`], which a step turns into a block).
+    #[error(transparent)]
+    Inspect(#[from] InspectError),
     /// The run could not be made or finished.
     #[error(transparent)]
     Driver(#[from] DriverError),

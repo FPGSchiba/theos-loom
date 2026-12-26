@@ -7,7 +7,6 @@
 //! only the test of the running loop watches the database until the loop has done its work.
 
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -70,8 +69,11 @@ impl RunDriver for Gate {
         })
     }
 
-    fn work_dir(&self, run: RunId) -> PathBuf {
-        self.inner.work_dir(run)
+    fn inspection<'a>(
+        &'a self,
+        slug: &'a str,
+    ) -> BoxFuture<'a, Result<loom::inspect::InspectRepo, loom::inspect::InspectError>> {
+        self.inner.inspection(slug)
     }
 
     fn captured(&self, run: RunId) -> Option<loom::driver::Captured> {

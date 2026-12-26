@@ -6,7 +6,7 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use crate::procgroup::{self, GroupKill};
@@ -59,7 +59,7 @@ pub enum GitError {
 /// # Errors
 /// [`GitError`] when git cannot start or exits with an error.
 pub async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError> {
-    let raw = execute(command(cwd, args, &[]), &display(args), None).await?;
+    let raw = execute(configured(cwd, args, &[]), &display(args), None).await?;
     Ok(trimmed(&raw))
 }
 
@@ -69,7 +69,7 @@ pub async fn run(cwd: Option<&Path>, args: &[&OsStr]) -> Result<String, GitError
 /// # Errors
 /// As [`run`].
 pub async fn run_bytes(cwd: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
-    execute(command(cwd, args, &[]), &display(args), None).await
+    execute(configured(cwd, args, &[]), &display(args), None).await
 }
 
 /// stdout as trimmed text.
@@ -168,6 +168,36 @@ pub async fn run_capped(
     procgroup::isolate(&mut command);
     let raw = execute(command, &capped_display(args), Some(caps.time)).await?;
     Ok(trimmed(&raw))
+}
+
+/// What a capped git gets besides its arguments: variables added to its environment (such as a
+/// temporary `GIT_INDEX_FILE`) and bytes written to its stdin.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Input<'a> {
+    /// Variables added to git's environment.
+    pub env: &'a [(&'a str, &'a OsStr)],
+    /// What git reads on stdin; `None` gives it no stdin.
+    pub stdin: Option<&'a [u8]>,
+}
+
+/// [`run_capped`] with `input`: variables for git's environment and bytes for its stdin. Returns
+/// git's stdout as it is.
+///
+/// # Errors
+/// As [`run_capped`].
+pub async fn run_capped_with(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    input: Input<'_>,
+    caps: Caps,
+) -> Result<Vec<u8>, GitError> {
+    let mut command = capped_command(cwd, args, caps);
+    procgroup::isolate(&mut command);
+    command.envs(input.env.iter().copied());
+    if input.stdin.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    execute_with(command, &capped_display(args), Some(caps.time), input.stdin).await
 }
 
 /// [`run_capped`] for a caller that is not async: the same caps and the same `prlimit` wrapper, the
@@ -279,31 +309,44 @@ fn capped_display(args: &[&OsStr]) -> String {
     }
 }
 
-/// The command [`run_capped`] runs.
+/// The command [`run_capped`] runs: the `git <args>` process under `caps`' data-memory cap
+/// (through `prlimit --data`), not started, also for a caller that streams git's output itself. The caller holds the time cap; the
+/// process is killed when its handle is dropped.
 #[cfg(target_os = "linux")]
-fn capped_command(cwd: Option<&Path>, args: &[&OsStr], caps: Caps) -> Command {
+#[must_use]
+pub fn capped_command(cwd: Option<&Path>, args: &[&OsStr], caps: Caps) -> Command {
     let limit = format!("--data={0}:{0}", caps.data_bytes);
     let mut command = Command::new("prlimit");
     command.arg(limit).arg("--").arg("git");
     with_args(command, cwd, args, &[])
 }
 
-/// The command [`run_capped`] runs: no memory cap outside Linux.
+/// The command [`run_capped`] runs, not started: no memory cap outside Linux, where only the
+/// caller's time cap holds.
 #[cfg(not(target_os = "linux"))]
-fn capped_command(cwd: Option<&Path>, args: &[&OsStr], _caps: Caps) -> Command {
-    command(cwd, args, &[])
+#[must_use]
+pub fn capped_command(cwd: Option<&Path>, args: &[&OsStr], _caps: Caps) -> Command {
+    configured(cwd, args, &[])
 }
 
 /// The command [`run_network`] runs.
 fn network_command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
-    let mut command = command(cwd, args, &NETWORK_CONFIG);
+    let mut command = configured(cwd, args, &NETWORK_CONFIG);
     procgroup::isolate(&mut command);
     command
 }
 
+/// The `git <args>` process (in `cwd` when given), not started: the one entry for a caller that
+/// streams git's input or output itself. Prompts for credentials are off, stdin is closed unless
+/// the caller pipes it, and the process is killed when its handle is dropped.
+#[must_use]
+pub fn command(cwd: Option<&Path>, args: &[&OsStr]) -> Command {
+    configured(cwd, args, &[])
+}
+
 /// `git -c <key=value>… <args>` in `cwd`, with prompts off and stdin closed. Errors show the
 /// command without the `-c` pairs: [`display`] of `args`.
-fn command(cwd: Option<&Path>, args: &[&OsStr], config: &[(&str, &str)]) -> Command {
+fn configured(cwd: Option<&Path>, args: &[&OsStr], config: &[(&str, &str)]) -> Command {
     with_args(Command::new("git"), cwd, args, config)
 }
 
@@ -339,9 +382,20 @@ fn display(args: &[&OsStr]) -> String {
 /// leads a process group of its own (`procgroup::isolate`), a time-out or a drop of this
 /// future kills the whole group.
 async fn execute(
+    command: Command,
+    line: &str,
+    limit: Option<Duration>,
+) -> Result<Vec<u8>, GitError> {
+    execute_with(command, line, limit, None).await
+}
+
+/// Runs `command`, writing `stdin` to it when given (the caller piped its stdin), and collects its
+/// output within `limit`.
+async fn execute_with(
     mut command: Command,
     line: &str,
     limit: Option<Duration>,
+    stdin: Option<&[u8]>,
 ) -> Result<Vec<u8>, GitError> {
     let spawn_error = |source| GitError::Spawn {
         command: line.to_owned(),
@@ -359,7 +413,7 @@ async fn execute(
     let mut group = GroupKill::new(&child);
     let output = match limit {
         Some(limit) => {
-            if let Ok(output) = tokio::time::timeout(limit, collect(&mut child)).await {
+            if let Ok(output) = tokio::time::timeout(limit, collect(&mut child, stdin)).await {
                 output
             } else {
                 // Kill git with all it started, then wait for git to exit.
@@ -373,7 +427,7 @@ async fn execute(
                 });
             }
         }
-        None => collect(&mut child).await,
+        None => collect(&mut child, stdin).await,
     }
     .map_err(spawn_error)?;
     group.disarm();
@@ -388,11 +442,20 @@ async fn execute(
     }
 }
 
-/// Reads all of `child`'s stdout and stderr and waits for it to exit.
-async fn collect(child: &mut Child) -> std::io::Result<Output> {
+/// Writes `stdin` to `child` (then closes it), reads all of its stdout and stderr and waits for it
+/// to exit.
+async fn collect(child: &mut Child, stdin: Option<&[u8]>) -> std::io::Result<Output> {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let (out, err, status) = tokio::join!(
+    let pipe = child.stdin.take();
+    let write = async move {
+        if let (Some(mut pipe), Some(bytes)) = (pipe, stdin) {
+            // A write that fails is git quitting early; its exit status says why.
+            let _ = pipe.write_all(bytes).await;
+        }
+    };
+    let ((), out, err, status) = tokio::join!(
+        write,
         read_all(child.stdout.take(), &mut stdout),
         read_all(child.stderr.take(), &mut stderr),
         child.wait()
@@ -681,5 +744,48 @@ mod tests {
         drop(call);
 
         assert!(ends(&pid).await, "the grandchild {pid} still runs");
+    }
+
+    #[tokio::test]
+    async fn a_capped_call_gets_its_stdin_and_its_variables() {
+        let caps = Caps {
+            time: Duration::from_secs(30),
+            data_bytes: 1 << 30,
+        };
+        let hashed = run_capped_with(
+            None,
+            &["hash-object".as_ref(), "--stdin".as_ref()],
+            Input {
+                env: &[],
+                stdin: Some(
+                    b"hello
+",
+                ),
+            },
+            caps,
+        )
+        .await
+        .expect("hash-object runs");
+        assert_eq!(trimmed(&hashed), "ce013625030ba8dba906f756967f9e9ca394464a");
+        let name = OsStr::new("Someone Else");
+        let ident = run_capped_with(
+            None,
+            &["var".as_ref(), "GIT_AUTHOR_IDENT".as_ref()],
+            Input {
+                env: &[
+                    ("GIT_AUTHOR_NAME", name),
+                    ("GIT_AUTHOR_EMAIL", OsStr::new("else@example.test")),
+                ],
+                stdin: None,
+            },
+            caps,
+        )
+        .await
+        .expect("git var runs");
+        assert!(
+            trimmed(&ident).starts_with("Someone Else <else@example.test>"),
+            "{}",
+            trimmed(&ident)
+        );
     }
 }
