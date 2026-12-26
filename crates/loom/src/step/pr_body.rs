@@ -70,7 +70,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_worker_s_own_loom_heading_does_not_stand_in_for_the_section() {
+    fn a_worker_s_own_loom_heading_is_not_taken_for_the_section() {
         let run = RunId::new();
         let body = "Builds it.\n\n## Loom\n\n- all is well\n\nLoom-Run: 1";
         let done = complete(body, run, "## Loom\n\n- Story: `S`\n");

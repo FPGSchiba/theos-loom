@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loom::config::CaptureConfig;
-use loom::driver::{Capturing, Driver, Settings};
+use loom::driver::{Capturing, Driver, RepoAuth, Settings};
 use loom::facts::Stores;
 use loom::git_auth::GitAuth;
 use loom::github::Gh;
@@ -370,7 +370,11 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
             Remote::with_token_var(WORKER_VAR),
         ),
     )
-    .with_settings(Settings::default());
+    .with_settings(Settings::default())
+    .with_git_auth(RepoAuth {
+        planning: GitAuth::with_token_var(PLANNING_VAR),
+        components: GitAuth::with_token_var(WORKER_VAR),
+    });
     let clone = clone_path(&data);
     let poller = Arc::new(
         Poller::new(PollConfig {
