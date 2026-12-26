@@ -246,13 +246,33 @@ impl Checkout {
     /// The content of the file `path` in `commit`, byte for byte; `None` when `commit` has no
     /// file there (a folder is none).
     ///
+    /// The commit may be a worker's or a PR's, so the blob's size is asked first (`cat-file -s`)
+    /// and a file over [`MAX_READ_BYTES`] is refused without being read; the read itself runs
+    /// under the listings' time and data-memory cap.
+    ///
     /// # Errors
-    /// [`GateError`] when git fails.
+    /// [`GateError::FileTooLarge`] for a file over [`MAX_READ_BYTES`]; [`GateError`] when git
+    /// fails.
     pub async fn read(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>, GateError> {
-        match self.blob_id(commit, path).await? {
-            Some(id) => Ok(Some(self.git_bytes(&["cat-file", "blob", &id]).await?)),
-            None => Ok(None),
+        let Some(id) = self.blob_id(commit, path).await? else {
+            return Ok(None);
+        };
+        let size = self.git(&["cat-file", "-s", &id]).await?;
+        let size: u64 = size
+            .parse()
+            .map_err(|_| bad_output("cat-file -s", format!("size `{size}`")))?;
+        if size > MAX_READ_BYTES {
+            return Err(GateError::FileTooLarge {
+                path: path.to_owned(),
+                size,
+                cap: MAX_READ_BYTES,
+            });
         }
+        let args = ["cat-file", "blob", id.as_str()].map(OsStr::new);
+        Ok(Some(
+            git::run_capped_with(Some(&self.path), &args, git::Input::default(), LISTING_CAPS)
+                .await?,
+        ))
     }
 
     /// The id of the blob at `path` in `commit`; `None` when `commit` has no file there.
@@ -362,6 +382,9 @@ impl Checkout {
     }
 }
 
+/// The most bytes [`Checkout::read`] reads of one file: a source file is far smaller, and a
+/// file over it is refused unread ([`GateError::FileTooLarge`]).
+pub const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 /// The most entries (paths, commits) a listing gives before it is [`GateError::TooLarge`].
 const MAX_LISTED: usize = 100_000;
 /// The most bytes a listing of paths gives: a path git allows and its status, per entry.

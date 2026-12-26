@@ -206,7 +206,7 @@ async fn changed_file_tags(
 ) -> Result<Vec<Tag>, GateError> {
     let mut tags = Vec::new();
     for change in changes.iter().filter(|c| c.kind != ChangeKind::Deleted) {
-        if let Some(bytes) = checkout.read(head, &change.path).await? {
+        if let Some(bytes) = scanned(checkout, head, &change.path).await? {
             tags.extend(scan_tags(&change.path, &bytes));
         }
     }
@@ -215,14 +215,38 @@ async fn changed_file_tags(
 
 /// Every criterion id tagged in the tracked files of `head`.
 ///
+/// A file over [`crate::repo::MAX_READ_BYTES`] is not scanned (it is no test file anyone
+/// writes); its tags don't count, so a criterion tagged only there is reported untagged.
+///
 /// # Errors
 /// [`GateError`] when git fails.
 pub async fn head_tag_ids(checkout: &Checkout, head: &str) -> Result<BTreeSet<String>, GateError> {
     let mut ids = BTreeSet::new();
     for path in checkout.files(head).await? {
-        if let Some(bytes) = checkout.read(head, &path).await? {
+        if let Some(bytes) = scanned(checkout, head, &path).await? {
             ids.extend(scan_tags(&path, &bytes).into_iter().flat_map(|t| t.ids));
         }
     }
     Ok(ids)
+}
+
+/// The bytes of `path` at `head` for a tag scan; `None` when there is no such file or it is over
+/// the read cap (then it is skipped, never read whole).
+async fn scanned(
+    checkout: &Checkout,
+    head: &str,
+    path: &str,
+) -> Result<Option<Vec<u8>>, GateError> {
+    match checkout.read(head, path).await {
+        Err(GateError::FileTooLarge { size, cap, .. }) => {
+            tracing::info!(
+                path,
+                size,
+                cap,
+                "a file over the read cap is not scanned for tags"
+            );
+            Ok(None)
+        }
+        other => other,
+    }
 }

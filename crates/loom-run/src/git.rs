@@ -279,7 +279,13 @@ pub async fn run_capped_bounded(
     let drain = tokio::spawn(async move {
         let mut errors = Vec::new();
         if let Some(stderr) = stderr {
-            let _ = stderr.take(MAX_STDERR).read_to_end(&mut errors).await;
+            let mut stderr = stderr;
+            let _ = (&mut stderr)
+                .take(MAX_STDERR)
+                .read_to_end(&mut errors)
+                .await;
+            // The rest is read and dropped, so a chatty git never blocks on a full stderr.
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
         }
         errors
     });
@@ -481,7 +487,10 @@ pub fn run_capped_bounded_blocking(
     let errors = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(stderr) = stderr {
-            let _ = stderr.take(MAX_STDERR).read_to_end(&mut bytes);
+            let mut stderr = stderr;
+            let _ = (&mut stderr).take(MAX_STDERR).read_to_end(&mut bytes);
+            // The rest is read and dropped, so a chatty git never blocks on a full stderr.
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         }
         bytes
     });
