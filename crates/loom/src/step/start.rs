@@ -43,7 +43,7 @@ pub(super) async fn run(
     let hook = move_hook(deps, item, role);
     let result = deps.driver.run(plan, Some(hook)).await?;
     if !to_push(role, &result) {
-        deps.driver.discard(result.run);
+        deps.driver.discard(result.run).await;
     }
     Ok(())
 }

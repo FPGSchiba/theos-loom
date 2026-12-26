@@ -6,14 +6,16 @@ use std::path::Path;
 use std::process::Command;
 
 use loom::digest::sha256_hex;
-use loom::verdict::{Approval, Check, Evidence, GhCli, PrFacts, PrView, Report, verdict};
+use loom::verdict::{
+    Approval, Check, Evidence, GhCli, PrFacts, PrView, Report, RulesRepo, verdict, verdict_on,
+};
 use loom_core::decider::BoxFuture;
 use loom_core::kit::{
     AskDecider, AskKind, BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, DecidedBy,
     DeciderReply, Outcome, PLAN_ROOT, Role,
 };
 use loom_core::run::RunId;
-use loom_run::check::CheckError;
+use loom_run::check::{CheckError, CloneView};
 use loom_run::decider_log::{self, LogEntry};
 use loom_run::dispatch::{self, Entry, Template};
 use loom_store::runs::DeciderCall;
@@ -520,6 +522,58 @@ async fn an_implementer_with_conventional_commits_trailers_and_tags_passes() -> 
     let b = branch(&both_tags(), &good_message)?;
     let report = implement(&b, GOOD_TITLE, &body(b.run)).await?;
     assert!(report.passed(), "{}", failing(&report));
+    Ok(())
+}
+
+// R4 and R8 read the repository and the refs they are given, not the clone: the inspection
+// repository holds the run's head and the base branch as `refs/runs/<id>/head` and
+// `refs/remotes/origin/main`, and a clone that changed afterwards does not matter to them.
+// AC: TU-05.2
+#[tokio::test]
+async fn r4_and_r8_read_the_inspection_repository_not_the_clone() -> TestResult {
+    let b = branch(&both_tags(), &good_message)?;
+    let work = b.dir.path();
+    let head = git(work, &["rev-parse", "HEAD"])?;
+    let inspection = tempfile::tempdir()?;
+    git(inspection.path(), &["init", "-q", "--bare"])?;
+    git(
+        work,
+        &[
+            "push",
+            "-q",
+            &inspection.path().display().to_string(),
+            &format!("HEAD:{}", loom::inspect::head_ref(b.run)),
+            "main:refs/remotes/origin/main",
+        ],
+    )?;
+    // The clone moves on to a commit that fails R8 and drops the tags.
+    write(
+        work,
+        "tests/cart.rs",
+        "fn a() {}
+",
+    )?;
+    commit(work, "added stuff")?;
+
+    let brief = brief(Role::Implementer, &[b.run]);
+    let facts = pr_facts(GOOD_TITLE, &body(b.run), &head);
+    let lookup = |_: &Path| Ok(Some(facts.clone()));
+    let view = CloneView::new(work).with_pr(&lookup);
+    let rules = |repo: RulesRepo| {
+        let (brief, view) = (&brief, &view);
+        async move { verdict_on(Role::Implementer, brief, view, &repo, &no_evidence()).await }
+    };
+    let on_clone = rules(RulesRepo::clone_at(work)).await?;
+    let on_inspection = rules(RulesRepo::inspection(inspection.path(), b.run)).await?;
+
+    let contract = |r: &Report| {
+        r.failures
+            .iter()
+            .filter(|f| matches!(f.check, Check::R4 | Check::R8))
+            .count()
+    };
+    assert!(contract(&on_clone) > 0, "{}", failing(&on_clone));
+    assert_eq!(contract(&on_inspection), 0, "{}", failing(&on_inspection));
     Ok(())
 }
 

@@ -7,7 +7,6 @@ use std::fmt::Write as _;
 
 use loom_core::kit::{Outcome, Role};
 use loom_core::state::ItemRef;
-use loom_run::dispatch;
 use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError};
@@ -59,11 +58,11 @@ pub(super) async fn build(
     Ok(out)
 }
 
-/// What the implementer dispatched, counted by template, from the clone's log; a clone that is
-/// gone has none.
+/// What the implementer dispatched, counted by template, from the capture's copy of the dispatch
+/// log (the worker's claim: the hook's log, copied out of its clone); a capture that is gone, or a
+/// log that is not usable, has none.
 fn dispatches(deps: &StepDeps, row: &RunRow) -> String {
-    let work = deps.driver.work_dir(row.id);
-    let Ok(entries) = dispatch::read(&work) else {
+    let Some(Ok(entries)) = deps.driver.captured(row.id).map(|c| c.dispatches()) else {
         return "not available".to_owned();
     };
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();

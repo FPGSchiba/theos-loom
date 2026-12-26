@@ -797,6 +797,46 @@ async fn a_finished_runs_refs_are_deleted() {
         .expect("dropping again is no error");
 }
 
+// After a restart no run runs: every capture folder and every run's refs are leftovers.
+#[tokio::test]
+async fn the_sweep_after_a_restart_drops_every_runs_refs_and_capture_folder() {
+    let world = World::new().await;
+    for _ in 0..2 {
+        let (capture, _, _) = world.honest(RunId::new());
+        world.repo.fetch_bundle(&capture).await.expect("fetch");
+    }
+    let folder = world.data().join("captures/leftover");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("run.bundle"), "x").expect("file");
+    assert_eq!(world.refs("refs/runs/").len(), 4);
+
+    loom::inspect::sweep_runs(&world.data())
+        .await
+        .expect("sweep");
+
+    assert_eq!(world.refs("refs/runs/"), NONE);
+    assert!(!world.data().join("captures").exists());
+    // Nothing to sweep is no error, and the mirror's branches stay.
+    loom::inspect::sweep_runs(&world.data())
+        .await
+        .expect("again");
+    let empty = tempfile::tempdir().expect("tempdir");
+    loom::inspect::sweep_runs(empty.path())
+        .await
+        .expect("empty");
+    assert_ne!(world.refs("refs/remotes/origin/"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_sweep_that_cannot_remove_the_captures_says_so() {
+    let data = tempfile::tempdir().expect("tempdir");
+    std::fs::write(data.path().join("captures"), "a file, not a folder").expect("file");
+
+    let error = loom::inspect::sweep_runs(data.path()).await;
+
+    assert!(matches!(error, Err(InspectError::Io { .. })), "{error:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fetches_into_one_repository_run_one_after_the_other() {
     let world = World::new().await;

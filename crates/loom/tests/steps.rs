@@ -640,7 +640,7 @@ async fn a_refiner_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res
     l.queued().await?;
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
     let run = l.last_run(&l.story()).await?;
-    l.rig.driver.discard(run);
+    l.rig.driver.discard(run).await;
 
     step(
         &l,
@@ -1541,7 +1541,7 @@ async fn a_run_that_ended_before_a_restart_is_finished_like_any_other() -> Res<(
         tip(&l.rig.world.component, "story/SH-2"),
         result.head.ok_or("no head")?
     );
-    l.rig.driver.discard(result.run);
+    l.rig.driver.discard(result.run).await;
     l.finish().await
 }
 

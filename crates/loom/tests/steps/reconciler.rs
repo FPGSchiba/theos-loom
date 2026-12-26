@@ -74,8 +74,12 @@ impl RunDriver for Gate {
         self.inner.work_dir(run)
     }
 
-    fn discard(&self, run: RunId) {
-        self.inner.discard(run);
+    fn captured(&self, run: RunId) -> Option<loom::driver::Captured> {
+        self.inner.captured(run)
+    }
+
+    fn discard(&self, run: RunId) -> BoxFuture<'_, ()> {
+        self.inner.discard(run)
     }
 }
 
@@ -271,6 +275,7 @@ async fn after_a_restart_the_open_run_is_interrupted_and_the_step_starts_again_w
     let data = l.rig.world.data.clone();
     fs::create_dir_all(data.join("runs/leftover"))?;
     fs::write(data.join("runs/leftover/file"), "a clone a crash left")?;
+    fs::create_dir_all(data.join("captures/leftover"))?;
     // The sweep is the data directory's; it also tells how many records were open when it ran.
     let open_at_sweep = Arc::new(AtomicUsize::new(usize::MAX));
     let sweep: Sweep = {
@@ -297,6 +302,10 @@ async fn after_a_restart_the_open_run_is_interrupted_and_the_step_starts_again_w
     // The sweep ran first (the record was still open then); now the record is closed and marked.
     assert_eq!(open_at_sweep.load(Ordering::SeqCst), 1);
     assert!(!data.join("runs/leftover").exists());
+    assert!(
+        !data.join("captures").exists(),
+        "the captures are swept too"
+    );
     let row = l.deps.stores.runs.get(crashed).await?.ok_or("no run")?;
     assert!(row.ended_at.is_some());
     assert!(row.interrupted_at.is_some());

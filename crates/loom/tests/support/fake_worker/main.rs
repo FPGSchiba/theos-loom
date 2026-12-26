@@ -101,6 +101,10 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         Role::Implementer => implementer::run(&mut ctx)?,
         Role::Slicer => slicer::run(&mut ctx)?,
     }
+    if ctx.script.breaks_clone_first(&role.to_string())? {
+        let work = std::env::current_dir().map_err(|e| e.to_string())?;
+        git::run(&work, &["checkout", "-q", "--detach"])?;
+    }
     if fails_late {
         ctx.report.write()?;
         stream::say("failing after the work, as scripted")?;

@@ -1,13 +1,19 @@
-//! P06's R4 and R8 on the run's clone, through `loom_gate::contract::judge_local`.
+//! P06's R4 and R8 on a repository, through `loom_gate::contract::judge_local`.
 //!
-//! The clone gives the branch's commits (merge commits left out, decision 0041) and the criteria
-//! tagged at `HEAD`; the pull request gives title and body; the brief gives the story, its
-//! criteria and the story's runs. The rules themselves are P06's.
+//! The repository gives the branch's commits (merge commits left out, decision 0041) and the
+//! criteria tagged at its head; the pull request gives title and body; the brief gives the story,
+//! its criteria and the story's runs. The rules themselves are P06's.
+//!
+//! Which repository, and which names its head and base go by, is a [`RulesRepo`]: on Loom's side
+//! the inspection repository with the run's `refs/runs/<id>/head` and
+//! `refs/remotes/origin/<base>`, never the worker's clone (decision 0058); inside the container
+//! (`loom kit check`) the clone with `HEAD` and `origin/<base>`.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use loom_core::kit::Brief;
+use loom_core::run::RunId;
 use loom_gate::GateError;
 use loom_gate::contract::{LocalPr, StoryCriterion, head_tag_ids, judge_local};
 use loom_gate::ports::RunRecord;
@@ -18,31 +24,64 @@ use loom_run::check::CheckError;
 use super::pr::PrFacts;
 use super::report::{Check, Finding};
 
-/// What the clone says of the branch: its head, its commits since the merge base with
-/// `origin/<base>` (no merges) and the criterion ids tagged at the head.
-async fn clone_facts(
-    work: &Path,
+/// The repository R4 and R8 read, and the names of the branch's head and of the base branch in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RulesRepo {
+    dir: PathBuf,
+    head: String,
+    base_prefix: &'static str,
+}
+
+impl RulesRepo {
+    /// A worker's clone at `work`, read inside the container: `HEAD` and `origin/<base>`.
+    #[must_use]
+    pub fn clone_at(work: &Path) -> Self {
+        Self {
+            dir: work.to_owned(),
+            head: "HEAD".to_owned(),
+            base_prefix: "origin/",
+        }
+    }
+
+    /// Loom's inspection repository at `dir`, with the refs of `run`'s capture:
+    /// `refs/runs/<run>/head` and `refs/remotes/origin/<base>` (the mirror's branches).
+    #[must_use]
+    pub fn inspection(dir: &Path, run: RunId) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            head: crate::inspect::head_ref(run),
+            base_prefix: "refs/remotes/origin/",
+        }
+    }
+}
+
+/// What the repository says of the branch: its head, its commits since the merge base with the
+/// base branch (no merges) and the criterion ids tagged at the head.
+async fn facts(
+    repo: &RulesRepo,
     base: &str,
 ) -> Result<(String, Vec<CommitInfo>, BTreeSet<String>), GateError> {
-    let clone = Checkout::at(work);
-    let head = clone.resolve("HEAD").await?;
-    let merge_base = clone.merge_base("HEAD", &format!("origin/{base}")).await?;
-    let commits = clone.commits(&merge_base, &head).await?;
-    let tagged = head_tag_ids(&clone, &head).await?;
+    let checkout = Checkout::at(&repo.dir);
+    let head = checkout.resolve(&repo.head).await?;
+    let merge_base = checkout
+        .merge_base(&repo.head, &format!("{}{base}", repo.base_prefix))
+        .await?;
+    let commits = checkout.commits(&merge_base, &head).await?;
+    let tagged = head_tag_ids(&checkout, &head).await?;
     Ok((head, commits, tagged))
 }
 
-/// The findings of R4 and R8 for the pull request `pr` of the branch in `work`.
+/// The findings of R4 and R8 for the pull request `pr` of the branch in `repo`.
 pub(super) async fn findings(
     brief: &Brief,
-    work: &Path,
+    repo: &RulesRepo,
     pr: &PrFacts,
 ) -> Result<Vec<Finding>, CheckError> {
     let story = brief
         .story
         .as_ref()
         .ok_or(CheckError::MissingField { field: "story" })?;
-    let (head, commits, tagged) = clone_facts(work, &pr.base)
+    let (head, commits, tagged) = facts(repo, &pr.base)
         .await
         .map_err(|e| CheckError::Git(e.to_string()))?;
     let results = judge_local(LocalPr {

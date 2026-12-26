@@ -29,6 +29,7 @@ use loom::serve::{
     NO_DECIDER, Ports, ServeError, assemble, cancel_on_signals, decider_of, gate_config,
 };
 use loom::state_sync::{StateSync, SyncConfig, SyncError, SystemClock};
+use loom_run::capture::LocalCapturer;
 use loom_run::launcher::LocalLauncher;
 use loom_store::state::StateStore;
 use loom_store::testing::TestDb;
@@ -422,6 +423,7 @@ async fn the_composition_runs_all_four_tasks_and_stops_on_cancel() -> Res<()> {
         gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
         planning_gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
         launcher: LocalLauncher::new("true"),
+        capturer: Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom"))),
         driver_settings: loom::driver::Settings {
             loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
             placement: loom::driver::Placement::Host,
@@ -486,6 +488,7 @@ async fn a_planning_url_without_owner_and_repo_is_refused_at_assembly() -> Res<(
         gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
         planning_gh: Gh::new("LOOM_TEST_UNUSED_TOKEN"),
         launcher: LocalLauncher::new("true"),
+        capturer: Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom"))),
         driver_settings: loom::driver::Settings::default(),
         prices: None,
         gate,

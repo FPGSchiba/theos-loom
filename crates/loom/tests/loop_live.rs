@@ -31,7 +31,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use loom::driver::{Driver, Settings};
+use loom::config::CaptureConfig;
+use loom::driver::{Capturing, Driver, Settings};
 use loom::facts::Stores;
 use loom::git_auth::GitAuth;
 use loom::github::Gh;
@@ -46,6 +47,7 @@ use loom_gate::contract::{LocalPr, StoryCriterion, head_tag_ids, judge_local};
 use loom_gate::ports::RunLookup;
 use loom_gate::repo::{Checkout, RepoId};
 use loom_gate::report::{RuleId, Verdict};
+use loom_run::capture::{CaptureLimits, PodmanCapturer};
 use loom_run::config::{KitRef, RunConfig};
 use loom_run::git::{CLONE_LIMIT, FETCH_LIMIT};
 use loom_run::launcher::PodmanLauncher;
@@ -358,6 +360,15 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
         RunStore::new(pool.clone()),
         Arc::clone(&decider),
         Arc::new(gh.clone()),
+        Capturing::new(
+            Arc::new(PodmanCapturer::new("podman", worker_image::TAG)),
+            CaptureConfig {
+                limits: CaptureLimits::default(),
+                max_document_bytes: loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES,
+                image: worker_image::TAG.to_owned(),
+            },
+            Remote::with_token_var(WORKER_VAR),
+        ),
     )
     .with_settings(Settings::default());
     let clone = clone_path(&data);

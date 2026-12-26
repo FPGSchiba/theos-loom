@@ -10,6 +10,9 @@
 //! at its end. The runs are counted in files beside the script, so a test needs no change of the
 //! script between runs.
 //!
+//! `break_clone_first` does the same for a worker that leaves its clone detached from the story
+//! branch after its work, so that the capture of the clone fails (and the run still completes).
+//!
 //! Steps a role can skip, by name: refiner `question`, `builder_check`, `design_approval`,
 //! `plan_approval`, `commit`; implementer `tests`, `dispatches`, `commit`, `push`, `pr`;
 //! slicer `stories`, `commit`.
@@ -30,6 +33,8 @@ pub struct Script {
     pub fail_first: BTreeMap<String, u32>,
     /// How many of the first runs of a role fail after doing their work, by role name.
     pub fail_after_first: BTreeMap<String, u32>,
+    /// How many of the first runs of a role leave their clone off the story branch at the end.
+    pub break_clone_first: BTreeMap<String, u32>,
     /// The final answer of the refiner's builder check; the stand-in approves a design whose
     /// check says "nothing important left" (the default).
     pub builder_check: Option<String>,
@@ -57,6 +62,12 @@ impl Script {
     /// [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.late-<role>`.
     pub fn fails_after_first(&self, role: &str) -> Result<bool, String> {
         counted(&self.fail_after_first, role, "late")
+    }
+
+    /// Whether this run of `role` is one of the first that leave their clone off the story branch:
+    /// counted like [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.broken-<role>`.
+    pub fn breaks_clone_first(&self, role: &str) -> Result<bool, String> {
+        counted(&self.break_clone_first, role, "broken")
     }
 
     /// Whether the run does the step `name`.

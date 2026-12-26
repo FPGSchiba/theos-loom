@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use loom_core::decider::{Decider, DeciderContext};
 use loom_core::kit::{Brief, Role};
 use loom_core::run::RunId;
+use loom_run::WorkerClone;
 use loom_run::clone_hooks::install_commit_msg;
 use loom_run::config::RunConfig;
 use loom_run::kit::Kit;
@@ -46,8 +47,14 @@ fn at<E: Display>(what: &'static str) -> impl FnOnce(E) -> PrepareError {
 pub(super) struct State {
     /// The run's directory.
     pub run_dir: Option<PathBuf>,
-    /// The run's clone.
+    /// Where the run's clone is on disk: the step that pushes from it (until it pushes from
+    /// Loom's repository) and [`Driver::discard`](super::Driver::discard) use the path; nothing
+    /// here runs git in it or reads a file from it once the worker started.
     pub work: Option<PathBuf>,
+    /// The clone's handle once its worker started: all the capturer gets of it.
+    pub worker: Option<WorkerClone>,
+    /// The commit the run started from, the capture's prerequisite.
+    pub base: Option<String>,
     /// The brief the run got.
     pub brief: Option<Brief>,
     /// The socket server's cancellation and task.
@@ -102,6 +109,7 @@ impl Shared {
             .git(&["rev-parse", "HEAD"])
             .await
             .map_err(at("cannot read the clone's HEAD"))?;
+        self.note(|s| s.base = Some(base_commit.clone()));
         let kit = Kit::prepare(&self.config, &self.plan.kit)
             .await
             .map_err(at("cannot prepare the kit"))?;
@@ -244,7 +252,12 @@ impl<L: Launcher + 'static> Launcher for PrepLauncher<L> {
     async fn start(&self, ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
         let run = ctx.run;
         match self.shared.prepare(ctx).await {
-            Ok(launch) => self.inner.start(launch).await,
+            Ok(launch) => {
+                let session = self.inner.start(launch).await?;
+                let worker = session.worker_clone().clone();
+                self.shared.note(|s| s.worker = Some(worker));
+                Ok(session)
+            }
             Err(error) => {
                 self.shared.fail(&error, run);
                 Err(LaunchError::Other(error.to_string()))

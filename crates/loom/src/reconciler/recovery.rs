@@ -22,12 +22,19 @@ pub fn no_sweep() -> Sweep {
     Box::new(|| Box::pin(async { Ok(()) }))
 }
 
-/// Sweeps the data directory (`Workspace::sweep`): leftover clones and half-made mirrors.
+/// Sweeps the data directory: leftover clones and half-made mirrors (`Workspace::sweep`), and the
+/// runs' captures and refs in the inspection repositories (`inspect::sweep_runs`).
 pub fn workspace_sweep(config: RunConfig) -> Sweep {
     let config = Arc::new(config);
     Box::new(move || {
         let config = Arc::clone(&config);
-        Box::pin(async move { Workspace::sweep(&config).await.map_err(|e| e.to_string()) })
+        Box::pin(async move {
+            let workspace = Workspace::sweep(&config).await.map_err(|e| e.to_string());
+            let runs = crate::inspect::sweep_runs(&config.data_dir)
+                .await
+                .map_err(|e| e.to_string());
+            workspace.and(runs)
+        })
     })
 }
 

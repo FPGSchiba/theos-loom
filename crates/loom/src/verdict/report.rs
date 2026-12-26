@@ -15,6 +15,9 @@ pub enum Check {
     R8,
     /// The decider's approvals of the design and the plan (R-v).
     Approvals,
+    /// The capture of the run's clone failed (`capture: <what>`): it could not be captured, or
+    /// its bundle was refused.
+    Capture,
 }
 
 /// One thing the worker left undone.
@@ -27,7 +30,8 @@ pub struct Finding {
 }
 
 impl Finding {
-    pub(super) fn new(check: Check, what: impl Into<String>) -> Self {
+    /// A finding of `check`.
+    pub fn new(check: Check, what: impl Into<String>) -> Self {
         Self {
             check,
             what: what.into(),

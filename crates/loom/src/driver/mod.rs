@@ -4,19 +4,24 @@
 //! socket, `commit-msg` hook) are made right after the runner made the run's id and clone, by the
 //! launcher wrapper in `prepare`; the run's record is written there too. Events go into
 //! `run_events` while the run goes on (`events`). When it ends the driver stores its end and
-//! stop cause, computes the verdict from the run's clone and its decider calls and stores it, and
-//! removes the socket and the planning copy. The clone stays, for the step that pushes from it;
-//! [`Driver::discard`] removes it.
+//! stop cause and runs the capture (`capture`): the clone is data from then on (decision 0058).
+//! The verdict is computed from the capture in Loom's inspection repository and the run's decider
+//! calls (`judge`) and stored, and the socket and the planning copy are removed. The capture stays
+//! for the finish step; the clone stays too, until the step pushes from Loom's repository (C7).
+//! [`Driver::discard`] removes both, and the run's refs.
 //!
 //! Unix only: the decider's socket is a Unix socket.
 
+mod capture;
 mod events;
+mod judge;
 mod plan_copy;
 mod prepare;
 mod spec;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use loom_core::decider::{BoxFuture, Decider};
 use loom_core::kit::{Brief, Role};
@@ -34,10 +39,12 @@ use loom_store::runs::{DeciderCall, RunEnd, RunStore};
 use thiserror::Error;
 use tokio::sync::watch;
 
-use crate::verdict::{self, BranchPrs, Evidence, OfBranch, Report};
+use crate::verdict::{BranchPrs, Check, Finding, Report};
+use capture::Failure;
 use events::Recorded;
 use prepare::{PrepLauncher, Shared, State};
 
+pub use capture::{CAPTURES, Captured, Capturing, RunCapturer};
 pub use spec::{ENV_LOG, ENV_SOCKET, Placement, Settings};
 
 /// What a caller does at the moment a run has its id and its files and is about to be recorded
@@ -122,6 +129,10 @@ pub enum DriverError {
     /// The verdict could not be made.
     #[error("the verdict could not be made: {0}")]
     Verdict(#[from] CheckError),
+    /// The run's capture failed for a reason that is Loom's or the host's, not the worker's; the
+    /// run is interrupted and uses no retry.
+    #[error("the run's capture could not be handled: {0}")]
+    Capture(String),
 }
 
 /// Runs worker runs.
@@ -137,6 +148,9 @@ pub struct Driver<L, S> {
     decider: Arc<dyn Decider>,
     pr: Arc<dyn BranchPrs>,
     settings: Settings,
+    capturing: Capturing,
+    /// The captures of the runs whose finish is not done.
+    captured: Mutex<HashMap<RunId, Captured>>,
 }
 
 impl<L, S> Driver<L, S>
@@ -146,7 +160,7 @@ where
 {
     /// A driver. `decider` answers the workers' calls on their sockets, `pr` finds the pull request
     /// of an implementer's branch for the verdict (by repository and branch, never in the clone),
-    /// `raw` keeps the CLI's raw output.
+    /// `raw` keeps the CLI's raw output, `capturing` captures each run once its worker stopped.
     pub fn new(
         config: RunConfig,
         launcher: L,
@@ -154,6 +168,7 @@ where
         runs: RunStore,
         decider: Arc<dyn Decider>,
         pr: Arc<dyn BranchPrs>,
+        capturing: Capturing,
     ) -> Self {
         Self {
             config,
@@ -164,6 +179,8 @@ where
             decider,
             pr,
             settings: Settings::default(),
+            capturing,
+            captured: Mutex::new(HashMap::new()),
         }
     }
 
@@ -215,7 +232,8 @@ where
             state: Mutex::new(State::default()),
             started: Mutex::new(started),
         });
-        // The clone must outlive the run: the verdict and the push read it.
+        // The runner removes the run directory when the run ends, before the capture could read
+        // the clone: it keeps it, and `discard` removes it (unless `keep_run_dirs`).
         let mut config = self.config.clone();
         config.keep_run_dirs = true;
         let launcher = PrepLauncher {
@@ -240,6 +258,7 @@ where
             // launcher was asked (a bad spec, a failed clone) has noted nothing, and the runner
             // keeps run directories for this driver.
             discard_dir(&run_dir(&self.config, run));
+            self.release(run).await;
         }
         finished
     }
@@ -261,39 +280,68 @@ where
                 "the run ended before it was prepared".to_owned(),
             ));
         };
-        let head = loom_run::clone_git::run_str(&work, None, &["rev-parse", "HEAD"])
-            .await
-            .ok();
+        let taken = self.capture(run, plan, cause, state).await;
+        // A capture that is Loom's to blame ends the run as interrupted, after its end is stored.
+        let (cause, head, captured, failed) = match taken {
+            Taken::Captured(captured) => (
+                cause.clone(),
+                Some(captured.refs().head.clone()),
+                Some(captured),
+                None,
+            ),
+            Taken::None => (cause.clone(), None, None, None),
+            Taken::Worker(what) => (
+                StopCause::Failed { exit_code: None },
+                None,
+                None,
+                Some(what),
+            ),
+            Taken::Loom(error) => {
+                self.end_run(run, cause, seen, None).await?;
+                self.runs.interrupt(run).await?;
+                return Err(error);
+            }
+        };
+        // Kept from here on, so that an error below still has `release` remove it.
+        if let Some(captured) = &captured {
+            self.captured
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run, captured.clone());
+        }
         // The end is stored before anything that can fail: a run whose end is not stored stays
         // open, and an open record of this server reads as running for ever. Its verdict follows.
-        self.runs
-            .end(
-                run,
-                &RunEnd {
-                    stop_cause: cause.clone(),
-                    verdict: None,
-                    cli_version: seen.cli_version.clone(),
-                    image_id: seen.image_id.clone(),
-                    head_commit: head.clone(),
-                },
-            )
-            .await?;
+        self.end_run(run, &cause, seen, head.clone()).await?;
         let calls = self.runs.calls(run).await?;
         let escalated = calls.iter().any(DeciderCall::escalated);
-        let report = if *cause == StopCause::Completed {
-            let report = self.verdict(plan, &brief, &work, &calls).await?;
-            let value = serde_json::to_value(&report).map_err(|e| StoreError::Corrupt {
+        let report = match (&captured, failed) {
+            (_, Some(what)) => Some(Report {
+                failures: vec![Finding::new(Check::Capture, what)],
+                notes: Vec::new(),
+            }),
+            (Some(captured), None) if cause == StopCause::Completed => Some(
+                judge::verdict(
+                    &self.capturing,
+                    plan,
+                    &brief,
+                    captured,
+                    &calls,
+                    self.pr.as_ref(),
+                )
+                .await?,
+            ),
+            _ => None,
+        };
+        if let Some(report) = &report {
+            let value = serde_json::to_value(report).map_err(|e| StoreError::Corrupt {
                 item: format!("run {run}"),
                 detail: e.to_string(),
             })?;
             self.runs.set_verdict(run, &value).await?;
-            Some(report)
-        } else {
-            None
-        };
+        }
         Ok(RunResult {
             run,
-            cause: cause.clone(),
+            cause,
             report,
             escalated,
             work,
@@ -302,33 +350,65 @@ where
         })
     }
 
-    /// The verdict on the work of the run of `plan` in `work`, from the run's recorded decider
-    /// calls; its pull request is the one of the plan's branch of the plan's repository.
-    async fn verdict(
+    /// Stores the end of the run.
+    async fn end_run(
         &self,
-        plan: &RunPlan,
-        brief: &Brief,
-        work: &Path,
-        calls: &[DeciderCall],
-    ) -> Result<Report, CheckError> {
-        let role = plan.role;
-        // A slicer's brief names its output folder as the worker sees it; the check runs here.
-        let mut brief = brief.clone();
-        if role == Role::Slicer {
-            brief.output_dir = Some(work.display().to_string());
+        run: RunId,
+        cause: &StopCause,
+        seen: &events::Seen,
+        head: Option<String>,
+    ) -> Result<(), DriverError> {
+        self.runs
+            .end(
+                run,
+                &RunEnd {
+                    stop_cause: cause.clone(),
+                    verdict: None,
+                    cli_version: seen.cli_version.clone(),
+                    image_id: seen.image_id.clone(),
+                    head_commit: head,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Captures the run's clone, whose worker has stopped, into Loom's inspection repository.
+    ///
+    /// Only a run that completed is failed by a capture that cannot be used (R-y); a run that
+    /// ended any other way keeps its cause and has no head commit, whatever the capture did.
+    async fn capture(&self, run: RunId, plan: &RunPlan, cause: &StopCause, state: &State) -> Taken {
+        let (Some(worker), Some(base)) = (&state.worker, &state.base) else {
+            return Taken::None;
+        };
+        let completed = *cause == StopCause::Completed;
+        match self
+            .capturing
+            .take(&self.config.data_dir, run, plan, worker, base)
+            .await
+        {
+            Ok(captured) => Taken::Captured(captured),
+            Err(Failure::Worker(what)) if completed => Taken::Worker(what),
+            Err(Failure::Loom(error)) if completed => Taken::Loom(error),
+            Err(Failure::Worker(what)) => {
+                tracing::warn!(%run, "no capture of a run that did not complete: {what}");
+                Taken::None
+            }
+            Err(Failure::Loom(error)) => {
+                tracing::warn!(%run, "no capture of a run that did not complete: {error}");
+                Taken::None
+            }
         }
-        verdict::verdict(
-            role,
-            &brief,
-            work,
-            &Evidence::from_calls(&plan.item.key, calls),
-            &OfBranch {
-                prs: self.pr.as_ref(),
-                repo: &plan.repo_slug,
-                branch: &plan.branch,
-            },
-        )
-        .await
+    }
+
+    /// The capture of `run`, while its finish is not done; `None` after a restart.
+    #[must_use]
+    pub fn captured(&self, run: RunId) -> Option<Captured> {
+        self.captured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&run)
+            .cloned()
     }
 
     /// The clone of `run`: where [`RunResult::work`] points, for a step that runs after a restart.
@@ -338,13 +418,42 @@ where
     }
 
     /// Removes the run directory (the clone) of a [`RunResult`], unless the configuration keeps run
-    /// directories (`keep_run_dirs`). Every result must be passed here once its work is pushed or
-    /// dropped; a run that failed with an error has already been removed.
-    pub fn discard(&self, run: RunId) {
+    /// directories (`keep_run_dirs`), and the run's capture: its folder and its refs in the
+    /// inspection repository. Every result must be passed here once its work is pushed or dropped;
+    /// a run that failed with an error has already been removed.
+    pub async fn discard(&self, run: RunId) {
         if !self.config.keep_run_dirs {
             discard_dir(&run_dir(&self.config, run));
         }
+        self.release(run).await;
     }
+
+    /// Drops the run's refs and removes its capture folder.
+    async fn release(&self, run: RunId) {
+        let captured = self
+            .captured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&run);
+        let Some(captured) = captured else { return };
+        if let Err(e) = captured.repo().drop_run(run).await {
+            tracing::warn!(%run, "cannot drop the run's refs: {e}");
+        }
+        capture::remove_folder(&captured.capture().dir);
+    }
+}
+
+/// What came of the capture of a run.
+enum Taken {
+    /// The run is captured and its bundle fetched.
+    Captured(Captured),
+    /// There is no capture: the worker never started, or the run did not complete and its
+    /// capture failed.
+    None,
+    /// A run that completed left a clone the capture refused; the text is `capture: <what>`.
+    Worker(String),
+    /// Loom's or the host's failure.
+    Loom(DriverError),
 }
 
 /// Stops the run's socket server and removes the socket and the planning copy.

@@ -47,7 +47,7 @@ pub(super) async fn run(
         let to = Target::Story(StoryState::Refined);
         transition::apply(deps, item, to, Cause::RunSucceeded { run: row.id }).await?;
     }
-    deps.driver.discard(row.id);
+    deps.driver.discard(row.id).await;
     Ok(())
 }
 

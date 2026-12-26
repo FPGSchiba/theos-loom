@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::audit_task::{AuditTask, AuditTaskError};
 use crate::cli::ServeArgs;
 use crate::config::{Config, ConfigError};
-use crate::driver::{Driver, Settings};
+use crate::driver::{Capturing, Driver, RunCapturer, Settings};
 use crate::facts::Stores;
 use crate::gate_config::GateConfig;
 use crate::gate_deps::{DATABASE_URL_VAR, Deps};
@@ -38,7 +38,7 @@ use crate::github::Gh;
 use crate::poll::{PollConfig, PollError, Poller, clone_path};
 use crate::reconciler::{Reconciler, ReconcilerConfig, ReconcilerError, Sweep};
 use crate::state_sync::{StateSync, SyncConfig, SyncError, SystemClock};
-use crate::step::{Identity, PlanningRepos, Remote, StepDeps, StepSettings, slug_of};
+use crate::step::{Identity, PlanningRepos, Remote, RunDriver, StepDeps, StepSettings, slug_of};
 use crate::whole_clone::{self, CloneSpec};
 
 /// What `loom serve` says when the configuration has no decider (spec R-b).
@@ -125,6 +125,8 @@ pub struct Ports<L> {
     pub planning_gh: Gh,
     /// Starts the workers.
     pub launcher: L,
+    /// Captures each run's clone once its worker stopped: Podman's in production.
+    pub capturer: Arc<dyn RunCapturer>,
     /// How the driver builds a run.
     pub driver_settings: Settings,
     /// The price list for the spend caps, when there is one.
@@ -252,6 +254,7 @@ pub async fn production(
     lookup: &(dyn Fn(&str) -> Option<String> + Sync),
     cancel: CancellationToken,
 ) -> Result<(), ServeError> {
+    use loom_run::capture::PodmanCapturer;
     use loom_run::launcher::PodmanLauncher;
     use loom_store::PgPriceListStore;
 
@@ -296,6 +299,10 @@ pub async fn production(
         planning_gh: Gh::new(config.env.planning_token.as_str())
             .with_home(config.data_dir.join(GH_HOME)),
         launcher,
+        capturer: Arc::new(PodmanCapturer::new(
+            &config.run.podman,
+            &config.capture.image,
+        )),
         driver_settings: Settings {
             max_document_bytes: config.capture.max_document_bytes,
             ..Settings::default()
@@ -342,6 +349,43 @@ fn podman_sweep(launcher: loom_run::launcher::PodmanLauncher, run: RunConfig) ->
     })
 }
 
+/// What [`driver_of`] builds the run driver from, besides the configuration.
+struct DriverParts<'a, L> {
+    pool: &'a PgPool,
+    launcher: L,
+    capturer: Arc<dyn RunCapturer>,
+    settings: Settings,
+    prices: Option<PriceBook>,
+}
+
+/// The run driver of the steps.
+fn driver_of<L: Launcher + 'static>(
+    config: &Config,
+    decider: Arc<dyn Decider>,
+    gh: &Gh,
+    component_remote: &Remote,
+    parts: DriverParts<'_, L>,
+) -> Arc<dyn RunDriver> {
+    let mut driver = Driver::new(
+        config.run.clone(),
+        parts.launcher,
+        PgRawStreamStore::new(parts.pool.clone()),
+        RunStore::new(parts.pool.clone()),
+        decider,
+        Arc::new(gh.clone()),
+        Capturing::new(
+            parts.capturer,
+            config.capture.clone(),
+            component_remote.clone(),
+        ),
+    )
+    .with_settings(parts.settings);
+    if let Some(prices) = parts.prices {
+        driver = driver.with_prices(prices);
+    }
+    Arc::new(driver)
+}
+
 /// Builds the server from `config`, the `decider` and the ready `ports`. Nothing is started.
 ///
 /// # Errors
@@ -360,12 +404,14 @@ where
         gh,
         planning_gh,
         launcher,
+        capturer,
         driver_settings,
         prices,
         gate,
         sweep,
         git_auth,
     } = ports;
+    let component_remote = Remote::with_token_var(config.env.github_token.as_str());
     let planning_repo = slug_of(&config.planning.url).ok_or(ServeError::PlanningUrl)?;
     let poll_clone = clone_path(&config.data_dir);
     let poller = Arc::new(
@@ -377,30 +423,30 @@ where
         })
         .with_auth(git_auth.clone()),
     );
-    let runs = RunStore::new(pool.clone());
-    let mut driver = Driver::new(
-        config.run.clone(),
-        launcher,
-        PgRawStreamStore::new(pool.clone()),
-        runs,
+    let driver = driver_of(
+        config,
         Arc::clone(&decider),
-        Arc::new(gh.clone()),
-    )
-    .with_settings(driver_settings);
-    if let Some(prices) = prices {
-        driver = driver.with_prices(prices);
-    }
+        &gh,
+        &component_remote,
+        DriverParts {
+            pool: &pool,
+            launcher,
+            capturer,
+            settings: driver_settings,
+            prices,
+        },
+    );
     let deps = StepDeps {
         project: config.project.clone(),
         planning_repo,
         poller: Arc::clone(&poller),
         stores: Stores::new(&pool),
-        driver: Arc::new(driver),
+        driver,
         gh,
         planning_gh,
         decider,
         repos: Arc::new(PlanningRepos::new(poll_clone.clone())),
-        component_remote: Remote::with_token_var(config.env.github_token.as_str()),
+        component_remote,
         planning_remote: Remote::with_token_var(config.env.planning_token.as_str()),
         settings: StepSettings {
             kit: config.kit.clone(),

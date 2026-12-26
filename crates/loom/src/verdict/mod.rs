@@ -24,6 +24,7 @@ pub use captured::{CapturedView, ViewCaps};
 pub use evidence::{Approval, Evidence};
 pub use pr::{BranchPrs, GhCli, OfBranch, PrFacts, PrView};
 pub use report::{Check, Finding, Report};
+pub use rules::RulesRepo;
 
 /// The verdict on the work of a worker of `role` in `work` against its `brief`, with the decider's
 /// `evidence` and the run's pull request as `pr` finds it. It reads the clone `work` with git
@@ -51,12 +52,12 @@ pub async fn verdict(
         Role::Refiner | Role::Implementer => work.to_path_buf(),
     };
     let view = CloneView::new(dir).with_pr(&lookup);
-    verdict_on(role, brief, &view, work, evidence).await
+    verdict_on(role, brief, &view, &RulesRepo::clone_at(work), evidence).await
 }
 
 /// The verdict on the run `view` shows, of a worker of `role`, against its `brief` and the
-/// decider's `evidence`. The role checks and the approvals read `view` only; R4 and R8 still read
-/// the clone `work` (until the verdict's rules are moved to the inspection repository).
+/// decider's `evidence`. The role checks and the approvals read `view` only; R4 and R8 read
+/// `rules` (the inspection repository on Loom's side).
 ///
 /// # Errors
 ///
@@ -65,7 +66,7 @@ pub async fn verdict_on(
     role: Role,
     brief: &Brief,
     view: &dyn RepoView,
-    work: &Path,
+    rules: &RulesRepo,
     evidence: &Evidence,
 ) -> Result<Report, CheckError> {
     let facts = match role {
@@ -89,10 +90,34 @@ pub async fn verdict_on(
             if let Some(facts) = &facts {
                 report
                     .failures
-                    .extend(rules::findings(brief, work, facts).await?);
+                    .extend(rules::findings(brief, rules, facts).await?);
             }
         }
         Role::Slicer => {}
     }
     Ok(report)
+}
+
+/// The verdict on a captured run: [`verdict_on`] on a thread of its own.
+///
+/// [`CapturedView`] runs `git` and waits for it, so the whole verdict runs in
+/// `tokio::task::spawn_blocking`; the async part (R4 and R8) is driven there by the runtime's
+/// handle.
+///
+/// # Errors
+///
+/// As [`verdict`]; also [`CheckError::Git`] when the verdict's thread panics or is cancelled.
+pub async fn verdict_captured(
+    role: Role,
+    brief: Brief,
+    view: CapturedView,
+    rules: RulesRepo,
+    evidence: Evidence,
+) -> Result<Report, CheckError> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        handle.block_on(verdict_on(role, &brief, &view, &rules, &evidence))
+    })
+    .await
+    .map_err(|e| CheckError::Git(format!("the verdict's thread failed: {e}")))?
 }

@@ -21,6 +21,7 @@ use loom_core::kit::{
 };
 use loom_core::run::{RunEvent, StopCause};
 use loom_core::state::ItemRef;
+use loom_run::capture::{Capture, CaptureError, CaptureSpec, Capturer};
 use loom_run::prices::PriceBook;
 use serde_json::json;
 use support::stand_in::StandIn;
@@ -172,8 +173,177 @@ async fn a_refiner_run_is_recorded_with_its_inputs_events_calls_and_verdict() ->
     assert!(!dir.join("decider.sock").exists());
     assert!(!dir.join("plan").exists());
     assert!(result.work.join(".git").exists());
-    rig.driver.discard(run);
+    rig.driver.discard(run).await;
     assert!(!dir.exists());
+    rig.finish().await
+}
+
+/// A capturer whose host cannot capture: Loom's failure, never the worker's.
+struct Unrooted;
+
+impl Capturer for Unrooted {
+    fn capture(
+        &self,
+        _spec: &CaptureSpec<'_>,
+    ) -> impl Future<Output = Result<Capture, CaptureError>> + Send {
+        std::future::ready(Err(CaptureError::NotRootless))
+    }
+}
+
+// The run's head is the capture's: the manifest's, checked against the run's ref in Loom's
+// inspection repository. The capture lives until the run is discarded, then its folder and refs go.
+// AC: TU-05.2
+#[tokio::test]
+async fn a_run_is_captured_its_head_is_the_manifests_and_discard_removes_the_capture() -> Res<()> {
+    let rig = Rig::new().await?;
+
+    let result = refined(&rig).await?;
+
+    let run = result.run;
+    let captured = rig.driver.captured(run).expect("the run is captured");
+    let head = git(&result.work, &["rev-parse", "HEAD"])?;
+    assert_eq!(captured.refs().head, head);
+    assert_eq!(captured.capture().manifest.head, head);
+    assert_eq!(result.head.as_deref(), Some(head.as_str()));
+    let row = rig.runs.get(run).await?.expect("recorded");
+    assert_eq!(row.head_commit.as_deref(), Some(head.as_str()));
+    let folder = rig.world.data.join("captures").join(run.to_string());
+    assert!(folder.join("run.bundle").is_file());
+    let refs = |what: &str| {
+        git(
+            captured.repo().path(),
+            &["for-each-ref", &format!("refs/runs/{run}/"), what],
+        )
+    };
+    assert_eq!(refs("--format=%(refname)")?.lines().count(), 2);
+
+    rig.driver.discard(run).await;
+
+    assert!(!folder.exists(), "the capture folder is removed");
+    assert_eq!(
+        refs("--format=%(refname)")?,
+        "",
+        "the run's refs are dropped"
+    );
+    assert!(rig.driver.captured(run).is_none());
+    rig.finish().await
+}
+
+// A run that completed but whose clone cannot be captured is the worker's failure: failed with
+// `capture: <what>`, no head, nothing left of the capture.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_capture_that_fails_fails_the_run_with_the_capture_as_its_cause() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&json!({"break_clone_first": {"refiner": 1}}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert_eq!(result.cause, StopCause::Failed { exit_code: None });
+    assert!(!result.passed() && result.head.is_none());
+    let report = result
+        .report
+        .as_ref()
+        .expect("a report that names the capture");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert_eq!(report.failures[0].check, Check::Capture);
+    assert!(
+        report.failures[0].what.starts_with("capture: "),
+        "{report:?}"
+    );
+    let row = rig.runs.get(result.run).await?.expect("recorded");
+    assert_eq!(row.stop_cause, Some(StopCause::Failed { exit_code: None }));
+    assert_eq!(row.head_commit, None);
+    assert_eq!(row.verdict, Some(serde_json::to_value(report)?));
+    assert!(row.interrupted_at.is_none(), "it counts as a failure");
+    assert!(rig.driver.captured(result.run).is_none());
+    assert!(
+        !rig.world
+            .data
+            .join("captures")
+            .join(result.run.to_string())
+            .exists()
+    );
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+// A run that ended another way keeps its cause when its capture fails: nothing is captured, and
+// the run has no head commit and no verdict of the capture's.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_capture_that_fails_after_a_failed_run_leaves_its_cause_alone() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&json!({
+        "break_clone_first": {"refiner": 1},
+        "fail_after_first": {"refiner": 1},
+    }))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert_eq!(result.cause, StopCause::Failed { exit_code: Some(1) });
+    assert!(result.report.is_none() && result.head.is_none());
+    assert!(rig.driver.captured(result.run).is_none());
+    rig.finish().await
+}
+
+// A capture that fails for Loom's own reasons is not the worker's failure: the run is ended and
+// interrupted (no retry used), and the step gets the error.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_capture_that_fails_on_loom_s_side_interrupts_the_run_and_is_an_error() -> Res<()> {
+    let rig = Rig::capturing(
+        |c| c,
+        |gh| gh,
+        Arc::new(StandIn::default()),
+        Arc::new(Unrooted),
+    )
+    .await?;
+
+    let error = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await
+        .expect_err("the host cannot capture");
+
+    assert!(matches!(error, DriverError::Capture(_)), "{error}");
+    let run = rig.runs.runs_of("shop", STORY).await?;
+    let row = run.first().expect("the run was recorded");
+    assert!(
+        row.ended_at.is_some() && row.interrupted_at.is_some(),
+        "{row:?}"
+    );
+    assert_eq!(row.verdict, None);
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+// R4 reads the captured commits: an implementer without tagged tests fails R4 on the data the
+// capture brought.
+// AC: TU-05.2
+#[tokio::test]
+async fn an_implementer_without_tests_fails_r4_on_the_captured_commits() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&refiner.work)?;
+    rig.script(&json!({"skip": ["tests", "commit"]}))?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await?;
+
+    let report = result.report.expect("a verdict");
+    assert!(
+        report.failures.iter().any(|f| f.check == Check::R4),
+        "{report:?}"
+    );
     rig.finish().await
 }
 
@@ -234,7 +404,7 @@ async fn an_implementer_run_holds_nothing_of_the_refiners_run() -> Res<()> {
     let refiner = refined(&rig).await?;
     push_refined(&refiner.work)?;
     let refiner_row = rig.runs.get(refiner.run).await?.expect("recorded");
-    rig.driver.discard(refiner.run);
+    rig.driver.discard(refiner.run).await;
 
     let result = rig
         .driver
@@ -598,7 +768,7 @@ async fn a_configuration_that_keeps_run_directories_keeps_them_on_discard() -> R
     .with_prices();
     let result = refined(&rig).await?;
 
-    rig.driver.discard(result.run);
+    rig.driver.discard(result.run).await;
 
     assert!(result.work.join(".git").exists());
     rig.finish().await

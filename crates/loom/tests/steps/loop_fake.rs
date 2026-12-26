@@ -351,6 +351,62 @@ async fn a_refiner_that_fails_twice_blocks_the_story_naming_both_runs() -> Res<(
     sb.finish().await
 }
 
+// A refiner whose clone cannot be captured is failed by it (R-y) and uses its retry.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_refiner_whose_capture_fails_once_is_retried_and_passes() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_STORY).await?;
+    sb.l.rig
+        .script(&json!({"break_clone_first": {"refiner": 1}}))?;
+
+    until_state(&sb, &story(), "in-review").await?;
+
+    let runs = runs_of(&sb, &story()).await?;
+    let shape: Vec<_> = runs.iter().map(|r| (r.role, r.attempt)).collect();
+    assert_eq!(
+        shape,
+        [
+            (Role::Refiner, 1),
+            (Role::Refiner, 2),
+            (Role::Implementer, 1)
+        ]
+    );
+    assert!(!passed(&runs[0]));
+    assert_eq!(
+        runs[0].stop_cause,
+        Some(StopCause::Failed { exit_code: None })
+    );
+    assert_eq!(
+        runs[0].verdict.as_ref().map(|v| &v["failures"][0]["check"]),
+        Some(&json!("capture"))
+    );
+    assert!(runs[0].interrupted_at.is_none());
+    assert!(passed(&runs[1]) && passed(&runs[2]), "{runs:?}");
+    sb.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_refiner_whose_capture_fails_twice_blocks_the_story_naming_both_runs() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_STORY).await?;
+    sb.l.rig
+        .script(&json!({"break_clone_first": {"refiner": 2}}))?;
+
+    until_state(&sb, &story(), "blocked").await?;
+    sb.drive(3).await?;
+
+    let runs = runs_of(&sb, &story()).await?;
+    assert_eq!(runs.len(), 2, "one retry, no more: {runs:?}");
+    let Cause::Blocked { run, note } = sb.l.cause(&story()).await? else {
+        return Err("the story was not blocked".into());
+    };
+    assert_eq!(run, Some(runs[1].id));
+    for r in &runs {
+        assert!(note.contains(&r.id.to_string()), "{note}");
+    }
+    sb.finish().await
+}
+
 // AC: TU-05.4
 #[tokio::test]
 async fn an_implementer_that_fails_once_is_retried_in_a_new_clone_and_passes() -> Res<()> {

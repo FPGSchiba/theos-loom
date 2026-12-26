@@ -32,6 +32,6 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result
     }
     let to = Target::Story(StoryState::InReview);
     transition::apply(deps, item, to, Cause::PrOpened { pr: pr.number }).await?;
-    deps.driver.discard(row.id);
+    deps.driver.discard(row.id).await;
     Ok(())
 }

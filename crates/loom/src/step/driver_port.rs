@@ -7,7 +7,7 @@ use loom_core::decider::BoxFuture;
 use loom_core::run::{RawStreamStore, RunId};
 use loom_run::launcher::Launcher;
 
-use crate::driver::{Driver, DriverError, RunPlan, RunResult, StartHook};
+use crate::driver::{Captured, Driver, DriverError, RunPlan, RunResult, StartHook};
 
 /// What the steps ask of the run driver.
 pub trait RunDriver: Send + Sync {
@@ -21,8 +21,12 @@ pub trait RunDriver: Send + Sync {
     /// The clone of `run`, where it was or is on disk.
     fn work_dir(&self, run: RunId) -> PathBuf;
 
-    /// Removes the clone of `run`, once its work is pushed or dropped.
-    fn discard(&self, run: RunId);
+    /// The capture of `run` (its refs in the inspection repository and its folder), while the
+    /// run's finish is not done; `None` after a restart.
+    fn captured(&self, run: RunId) -> Option<Captured>;
+
+    /// Removes the clone and the capture of `run`, once its work is pushed or dropped.
+    fn discard(&self, run: RunId) -> BoxFuture<'_, ()>;
 }
 
 impl<L, S> RunDriver for Driver<L, S>
@@ -42,7 +46,11 @@ where
         Driver::work_dir(self, run)
     }
 
-    fn discard(&self, run: RunId) {
-        Driver::discard(self, run);
+    fn captured(&self, run: RunId) -> Option<Captured> {
+        Driver::captured(self, run)
+    }
+
+    fn discard(&self, run: RunId) -> BoxFuture<'_, ()> {
+        Box::pin(Driver::discard(self, run))
     }
 }

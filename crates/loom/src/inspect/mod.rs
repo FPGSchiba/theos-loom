@@ -31,6 +31,7 @@
 mod bundle;
 mod host_git;
 mod setup;
+mod sweep;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,7 @@ use tokio::sync::OwnedMutexGuard;
 use crate::git_auth::{AuthError, GitAuth};
 
 pub use host_git::{MIN_GIT, check_host, check_version};
+pub use sweep::sweep_runs;
 
 /// The most data memory the git that reads a bundle may hold (H5): the capture container's own
 /// memory cap.
@@ -437,6 +439,22 @@ impl InspectRepo {
     pub async fn drop_run(&self, run: RunId) -> Result<(), InspectError> {
         let _guard = self.lock().await;
         self.delete_refs(run).await
+    }
+
+    /// Deletes the refs of every run (`refs/runs/*`), for the sweep after a restart. Holds this
+    /// repository's lock.
+    ///
+    /// # Errors
+    /// [`InspectError::Git`] when git fails.
+    pub async fn drop_all_runs(&self) -> Result<(), InspectError> {
+        let _guard = self.lock().await;
+        let listed = self
+            .git(&["for-each-ref", "--format=%(refname)", "refs/runs/"])
+            .await?;
+        for reference in listed.lines() {
+            self.git(&["update-ref", "-d", reference]).await?;
+        }
+        Ok(())
     }
 
     /// Deletes every ref under `refs/runs/<run id>/`; the caller holds the lock.

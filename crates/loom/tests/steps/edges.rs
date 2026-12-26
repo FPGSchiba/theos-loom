@@ -2,6 +2,7 @@
 //! Part of the `steps` test binary (included from `steps.rs`, which holds the helpers).
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -296,7 +297,7 @@ async fn a_slicing_branch_that_moved_during_its_removal_blocks_the_epic() -> Res
 async fn a_slicer_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res<()> {
     let l = Loop::new().await?;
     let (run, _) = sliced(&l).await?;
-    l.rig.driver.discard(run);
+    l.rig.driver.discard(run).await;
 
     finished(&l, run).await?;
 
@@ -317,7 +318,7 @@ async fn an_escalated_refiner_whose_clone_is_lost_still_blocks_the_story() -> Re
     l.queued().await?;
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
     let run = l.last_run(&l.story()).await?;
-    l.rig.driver.discard(run);
+    l.rig.driver.discard(run).await;
 
     step(
         &l,
@@ -350,7 +351,7 @@ async fn the_loom_section_says_when_there_were_no_decisions_and_no_clone_to_read
     refined(&l).await?;
     l.rig.script(&json!({}))?;
     let run = implemented(&l).await?;
-    l.rig.driver.discard(run);
+    l.rig.driver.discard(run).await;
 
     step(
         &l,
@@ -418,13 +419,20 @@ async fn the_loom_section_counts_the_dispatches_that_were_denied() -> Res<()> {
     let l = Loop::new().await?;
     refined(&l).await?;
     let run = implemented(&l).await?;
-    let work = l.rig.driver.work_dir(run);
+    // The count comes from the capture's copy of the log, not from the clone.
+    let captured = l.rig.driver.captured(run).ok_or("the run has no capture")?;
     let denied = loom_run::dispatch::Entry::now(
         Role::Implementer,
         loom_run::dispatch::Template::TaskReviewer,
         false,
     )?;
-    loom_run::dispatch::append(&work, &denied)?;
+    let logs = captured.capture().dir.join("logs");
+    fs::create_dir_all(&logs)?;
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(logs.join("dispatches.jsonl"))?;
+    writeln!(log, "{}", serde_json::to_string(&denied)?)?;
 
     step(
         &l,

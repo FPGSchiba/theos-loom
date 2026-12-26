@@ -63,7 +63,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
     if runs.pr_for(&deps.planning_repo, number).await?.is_none() {
         runs.pr(&deps.planning_repo, number, epic, row.id).await?;
     }
-    deps.driver.discard(row.id);
+    deps.driver.discard(row.id).await;
     Ok(())
 }
 
@@ -75,7 +75,7 @@ async fn refuse(
     note: &str,
 ) -> Result<(), StepError> {
     block::block(deps, epic, Some(row.id), note).await?;
-    deps.driver.discard(row.id);
+    deps.driver.discard(row.id).await;
     Ok(())
 }
 

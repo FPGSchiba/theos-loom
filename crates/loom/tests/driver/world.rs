@@ -10,12 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use loom::driver::{Driver, Placement, RunPlan, Settings};
+use loom::config::CaptureConfig;
+use loom::driver::{Capturing, Driver, Placement, RunCapturer, RunPlan, Settings};
 use loom::github::Gh;
+use loom::step::Remote;
 use loom_core::kit::Role;
 use loom_core::run::{RawStreamStore, RunId, StreamKind};
 use loom_core::state::{ItemKind, ItemRef};
 use loom_run::caps::Caps;
+use loom_run::capture::{CaptureLimits, LocalCapturer};
 use loom_run::config::{KitRef, RunConfig};
 use loom_run::launcher::LocalLauncher;
 use loom_store::PgRawStreamStore;
@@ -250,6 +253,17 @@ impl Rig {
         gh: impl FnOnce(Gh) -> Gh,
         decider: Arc<dyn loom_core::decider::Decider>,
     ) -> Res<Self> {
+        let capturer = Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom")));
+        Self::capturing(config, gh, decider, capturer).await
+    }
+
+    /// Like [`Rig::with`], with the capturer the test names instead of the local one.
+    pub async fn capturing(
+        config: impl FnOnce(RunConfig) -> RunConfig,
+        gh: impl FnOnce(Gh) -> Gh,
+        decider: Arc<dyn loom_core::decider::Decider>,
+        capturer: Arc<dyn RunCapturer>,
+    ) -> Res<Self> {
         let world = World::new()?;
         let db = TestDb::create().await?;
         let runs = RunStore::new(db.pool().clone());
@@ -292,6 +306,15 @@ impl Rig {
                 runs.clone(),
                 decider,
                 Arc::new(gh),
+                Capturing::new(
+                    capturer,
+                    CaptureConfig {
+                        limits: CaptureLimits::default(),
+                        max_document_bytes: loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES,
+                        image: "i".to_owned(),
+                    },
+                    Remote::ambient(),
+                ),
             )
             .with_settings(Settings {
                 loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
