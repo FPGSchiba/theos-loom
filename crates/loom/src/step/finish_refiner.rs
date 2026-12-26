@@ -4,9 +4,9 @@
 //!
 //! The push carries only the refiner's design and plan, on top of the run's base (H4): anything
 //! else blocks the story with the paths named. A refiner has the credentials to push, so the branch
-//! may already hold what it pushed itself, on another line than its checked head: that is Loom's to
-//! replace, under a lease; a commit no run of Loom made blocks the story (`story_branch`). A capture lost in a restart interrupts the run
-//! instead (R-e); an escalated one blocks the story, its checkpoint lost.
+//! may already hold what it pushed itself, on another line than its checked head: Loom replaces that
+//! under a lease, and blocks the story over a commit no run made (`story_branch`). A capture lost in
+//! a restart interrupts the run instead (R-e); an escalated one blocks the story, its checkpoint lost.
 
 use loom_core::state::{Cause, ItemRef, StoryState, Target};
 use loom_store::runs::RunRow;
@@ -26,7 +26,7 @@ pub(super) async fn run(
         return lost(deps, item, row, escalated).await;
     };
     let repo = deps.repos.find(&item.component).await?;
-    let lease = match story_branch::lease(deps, item, row, &repo).await? {
+    let lease = match story_branch::lease(deps, item, row, &repo, &captured.refs().head).await? {
         Lease::At(tip) => tip,
         Lease::Foreign(why) => return refuse(deps, item, row, escalated, &why).await,
     };

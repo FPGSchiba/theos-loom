@@ -34,6 +34,7 @@
 mod bundle;
 mod commit;
 mod content;
+mod dropped;
 mod host_git;
 mod setup;
 mod sweep;
@@ -55,6 +56,7 @@ use crate::git_auth::{AuthError, GitAuth};
 
 pub use commit::{FolderCommit, made_ref};
 pub use content::{MAX_RANGE_COMMITS, PushLimits, PushPaths};
+pub use dropped::Dropped;
 pub use host_git::{MIN_GIT, check_host, check_version};
 pub use sweep::sweep_runs;
 

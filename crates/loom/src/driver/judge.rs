@@ -13,14 +13,6 @@ use loom_store::runs::DeciderCall;
 use super::{Captured, Capturing, RunPlan};
 use crate::verdict::{self, BranchPrs, CapturedView, Evidence, Report, RulesRepo, ViewCaps};
 
-/// What a verdict takes from GitHub.
-pub(super) struct GitHubFacts<'a> {
-    /// Who finds the pull request of a branch.
-    pub(super) prs: &'a dyn BranchPrs,
-    /// Where the run's branch was when its worker had stopped, or why that is not known.
-    pub(super) tip: Result<Option<String>, CheckError>,
-}
-
 /// The verdict on the work of the run of `plan` that `captured` holds, from the run's recorded
 /// decider calls; its pull request is the one of the plan's branch of the plan's repository.
 ///
@@ -32,7 +24,7 @@ pub(super) async fn verdict(
     brief: &Brief,
     captured: &Captured,
     calls: &[DeciderCall],
-    github: GitHubFacts<'_>,
+    prs: &dyn BranchPrs,
 ) -> Result<Report, CheckError> {
     let config = capturing.config();
     let run = captured.capture().manifest.run;
@@ -50,10 +42,11 @@ pub(super) async fn verdict(
             let pr = capturing
                 .backoff()
                 .read("the pull request of the run's branch", || {
-                    github.prs.of_branch(&plan.repo_slug, &plan.branch)
+                    prs.of_branch(&plan.repo_slug, &plan.branch)
                 })
                 .await?;
-            view = view.with_pr(pr).with_tip(github.tip?);
+            let tip = capturing.tip(&plan.repo_url, &plan.branch).await?;
+            view = view.with_pr(pr).with_tip(tip);
             capturing.fetch_base(captured, plan, run).await?;
         }
         Role::Slicer => view = view.with_plan_tree().await?,

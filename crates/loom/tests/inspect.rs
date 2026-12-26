@@ -1402,3 +1402,34 @@ async fn a_range_of_more_commits_than_loom_pushes_is_refused() {
         "{why}"
     );
 }
+
+// R-f: what a reset would drop, and which run each commit names; the hook's trailer is read as git
+// reads trailers, never from the subject or the middle of a message.
+// AC: TU-05.4
+#[tokio::test]
+async fn the_commits_a_reset_would_drop_are_listed_with_the_runs_they_name() {
+    let world = World::new().await;
+    let src = &world.src;
+    let tree = world.tree_with(&world.base, "x.txt");
+    let on = |parent: &str, message: &str| {
+        git(src, &["commit-tree", "-m", message, "-p", parent, &tree])
+    };
+    let by_run = on(&world.base, "feat: x\n\nLoom-Story: S\nLoom-Run: r1");
+    let person = on(&by_run, "docs: Loom-Run: r1 did this\n\nAnd more text.");
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &src.to_string_lossy(), &person],
+    );
+    let dropped = world.repo.dropped(&person, &[&world.base]).await;
+    let dropped = dropped.expect("the listing");
+    let seen: Vec<(&str, usize)> = dropped
+        .iter()
+        .map(|c| (c.sha.as_str(), c.runs.len()))
+        .collect();
+    assert_eq!(seen, [(person.as_str(), 0), (by_run.as_str(), 1)]);
+    assert_eq!(dropped[1].runs, ["r1"]);
+    let none = world.repo.dropped(&by_run, &[&person]).await.expect("none");
+    assert!(none.is_empty(), "{none:?}");
+    let bad = world.repo.dropped("--all", &[]).await;
+    assert!(matches!(bad, Err(InspectError::Name(_))), "{bad:?}");
+}

@@ -47,9 +47,6 @@ pub struct RunEnd {
     pub image_id: Option<String>,
     /// The branch's head commit at the end.
     pub head_commit: Option<String>,
-    /// Where the run's branch was on the remote at the end; `None` when it was not there or Loom
-    /// did not learn it.
-    pub remote_tip: Option<String>,
 }
 
 /// A run that ended on the plan's rate limit.
@@ -100,8 +97,6 @@ pub struct RunRow {
     pub base_commit: String,
     /// The branch's head at the end.
     pub head_commit: Option<String>,
-    /// Where the run's branch was on the remote at the end (see [`RunEnd::remote_tip`]).
-    pub remote_tip: Option<String>,
     /// What the run was given.
     pub inputs: RunInputs,
     /// When Loom found its work lost in a restart (see [`RunStore::interrupt`]).
@@ -128,14 +123,13 @@ struct RawRun {
     branch: String,
     base_commit: String,
     head_commit: Option<String>,
-    remote_tip: Option<String>,
     inputs: Json<RunInputs>,
     interrupted_at: Option<OffsetDateTime>,
 }
 
 const COLUMNS: &str = "id, project, component, kind, key, role, attempt, started_at, ended_at, \
     stop_cause, verdict, kit_ref, kit_version, cli_version, image_id, branch, base_commit, \
-    head_commit, remote_tip, inputs, interrupted_at";
+    head_commit, inputs, interrupted_at";
 
 impl RawRun {
     fn into_row(self) -> Result<RunRow, StoreError> {
@@ -172,7 +166,6 @@ impl RawRun {
             branch: self.branch,
             base_commit: self.base_commit,
             head_commit: self.head_commit,
-            remote_tip: self.remote_tip,
             inputs: self.inputs.0,
             interrupted_at: self.interrupted_at,
         })
@@ -222,7 +215,7 @@ impl RunStore {
     ) -> Result<Option<OffsetDateTime>, StoreError> {
         let ended: Option<(OffsetDateTime,)> = sqlx::query_as(
             "update runs set ended_at = now(), stop_cause = $2, verdict = $3, cli_version = $4, \
-             image_id = $5, head_commit = $6, remote_tip = $7 where id = $1 returning ended_at",
+             image_id = $5, head_commit = $6 where id = $1 returning ended_at",
         )
         .bind(run.0)
         .bind(Json(&end.stop_cause))
@@ -230,7 +223,6 @@ impl RunStore {
         .bind(&end.cli_version)
         .bind(&end.image_id)
         .bind(&end.head_commit)
-        .bind(&end.remote_tip)
         .fetch_optional(&self.pool)
         .await?;
         Ok(ended.map(|(ended_at,)| ended_at))

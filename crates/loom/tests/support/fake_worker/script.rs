@@ -17,6 +17,9 @@
 //! not), and `rewrite_first` for one that then amends its last commit, so that its head is on another
 //! line than what is on the remote.
 //!
+//! `person_first` does it for a person who pushes a commit of theirs to the run's branch while the run
+//! is going, after what the run pushed itself.
+//!
 //! `hostile` leaves the clone armed after the work with every way into whoever runs git in it
 //! next (see `hostile.rs`): `{"hostile": {"markers": "<dir>", "borrowed": "<objects dir>",
 //! "secret_log": "<file>"}}`. Every trap writes a marker file into `markers` when it runs.
@@ -53,6 +56,8 @@ pub struct Script {
     pub push_first: BTreeMap<String, u32>,
     /// How many of the first runs of a role amend their last commit at the end, after any push.
     pub rewrite_first: BTreeMap<String, u32>,
+    /// During how many of the first runs of a role a person pushes to the run's branch.
+    pub person_first: BTreeMap<String, u32>,
     /// Files the run writes and commits after its work, by clone-relative path.
     pub commit_files: BTreeMap<String, String>,
     /// The final answer of the refiner's builder check; the stand-in approves a design whose
@@ -135,6 +140,12 @@ impl Script {
     /// counted like [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.rewritten-<role>`.
     pub fn rewrites_first(&self, role: &str) -> Result<bool, String> {
         counted(&self.rewrite_first, role, "rewritten")
+    }
+
+    /// Whether a person pushes to the branch during this run of `role`: counted like
+    /// [`Script::fails_first`], in `FAKE_CLAUDE_SCRIPT` + `.person-<role>`.
+    pub fn person_pushes_first(&self, role: &str) -> Result<bool, String> {
+        counted(&self.person_first, role, "person")
     }
 
     /// Whether the run does the step `name`.

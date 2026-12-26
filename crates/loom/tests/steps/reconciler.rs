@@ -503,7 +503,6 @@ async fn a_pass_after_an_auth_failed_run_starts_no_run() -> Res<()> {
                 cli_version: None,
                 image_id: None,
                 head_commit: None,
-                remote_tip: None,
             },
         )
         .await?;

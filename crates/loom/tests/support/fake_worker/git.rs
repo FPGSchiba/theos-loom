@@ -39,3 +39,16 @@ pub fn commit(cwd: &Path, paths: &[&str], message: &str) -> Result<(), String> {
 pub fn amend(work: &Path, message: &str) -> Result<(), String> {
     run(work, &["commit", "-q", "--amend", "-m", message]).map(drop)
 }
+
+/// What a person does meanwhile, from a clone of their own (so without the run's hook): a commit on
+/// the branch of `work` on its remote, and a push of it.
+pub fn person_pushes(work: &Path) -> Result<(), String> {
+    let branch = run(work, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let url = run(work, &["remote", "get-url", "origin"])?;
+    let theirs = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let at = theirs.path();
+    run(at, &["clone", "-q", "--branch", &branch, &url, "."])?;
+    std::fs::write(at.join("note.txt"), "a note").map_err(|e| e.to_string())?;
+    commit(at, &["note.txt"], "docs: a person's note")?;
+    run(at, &["push", "-q", "origin", "HEAD"]).map(drop)
+}

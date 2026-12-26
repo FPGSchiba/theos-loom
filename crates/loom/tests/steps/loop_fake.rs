@@ -549,7 +549,6 @@ async fn an_implementer_whose_capture_fails_after_its_push_is_retried() -> Res<(
     let script = json!({"break_clone_first": {"implementer": 1}});
     let (sb, runs) = reviewed_after(&script, &IMPLEMENTER_TWICE).await?;
     assert_eq!(runs[1].head_commit, None);
-    assert!(runs[1].remote_tip.is_some());
     assert_eq!(Some(&runs[2].base_commit), runs[0].head_commit.as_ref());
     sb.finish().await
 }
@@ -559,7 +558,6 @@ async fn an_implementer_whose_capture_fails_after_its_push_is_retried() -> Res<(
 async fn an_implementer_that_committed_after_its_push_is_retried() -> Res<()> {
     let script = json!({"rewrite_first": {"implementer": 1}});
     let (sb, runs) = reviewed_after(&script, &IMPLEMENTER_TWICE).await?;
-    assert_ne!(runs[1].head_commit, runs[1].remote_tip);
     assert_eq!(Some(&runs[2].base_commit), runs[0].head_commit.as_ref());
     sb.finish().await
 }
@@ -573,7 +571,6 @@ async fn a_refiner_that_pushed_and_then_rewrote_its_branch_is_refined_at_its_che
     let script = json!({"push_first": {"refiner": 1}, "rewrite_first": {"refiner": 1}});
     let roles = [(Role::Refiner, 1), (Role::Implementer, 1)];
     let (sb, runs) = reviewed_after(&script, &roles).await?;
-    assert_ne!(runs[0].head_commit, runs[0].remote_tip);
     assert_eq!(Some(&runs[1].base_commit), runs[0].head_commit.as_ref());
     sb.finish().await
 }
@@ -588,8 +585,96 @@ async fn a_refiner_s_retry_does_not_start_from_what_the_failed_one_pushed() -> R
         (Role::Implementer, 1),
     ];
     let (sb, runs) = reviewed_after(&script, &roles).await?;
-    assert_ne!(runs[0].remote_tip.as_ref(), Some(&runs[0].base_commit));
     assert_eq!(runs[1].base_commit, runs[0].base_commit);
+    sb.finish().await
+}
+
+/// The story is blocked over the person's commit `sha`, which is still the tip of the story branch,
+/// and nothing ran after `runs` runs.
+async fn kept_and_blocked(sb: &Sandbox, sha: &str, runs: usize) -> Res<()> {
+    until_state(sb, &story(), "blocked").await?;
+    sb.drive(3).await?;
+    let branch = format!("refs/heads/story/{STORY}");
+    assert_eq!(git(&sb.component, &["rev-parse", &branch])?, sha);
+    let Cause::Blocked { note, .. } = sb.l.cause(&story()).await? else {
+        return Err("the story was not blocked".into());
+    };
+    assert!(note.contains(sha), "{note}");
+    assert_eq!(runs_of(sb, &story()).await?.len(), runs);
+    Ok(())
+}
+
+/// The commit a person pushed to the story branch during a run (the fake worker's `person_first`).
+fn person_s_commit(sb: &Sandbox) -> Res<String> {
+    let all = git(&sb.component, &["log", "--all", "--format=%H %s"])?;
+    all.lines()
+        .find_map(|l| l.strip_suffix(" docs: a person's note"))
+        .map(str::to_owned)
+        .ok_or_else(|| "nobody pushed".into())
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_commit_a_person_pushed_during_a_run_that_was_not_captured_is_not_overwritten() -> Res<()>
+{
+    let sb = Sandbox::new(&ONLY_THE_STORY).await?;
+    sb.l.rig.script(
+        &json!({"person_first": {"implementer": 1}, "break_clone_first": {"implementer": 1}}),
+    )?;
+    until_state(&sb, &story(), "blocked").await?;
+    let theirs = person_s_commit(&sb)?;
+    kept_and_blocked(&sb, &theirs, 2).await?;
+    sb.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_commit_a_person_pushed_before_a_run_that_fails_is_not_overwritten() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_STORY).await?;
+    until_state(&sb, &story(), "refined").await?;
+    let branch = format!("story/{STORY}");
+    let work = sb.l.rig.world.file("person");
+    let url = sb.component.display().to_string();
+    git(
+        sb.l.rig.world.tmp.path(),
+        &["clone", "-q", "--branch", &branch, &url, "person"],
+    )?;
+    std::fs::write(work.join("note.txt"), "a note")?;
+    git(&work, &["add", "-A"])?;
+    git(&work, &["commit", "-q", "-m", "docs: a person's note"])?;
+    git(&work, &["push", "-q", "origin", "HEAD"])?;
+    let theirs = git(&work, &["rev-parse", "HEAD"])?;
+    sb.l.rig.script(&Sandbox::fail_first("implementer", 1))?;
+
+    kept_and_blocked(&sb, &theirs, 2).await?;
+
+    // The run started from it, and that makes it no commit of the run's.
+    assert_eq!(runs_of(&sb, &story()).await?[1].base_commit, theirs);
+    sb.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_commit_a_person_pushed_onto_a_refiner_s_own_push_is_not_overwritten() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_STORY).await?;
+    sb.l.rig.script(&json!({
+        "push_first": {"refiner": 1},
+        "person_first": {"refiner": 1},
+        "rewrite_first": {"refiner": 1},
+    }))?;
+    until_state(&sb, &story(), "blocked").await?;
+    let theirs = person_s_commit(&sb)?;
+    kept_and_blocked(&sb, &theirs, 1).await?;
+    sb.finish().await
+}
+
+// The other side: what is on the default branch is not lost by a reset of the story branch.
+// AC: TU-05.4
+#[tokio::test]
+async fn an_implementer_that_merged_main_and_then_failed_is_retried() -> Res<()> {
+    let script = json!({"main_moves": true, "fail_after_first": {"implementer": 1}});
+    let (sb, runs) = reviewed_after(&script, &IMPLEMENTER_TWICE).await?;
+    assert_eq!(Some(&runs[2].base_commit), runs[0].head_commit.as_ref());
     sb.finish().await
 }
 

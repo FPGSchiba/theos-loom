@@ -365,10 +365,7 @@ where
         }
         // The end is stored before anything that can fail: a run whose end is not stored stays
         // open, and an open record of this server reads as running for ever. Its verdict follows.
-        let tip = self.branch_tip(plan).await;
-        let known_tip = tip.as_ref().ok().cloned().flatten();
-        self.end_run(run, &cause, seen, head.clone(), known_tip)
-            .await?;
+        self.end_run(run, &cause, seen, head.clone()).await?;
         let calls = self.runs.calls(run).await?;
         let escalated = calls.iter().any(DeciderCall::escalated);
         let report = match (&captured, failed) {
@@ -377,11 +374,8 @@ where
                 notes: Vec::new(),
             }),
             (Some(captured), None) if cause == StopCause::Completed => {
-                let facts = judge::GitHubFacts {
-                    prs: self.pr.as_ref(),
-                    tip,
-                };
-                match judge::verdict(&self.capturing, plan, &brief, captured, &calls, facts).await {
+                let prs = self.pr.as_ref();
+                match judge::verdict(&self.capturing, plan, &brief, captured, &calls, prs).await {
                     Ok(report) => Some(report),
                     // An escalation needs no verdict: its checkpoint is pushed and a person looks.
                     Err(error) if escalated => {
@@ -410,20 +404,6 @@ where
         })
     }
 
-    /// Where the branch of a story's run is on the remote now that its worker has stopped: whatever
-    /// the worker pushed there, captured or not. A slicing branch is written by Loom alone.
-    async fn branch_tip(&self, plan: &RunPlan) -> Result<Option<String>, CheckError> {
-        if plan.role == Role::Slicer {
-            return Ok(None);
-        }
-        self.capturing
-            .tip(&plan.repo_url, &plan.branch)
-            .await
-            .inspect_err(|error| {
-                tracing::warn!(branch = %plan.branch, %error, "the branch's tip is not known");
-            })
-    }
-
     /// Stores the end of the run.
     async fn end_run(
         &self,
@@ -431,7 +411,6 @@ where
         cause: &StopCause,
         seen: &events::Seen,
         head: Option<String>,
-        remote_tip: Option<String>,
     ) -> Result<(), DriverError> {
         self.runs
             .end(
@@ -442,7 +421,6 @@ where
                     cli_version: seen.cli_version.clone(),
                     image_id: seen.image_id.clone(),
                     head_commit: head,
-                    remote_tip,
                 },
             )
             .await?;

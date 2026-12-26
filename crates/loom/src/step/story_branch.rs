@@ -1,51 +1,74 @@
-//! The story branch on the remote (R-f, R-g). Only Loom's runs of the story write it, one at a time,
-//! so Loom may replace what one of them left there, always with `--force-with-lease`; a commit that
-//! none of them made is somebody's work and is never overwritten.
+//! The story branch on the remote (R-f, R-g). Loom's runs of the story write it, one at a time, so
+//! Loom may replace what they left there, always with `--force-with-lease`. A person may push there
+//! too, before or during a run, and their work is never overwritten: Loom replaces the branch only
+//! when every commit this would drop says that a run of the story made it (the `Loom-Run` trailer of
+//! the clone's `commit-msg` hook). Where the branch was when a run began or ended proves nothing of
+//! the kind, and neither does a run's captured history, which holds what the run started from or
+//! pulled. A worker's commit without the trailer blocks the story like a person's: the safe side.
 
 use loom_core::state::ItemRef;
 use loom_store::runs::RunRow;
 
 use super::repos::ComponentRepo;
 use super::{StepDeps, StepError, block};
+use crate::inspect::InspectError;
 
 /// What Loom may replace on the story branch.
 pub(super) enum Lease {
-    /// The commit the branch is at, made by a run of the story; empty when there is no branch.
+    /// The commit the branch is at; replacing it loses nobody's work. Empty when there is no branch.
     At(String),
-    /// Nothing: the branch is at a commit no run of Loom made. Why, in plain words.
+    /// Nothing: the branch holds a commit no run of the story made. Why, in plain words.
     Foreign(String),
 }
 
-/// Whether one of the story's `runs` left the branch at `tip`: its head as Loom captured it, where
-/// the branch was when it ended (a push whose capture failed, or that a later commit replaced), or
-/// the commit it started from.
-fn is_loom_s(runs: &[RunRow], tip: &str) -> bool {
-    runs.iter().any(|r| {
-        r.head_commit.as_deref() == Some(tip)
-            || r.remote_tip.as_deref() == Some(tip)
-            || r.base_commit == tip
-    })
-}
-
-/// What Loom may replace now on the branch of `row`, a run of `item`.
+/// What Loom may replace on the branch of `row`, a run of `item`, when it sets it to `to`: a commit
+/// of the remote or of Loom's inspection repository.
 pub(super) async fn lease(
     deps: &StepDeps,
     item: &ItemRef,
     row: &RunRow,
     repo: &ComponentRepo,
+    to: &str,
 ) -> Result<Lease, StepError> {
-    let Some(tip) = deps.component_remote.tip(&repo.url, &row.branch).await? else {
+    let remote = &deps.component_remote;
+    let Some(tip) = remote.tip(&repo.url, &row.branch).await? else {
         return Ok(Lease::At(String::new()));
     };
+    if tip == to {
+        return Ok(Lease::At(tip));
+    }
+    let inspection = deps.driver.inspection(&repo.slug).await?;
+    remote
+        .fetch_into(&inspection, &repo.url, &row.branch, to)
+        .await?;
+    // What the default branch has is not lost with the story branch: a run may have merged it.
+    let main = remote.tip(&repo.url, &repo.default_branch).await?;
+    if let Some(main) = &main {
+        remote
+            .fetch_into(&inspection, &repo.url, &repo.default_branch, main)
+            .await?;
+    }
+    let kept: Vec<&str> = std::iter::once(to).chain(main.as_deref()).collect();
+    let dropped = match inspection.dropped(&tip, &kept).await {
+        Ok(dropped) => dropped,
+        Err(InspectError::Refused(why)) => {
+            return Ok(Lease::Foreign(format!(
+                "Loom cannot tell what replacing the story branch `{}` at {tip} would drop: {why}",
+                row.branch
+            )));
+        }
+        Err(other) => return Err(other.into()),
+    };
     let runs = deps.stores.runs.runs_of(&item.project, &item.key).await?;
-    Ok(if is_loom_s(&runs, &tip) {
-        Lease::At(tip)
-    } else {
-        Lease::Foreign(format!(
-            "the story branch `{}` is at {tip}, a commit no run of Loom made; Loom did not \
-             overwrite it",
-            row.branch
-        ))
+    let made = |by: &String| runs.iter().any(|r| r.id.to_string() == *by);
+    let foreign = dropped.iter().find(|c| !c.runs.iter().any(made));
+    Ok(match foreign {
+        None => Lease::At(tip),
+        Some(commit) => Lease::Foreign(format!(
+            "the story branch `{}` at {tip} holds {}, a commit no run of Loom made for this story; \
+             Loom did not overwrite it",
+            row.branch, commit.sha
+        )),
     })
 }
 
@@ -58,7 +81,7 @@ pub(super) async fn reset(
     repo: &ComponentRepo,
     to: &str,
 ) -> Result<bool, StepError> {
-    let tip = match lease(deps, item, row, repo).await? {
+    let tip = match lease(deps, item, row, repo, to).await? {
         Lease::At(tip) if tip.is_empty() || tip == to => return Ok(true),
         Lease::At(tip) => tip,
         Lease::Foreign(why) => {
@@ -68,9 +91,6 @@ pub(super) async fn reset(
     };
     let remote = &deps.component_remote;
     let inspection = deps.driver.inspection(&repo.slug).await?;
-    remote
-        .fetch_into(&inspection, &repo.url, &row.branch, to)
-        .await?;
     match remote
         .force_branch(&inspection, &repo.url, &row.branch, Some(to), &tip)
         .await

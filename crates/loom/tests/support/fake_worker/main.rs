@@ -138,6 +138,10 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         git::run(&work, &["push", "-q", "origin", "HEAD"])?;
     }
+    if ctx.script.person_pushes_first(&role.to_string())? {
+        let work = std::env::current_dir().map_err(|e| e.to_string())?;
+        git::person_pushes(&work)?;
+    }
     if ctx.script.rewrites_first(&role.to_string())? {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         git::amend(&work, "docs: said better")?;

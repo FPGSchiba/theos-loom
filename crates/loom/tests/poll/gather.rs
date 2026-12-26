@@ -184,7 +184,6 @@ fn end(cause: StopCause, verdict: Option<&Report>) -> RunEnd {
         cli_version: None,
         image_id: None,
         head_commit: None,
-        remote_tip: None,
     }
 }
 

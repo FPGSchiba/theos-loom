@@ -646,8 +646,9 @@ async fn a_lease_that_fails_blocks_the_story_and_overwrites_nothing() -> Res<()>
     let (_, failed) = failed_implementer(&l).await?;
     let component = l.rig.world.component.clone();
     // A commit on top of the branch, made now and pushed while Loom resets the branch: after it
-    // read the branch's tip and before it pushes (the fourth git call of the retry: the tip, the
-    // fetch into the inspection repository, the check for the commit, the push).
+    // read the branch's tip and before it pushes (the seventh git call of the retry: the tip; the
+    // branch's fetch into the inspection repository and the check for the commit; the same three
+    // for the default branch; the push).
     let other = l.rig.world.file("racer");
     git(
         l.rig.world.tmp.path(),
@@ -662,7 +663,7 @@ async fn a_lease_that_fails_blocks_the_story_and_overwrites_nothing() -> Res<()>
     let armed = Arc::new(AtomicBool::new(false));
     let (count, flag, racer) = (Arc::clone(&calls), Arc::clone(&armed), other.clone());
     l.deps.component_remote = Remote::with_token_var("T").with_env_source(move |_| {
-        if flag.load(Ordering::SeqCst) && count.fetch_add(1, Ordering::SeqCst) == 3 {
+        if flag.load(Ordering::SeqCst) && count.fetch_add(1, Ordering::SeqCst) == 6 {
             let _ = git(&racer, &["push", "-q", "origin", "story/SH-2"]);
         }
         Some("token".into())

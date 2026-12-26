@@ -62,7 +62,6 @@ pub(super) async fn recover(sweep: &Sweep, runs: &RunStore) -> Result<(), Reconc
                 cli_version: None,
                 image_id: None,
                 head_commit: None,
-                remote_tip: None,
             },
         )
         .await?;
