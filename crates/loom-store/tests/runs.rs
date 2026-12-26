@@ -119,7 +119,10 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
             decided_by: DecidedBy::Decider,
         }),
         error: None,
-        head: "abc".into(),
+        story: "ED-1".into(),
+        document_sha256: Some("ab".into()),
+        document: Some(b"doc".to_vec()),
+        builder_check: Some("Nothing important left.".into()),
         at: at(1_010),
     };
     let failed = DeciderCall {
@@ -288,7 +291,10 @@ fn plain_call() -> DeciderCall {
         ask: ask(),
         reply: None,
         error: Some("down".into()),
-        head: "h".into(),
+        story: "ED-1".into(),
+        document_sha256: None,
+        document: None,
+        builder_check: None,
         at: at(5),
     }
 }

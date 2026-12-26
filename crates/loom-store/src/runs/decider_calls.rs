@@ -14,6 +14,9 @@ type CallRow = (
     Option<Json<DeciderReply>>,
     Option<String>,
     String,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<String>,
     OffsetDateTime,
 );
 
@@ -24,15 +27,18 @@ impl RunStore {
     /// Database errors; a `seq` used twice is a unique violation.
     pub async fn call(&self, run: RunId, call: &DeciderCall) -> Result<(), StoreError> {
         sqlx::query(
-            "insert into decider_calls (run_id, seq, ask, reply, error, head, at) \
-             values ($1, $2, $3, $4, $5, $6, $7)",
+            "insert into decider_calls (run_id, seq, ask, reply, error, story, document_sha256, \
+             document, builder_check, at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(run.0)
         .bind(call.seq)
         .bind(Json(&call.ask))
         .bind(call.reply.as_ref().map(Json))
         .bind(&call.error)
-        .bind(&call.head)
+        .bind(&call.story)
+        .bind(&call.document_sha256)
+        .bind(&call.document)
+        .bind(&call.builder_check)
         .bind(call.at)
         .execute(&self.pool)
         .await?;
@@ -45,22 +51,29 @@ impl RunStore {
     /// Database errors; an unreadable stored call is a decode error.
     pub async fn calls(&self, run: RunId) -> Result<Vec<DeciderCall>, StoreError> {
         let rows: Vec<CallRow> = sqlx::query_as(
-            "select seq, ask, reply, error, head, at from decider_calls \
-             where run_id = $1 order by seq",
+            "select seq, ask, reply, error, story, document_sha256, document, builder_check, at \
+             from decider_calls where run_id = $1 order by seq",
         )
         .bind(run.0)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(seq, ask, reply, error, head, at)| DeciderCall {
-                seq,
-                ask: ask.0,
-                reply: reply.map(|r| r.0),
-                error,
-                head,
-                at,
-            })
+            .map(
+                |(seq, ask, reply, error, story, document_sha256, document, builder_check, at)| {
+                    DeciderCall {
+                        seq,
+                        ask: ask.0,
+                        reply: reply.map(|r| r.0),
+                        error,
+                        story,
+                        document_sha256,
+                        document,
+                        builder_check,
+                        at,
+                    }
+                },
+            )
             .collect())
     }
 }

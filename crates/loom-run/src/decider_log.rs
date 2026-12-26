@@ -22,10 +22,11 @@ pub struct LogEntry {
     /// Why the call failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// The clone's `HEAD` when the call came; empty when the shim could not tell. An approval
-    /// holds only while its document did not change since this commit (spec R-v).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub head: String,
+    /// The sha-256 (hex) of the document bytes the shim sent with an approval call. Inside the
+    /// container the stop hook's check compares it with the document at `HEAD`; on the host the
+    /// hash Loom computed itself in `decider_calls` is the one that counts (spec 10.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_sha256: Option<String>,
 }
 
 impl LogEntry {
@@ -36,7 +37,7 @@ impl LogEntry {
             ask,
             reply: Some(reply),
             error: None,
-            head: String::new(),
+            document_sha256: None,
         }
     }
 
@@ -47,14 +48,14 @@ impl LogEntry {
             ask,
             reply: None,
             error: Some(error),
-            head: String::new(),
+            document_sha256: None,
         }
     }
 
-    /// This entry with the clone's `HEAD` at the time of the call.
+    /// This entry with the sha-256 of the document the call carried.
     #[must_use]
-    pub fn with_head(mut self, head: String) -> Self {
-        self.head = head;
+    pub fn with_document_sha256(mut self, sha256: String) -> Self {
+        self.document_sha256 = Some(sha256);
         self
     }
 

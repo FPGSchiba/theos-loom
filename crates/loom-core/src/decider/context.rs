@@ -1,7 +1,5 @@
 //! What the decider is told besides the call itself.
 
-use std::path::PathBuf;
-
 use crate::kit::Brief;
 use crate::run::RunId;
 use crate::state::ItemRef;
@@ -15,11 +13,20 @@ pub struct DeciderContext {
     pub item: ItemRef,
     /// The run that made the call; `None` for calls that come from no run.
     pub run: Option<RunId>,
-    /// The run's clone on the host, when the decider may read it.
-    pub work: Option<PathBuf>,
     /// The run's brief (its story, design and plan paths); `None` for calls outside a run, such
     /// as intakes and slicing reviews.
     pub brief: Option<Brief>,
+}
+
+/// What an approval call carries besides the ask: the document, as bytes the shim sent and Loom
+/// hashed, and the builder-check answer. A decider judges exactly these bytes; it is never given
+/// a path to a worker's clone (decision 0058).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalCall<'a> {
+    /// The bytes of the document the worker asked to have approved.
+    pub document: &'a [u8],
+    /// The latest builder-check answer from the worker's dispatch log: the worker's claim.
+    pub builder_check: Option<&'a str>,
 }
 
 /// A slicing pull request to review.

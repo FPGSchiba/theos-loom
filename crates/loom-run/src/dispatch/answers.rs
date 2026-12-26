@@ -62,8 +62,23 @@ pub fn record(work: &Path, entry: &AnswerEntry) -> io::Result<()> {
 ///
 /// When git cannot name the git directory, or the log cannot be read or holds a bad line.
 pub fn latest_builder_check(work: &Path) -> io::Result<Option<String>> {
+    latest_in(read_lines(work)?)
+}
+
+/// The answer of the last builder check in the dispatch log file at `log` (`None` when there is
+/// none or no such file). The `loom kit decider` shim reads it through this: it is told paths and
+/// needs no git.
+///
+/// # Errors
+///
+/// When the log is not a regular file or too long, cannot be read or holds a bad line.
+pub fn latest_builder_check_at(log: &Path) -> io::Result<Option<String>> {
+    latest_in(crate::jsonl::read(log)?)
+}
+
+fn latest_in(lines: Vec<serde_json::Value>) -> io::Result<Option<String>> {
     let mut latest = None;
-    for line in read_lines(work)? {
+    for line in lines {
         if line.get("answer").is_none() {
             continue;
         }

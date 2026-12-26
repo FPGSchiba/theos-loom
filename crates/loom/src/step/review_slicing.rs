@@ -43,7 +43,6 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
         project: deps.project.clone(),
         item: epic.clone(),
         run: Some(pr.run),
-        work: None,
         brief: None,
     };
     let verdict = deps.decider.review_slicing(&slicing, &ctx).await?;

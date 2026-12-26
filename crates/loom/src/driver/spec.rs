@@ -12,6 +12,8 @@ use loom_core::kit::{ENV_BRIEF, ENV_ROLE, PLAN_ROOT, WORKER_DISALLOWED_TOOLS};
 use loom_run::config::{Mount, RunSpec};
 use serde_json::json;
 
+use loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES;
+
 use super::RunPlan;
 
 /// Where the worker finds the files of its run.
@@ -31,6 +33,8 @@ pub struct Settings {
     pub loom_program: String,
     /// Where the worker finds the files of its run.
     pub placement: Placement,
+    /// The most bytes of a document the shim sends with an approval (`--max-document-bytes`).
+    pub max_document_bytes: u64,
 }
 
 impl Default for Settings {
@@ -39,6 +43,7 @@ impl Default for Settings {
         Self {
             loom_program: "/usr/local/bin/loom".to_owned(),
             placement: Placement::Container,
+            max_document_bytes: DEFAULT_MAX_DOCUMENT_BYTES,
         }
     }
 }
@@ -74,7 +79,7 @@ pub(super) fn run_spec(plan: &RunPlan, settings: &Settings) -> RunSpec {
             "--disallowedTools".to_owned(),
             WORKER_DISALLOWED_TOOLS.join(","),
             "--mcp-config".to_owned(),
-            mcp_config(settings.placement, &settings.loom_program),
+            mcp_config(settings),
         ],
         caps: plan.caps,
         env: BTreeMap::from([(ENV_ROLE.to_owned(), plan.role.to_string())]),
@@ -87,8 +92,8 @@ pub(super) fn run_spec(plan: &RunPlan, settings: &Settings) -> RunSpec {
 /// In a container the paths are fixed. On the host they hold the run's id, which is not known
 /// yet, so the config names the variables that [`Layout::vars`] sets, as the CLI's config
 /// expansion reads `${VAR}`.
-fn mcp_config(placement: Placement, program: &str) -> String {
-    let (socket, log) = match placement {
+fn mcp_config(settings: &Settings) -> String {
+    let (socket, log) = match settings.placement {
         Placement::Container => (
             CONTAINER_SOCKET.to_owned(),
             format!("{CONTAINER_WORK}/{LOG_IN_CLONE}"),
@@ -96,8 +101,11 @@ fn mcp_config(placement: Placement, program: &str) -> String {
         Placement::Host => (format!("${{{ENV_SOCKET}}}"), format!("${{{ENV_LOG}}}")),
     };
     json!({"mcpServers": {"loom": {
-        "command": program,
-        "args": ["kit", "decider", "--socket", socket, "--log", log],
+        "command": settings.loom_program,
+        "args": [
+            "kit", "decider", "--socket", socket, "--log", log,
+            "--max-document-bytes", settings.max_document_bytes.to_string(),
+        ],
     }}})
     .to_string()
 }
@@ -230,15 +238,24 @@ mod tests {
         assert_eq!(vars[ENV_BRIEF], "/d/runs/r/brief.json");
     }
 
+    fn settings(placement: Placement) -> Settings {
+        Settings {
+            loom_program: "loom".to_owned(),
+            placement,
+            max_document_bytes: DEFAULT_MAX_DOCUMENT_BYTES,
+        }
+    }
+
     #[test]
     fn the_mcp_config_names_loom_kit_decider() {
         let container: serde_json::Value =
-            serde_json::from_str(&mcp_config(Placement::Container, "loom")).expect("json");
+            serde_json::from_str(&mcp_config(&settings(Placement::Container))).expect("json");
         let server = &container["mcpServers"]["loom"];
         assert_eq!(server["command"], "loom");
         assert_eq!(server["args"][0], "kit");
         assert_eq!(server["args"][3], "/loom/decider.sock");
-        let host = mcp_config(Placement::Host, "loom");
+        assert_eq!(server["args"][7], DEFAULT_MAX_DOCUMENT_BYTES.to_string());
+        let host = mcp_config(&settings(Placement::Host));
         assert!(host.contains("${LOOM_DECIDER_SOCKET}"), "{host}");
     }
 }

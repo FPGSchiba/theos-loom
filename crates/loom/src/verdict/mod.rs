@@ -55,8 +55,8 @@ pub async fn verdict(
 }
 
 /// The verdict on the run `view` shows, of a worker of `role`, against its `brief` and the
-/// decider's `evidence`. The role checks read `view` only; R4, R8 and the approvals still read the
-/// clone `work` (until the verdict's rules are moved to the inspection repository).
+/// decider's `evidence`. The role checks and the approvals read `view` only; R4 and R8 still read
+/// the clone `work` (until the verdict's rules are moved to the inspection repository).
 ///
 /// # Errors
 ///
@@ -84,7 +84,7 @@ pub async fn verdict_on(
     match role {
         Role::Refiner => report
             .failures
-            .extend(approvals::findings(brief, work, evidence)?),
+            .extend(approvals::findings(brief, view, evidence)?),
         Role::Implementer => {
             if let Some(facts) = &facts {
                 report

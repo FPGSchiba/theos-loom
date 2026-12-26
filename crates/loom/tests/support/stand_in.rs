@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use loom_core::decider::{
-    BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
+    ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
+    SlicingVerdict,
 };
 use loom_core::kit::{AskDecider, DecidedBy, DeciderReply, Outcome};
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
-use loom_run::dispatch::answers::latest_builder_check;
 
 /// The answer to every question.
 pub const ANSWER: &str = "Decide by the directives and record your assumption in the design.";
@@ -76,13 +76,13 @@ impl StandIn {
             .is_some_and(|set| set.contains(&document)))
     }
 
-    fn approve_design(&self, ctx: &DeciderContext) -> Result<DeciderReply, DeciderError> {
-        let work = ctx
-            .work
-            .as_deref()
-            .ok_or_else(|| DeciderError::Failed("the call has no clone to read".into()))?;
-        let check = latest_builder_check(work).map_err(|e| DeciderError::Failed(e.to_string()))?;
-        let Some(check) = check else {
+    fn approve_design(
+        &self,
+        ctx: &DeciderContext,
+        call: &ApprovalCall<'_>,
+    ) -> Result<DeciderReply, DeciderError> {
+        // The builder-check answer is the call's: the stand-in never reads a clone.
+        let Some(check) = call.builder_check else {
             return Ok(reply(
                 Outcome::Returned,
                 "The design is returned.",
@@ -135,10 +135,11 @@ impl Decider for StandIn {
         &'a self,
         ask: &'a AskDecider,
         ctx: &'a DeciderContext,
+        call: &'a ApprovalCall<'a>,
     ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
         Box::pin(async move {
             match kind_of(ask, ctx) {
-                Some(Document::Design) => self.approve_design(ctx),
+                Some(Document::Design) => self.approve_design(ctx, call),
                 Some(Document::Plan) => self.approve_plan(ctx),
                 None => Ok(reply(
                     Outcome::Returned,

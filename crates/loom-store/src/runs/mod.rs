@@ -43,8 +43,14 @@ pub struct DeciderCall {
     pub reply: Option<DeciderReply>,
     /// Why there is no reply.
     pub error: Option<String>,
-    /// The commit of the clone when the call came.
-    pub head: String,
+    /// The story the call is about (its item key); an approval counts only for its own story.
+    pub story: String,
+    /// The sha-256 (lower-case hex) Loom itself computed of `document`; set for approvals.
+    pub document_sha256: Option<String>,
+    /// The bytes of the document the worker asked to have approved, as the shim sent them.
+    pub document: Option<Vec<u8>>,
+    /// The latest builder-check answer the shim sent: the worker's claim, never proof.
+    pub builder_check: Option<String>,
     /// When the call came.
     pub at: OffsetDateTime,
 }
@@ -85,7 +91,10 @@ mod tests {
                 decided_by: DecidedBy::StandIn,
             }),
             error: None,
-            head: "h".into(),
+            story: "ED-1".into(),
+            document_sha256: None,
+            document: None,
+            builder_check: None,
             at: OffsetDateTime::UNIX_EPOCH,
         }
     }

@@ -11,6 +11,7 @@ pub mod contract_cmd;
 pub mod decider_mcp;
 #[cfg(unix)]
 pub mod decider_socket;
+pub mod digest;
 #[cfg(unix)]
 pub mod driver;
 pub mod facts;

@@ -150,6 +150,9 @@ pub enum KitCommand {
         /// The ask-decider log every call is appended to.
         #[arg(long)]
         log: PathBuf,
+        /// The most bytes of a document sent with an approval; a bigger one is an error reply.
+        #[arg(long, default_value_t = loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES)]
+        max_document_bytes: u64,
     },
     /// Turn the clone in the current directory into data: a git bundle with its `HEAD` and a
     /// snapshot of its work tree, copies of the kit's logs and a manifest. Runs in the sandbox.

@@ -296,6 +296,7 @@ impl Rig {
             .with_settings(Settings {
                 loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
                 placement: Placement::Host,
+                max_document_bytes: loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES,
             }),
         );
         Ok(Self {

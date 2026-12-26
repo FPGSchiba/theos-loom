@@ -296,7 +296,10 @@ pub async fn production(
         planning_gh: Gh::new(config.env.planning_token.as_str())
             .with_home(config.data_dir.join(GH_HOME)),
         launcher,
-        driver_settings: Settings::default(),
+        driver_settings: Settings {
+            max_document_bytes: config.capture.max_document_bytes,
+            ..Settings::default()
+        },
         prices,
         gate,
         sweep,

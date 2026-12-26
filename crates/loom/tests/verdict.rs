@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use loom::digest::sha256_hex;
 use loom::verdict::{Approval, Check, Evidence, GhCli, PrFacts, PrView, Report, verdict};
 use loom_core::decider::BoxFuture;
 use loom_core::kit::{
@@ -144,11 +145,20 @@ fn refined() -> Result<(tempfile::TempDir, String), Box<dyn std::error::Error>> 
     Ok((dir, head))
 }
 
-fn approval(document: &str, head: &str) -> Approval {
+fn approval(document: &str, sha256: &str) -> Approval {
     Approval {
         document: document.into(),
-        head: head.into(),
+        sha256: sha256.into(),
     }
+}
+
+/// The approval of `document` as it is in the work tree now: what a decider that was handed
+/// these bytes approved.
+fn approved(dir: &Path, document: &str) -> Result<Approval, Box<dyn std::error::Error>> {
+    Ok(approval(
+        document,
+        &sha256_hex(&fs::read(dir.join(document))?),
+    ))
 }
 
 async fn refine(dir: &Path, evidence: &Evidence) -> Result<Report, CheckError> {
@@ -156,12 +166,16 @@ async fn refine(dir: &Path, evidence: &Evidence) -> Result<Report, CheckError> {
     verdict(Role::Refiner, &brief, dir, evidence, &FakePr(None)).await
 }
 
+// AC: TU-05.3
 #[tokio::test]
 async fn a_refiner_passes_with_the_design_and_the_plan_approved() -> TestResult {
-    let (dir, head) = refined()?;
+    let (dir, _) = refined()?;
     let evidence = Evidence {
         answered: 1,
-        approvals: vec![approval("design.md", &head), approval("plan.md", &head)],
+        approvals: vec![
+            approved(dir.path(), "design.md")?,
+            approved(dir.path(), "plan.md")?,
+        ],
     };
     let report = refine(dir.path(), &evidence).await?;
     assert!(report.passed(), "{}", failing(&report));
@@ -170,10 +184,10 @@ async fn a_refiner_passes_with_the_design_and_the_plan_approved() -> TestResult 
 
 #[tokio::test]
 async fn a_refiner_without_an_approval_fails_naming_the_document() -> TestResult {
-    let (dir, head) = refined()?;
+    let (dir, _) = refined()?;
     let evidence = Evidence {
         answered: 0,
-        approvals: vec![approval("design.md", &head)],
+        approvals: vec![approved(dir.path(), "design.md")?],
     };
     let report = refine(dir.path(), &evidence).await?;
     assert!(!report.passed());
@@ -187,15 +201,19 @@ async fn a_refiner_without_an_approval_fails_naming_the_document() -> TestResult
     Ok(())
 }
 
+// AC: TU-05.3
 #[tokio::test]
 async fn an_approval_before_a_later_change_of_the_document_does_not_hold() -> TestResult {
-    let (dir, head) = refined()?;
-    write(dir.path(), "plan.md", &format!("{}\nMore.\n", plan_text()))?;
-    commit(dir.path(), "docs: change the plan after the approval")?;
+    let (dir, _) = refined()?;
     let evidence = Evidence {
         answered: 0,
-        approvals: vec![approval("design.md", &head), approval("plan.md", &head)],
+        approvals: vec![
+            approved(dir.path(), "design.md")?,
+            approved(dir.path(), "plan.md")?,
+        ],
     };
+    write(dir.path(), "plan.md", &format!("{}\nMore.\n", plan_text()))?;
+    commit(dir.path(), "docs: change the plan after the approval")?;
     let report = refine(dir.path(), &evidence).await?;
     let text = failing(&report);
     assert!(
@@ -208,23 +226,29 @@ async fn an_approval_before_a_later_change_of_the_document_does_not_hold() -> Te
 
 #[tokio::test]
 async fn a_change_to_another_file_leaves_the_approval_valid() -> TestResult {
-    let (dir, head) = refined()?;
-    write(dir.path(), "other.md", "x")?;
-    commit(dir.path(), "docs: something else")?;
+    let (dir, _) = refined()?;
     let evidence = Evidence {
         answered: 0,
-        approvals: vec![approval("design.md", &head), approval("plan.md", &head)],
+        approvals: vec![
+            approved(dir.path(), "design.md")?,
+            approved(dir.path(), "plan.md")?,
+        ],
     };
+    write(dir.path(), "other.md", "x")?;
+    commit(dir.path(), "docs: something else")?;
     assert!(refine(dir.path(), &evidence).await?.passed());
     Ok(())
 }
 
 #[tokio::test]
-async fn an_approval_with_an_unknown_head_does_not_hold() -> TestResult {
+async fn an_approval_of_other_content_does_not_hold() -> TestResult {
     let (dir, _) = refined()?;
     let evidence = Evidence {
         answered: 0,
-        approvals: vec![approval("design.md", ""), approval("plan.md", "deadbeef")],
+        approvals: vec![
+            approval("design.md", ""),
+            approval("plan.md", &sha256_hex(b"something else")),
+        ],
     };
     let text = failing(&refine(dir.path(), &evidence).await?);
     assert!(
@@ -237,10 +261,13 @@ async fn an_approval_with_an_unknown_head_does_not_hold() -> TestResult {
 // AC: TU-05.3
 #[tokio::test]
 async fn a_short_decisions_section_fails_the_refiner() -> TestResult {
-    let (dir, head) = refined()?;
+    let (dir, _) = refined()?;
     let evidence = Evidence {
         answered: 3,
-        approvals: vec![approval("design.md", &head), approval("plan.md", &head)],
+        approvals: vec![
+            approved(dir.path(), "design.md")?,
+            approved(dir.path(), "plan.md")?,
+        ],
     };
     let report = refine(dir.path(), &evidence).await?;
     let text = failing(&report);
@@ -276,14 +303,17 @@ fn call(
     ask: AskDecider,
     reply: Option<DeciderReply>,
     error: Option<&str>,
-    head: &str,
+    sha256: Option<&str>,
 ) -> DeciderCall {
     DeciderCall {
         seq: 1,
         ask,
         reply,
         error: error.map(Into::into),
-        head: head.into(),
+        story: "ED-12".into(),
+        document_sha256: sha256.map(Into::into),
+        document: None,
+        builder_check: Some("Nothing important left.".into()),
         at: OffsetDateTime::UNIX_EPOCH,
     }
 }
@@ -293,31 +323,76 @@ fn evidence_counts_answered_questions_and_approved_documents() {
     let question = || ask(AskKind::Question, None);
     let approval_of = |doc: &str| ask(AskKind::Approval, Some(doc));
     let calls = [
-        call(question(), Some(reply(Outcome::Answered)), None, "h1"),
-        call(question(), None, Some("down"), "h1"),
-        call(question(), Some(reply(Outcome::Escalated)), None, "h1"),
+        call(question(), Some(reply(Outcome::Answered)), None, None),
+        call(question(), None, Some("down"), None),
+        call(question(), Some(reply(Outcome::Escalated)), None, None),
         call(
             approval_of("design.md"),
             Some(reply(Outcome::Approved)),
             None,
-            "h2",
+            Some("h2"),
         ),
         call(
             approval_of("plan.md"),
             Some(reply(Outcome::Returned)),
             None,
-            "h2",
+            Some("h2"),
         ),
-        call(approval_of("x.md"), None, Some("down"), "h2"),
+        call(approval_of("x.md"), None, Some("down"), Some("h2")),
+        // approved, but Loom has no hash of it: it proves nothing
+        call(
+            approval_of("y.md"),
+            Some(reply(Outcome::Approved)),
+            None,
+            None,
+        ),
     ];
-    let evidence = Evidence::from_calls(&calls);
+    let evidence = Evidence::from_calls("ED-12", &calls);
     assert_eq!(evidence.answered, 2, "an escalated reply is still a reply");
     assert_eq!(evidence.approvals, [approval("design.md", "h2")]);
 }
 
+// AC: TU-05.3
+#[tokio::test]
+async fn an_approval_of_another_story_does_not_count_and_the_builder_check_proves_nothing()
+-> TestResult {
+    let (dir, _) = refined()?;
+    let sha = |doc: &str| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(sha256_hex(&fs::read(dir.path().join(doc))?))
+    };
+    let approvals = [
+        ("design.md", sha("design.md")?),
+        ("plan.md", sha("plan.md")?),
+    ]
+    .into_iter()
+    .map(|(doc, sha)| {
+        call(
+            ask(AskKind::Approval, Some(doc)),
+            Some(reply(Outcome::Approved)),
+            None,
+            Some(&sha),
+        )
+    })
+    .collect::<Vec<_>>();
+
+    // The calls are of story ED-12: for ED-13 they are no evidence, however good the hashes.
+    let other = Evidence::from_calls("ED-13", &approvals);
+    assert_eq!(other.approvals, Vec::<Approval>::new());
+    let text = failing(&refine(dir.path(), &other).await?);
+    assert!(
+        text.contains("design.md") && text.contains("plan.md"),
+        "{text}"
+    );
+    // For ED-12 they hold, the builder-check answer stored with them aside.
+    let own = Evidence::from_calls("ED-12", &approvals);
+    assert!(refine(dir.path(), &own).await?.passed());
+    Ok(())
+}
+
 #[test]
-fn evidence_from_the_log_takes_the_head_of_each_call() -> TestResult {
-    let (dir, head) = refined()?;
+fn evidence_from_the_log_takes_the_documents_hash_of_each_call() -> TestResult {
+    let (dir, _) = refined()?;
+    let hash = sha256_hex(DESIGN.as_bytes());
     let entries = [
         LogEntry::replied(ask(AskKind::Question, None), reply(Outcome::Answered)),
         LogEntry::failed(ask(AskKind::Question, None), "down".into()),
@@ -325,14 +400,14 @@ fn evidence_from_the_log_takes_the_head_of_each_call() -> TestResult {
             ask(AskKind::Approval, Some("design.md")),
             reply(Outcome::Approved),
         )
-        .with_head(head.clone()),
+        .with_document_sha256(hash.clone()),
     ];
     for entry in &entries {
         decider_log::append(dir.path(), entry)?;
     }
     let evidence = Evidence::from_log(dir.path())?;
     assert_eq!(evidence.answered, 1);
-    assert_eq!(evidence.approvals, [approval("design.md", &head)]);
+    assert_eq!(evidence.approvals, [approval("design.md", &hash)]);
     Ok(())
 }
 

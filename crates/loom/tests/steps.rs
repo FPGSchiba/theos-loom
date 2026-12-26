@@ -25,7 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use loom::step::{Remote, StepError, execute};
 use loom_core::decider::{
-    BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
+    ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
+    SlicingVerdict,
 };
 use loom_core::kit::{AskDecider, DecidedBy, DeciderReply, Outcome, Role};
 use loom_core::reconcile::Step;
@@ -72,11 +73,12 @@ impl Decider for Custom {
         &'a self,
         ask: &'a AskDecider,
         ctx: &'a DeciderContext,
+        call: &'a ApprovalCall<'a>,
     ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
         if self.escalate {
             return self.answer(ask, ctx);
         }
-        self.inner.approve(ask, ctx)
+        self.inner.approve(ask, ctx, call)
     }
 
     fn review_slicing<'a>(

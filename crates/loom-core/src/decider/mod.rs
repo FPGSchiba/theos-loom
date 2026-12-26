@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::kit::{AskDecider, DeciderReply};
 use crate::state::ItemRef;
 
-pub use context::{DeciderContext, SlicingPr};
+pub use context::{ApprovalCall, DeciderContext, SlicingPr};
 pub use verdict::{IntakeVerdict, SlicingVerdict};
 
 /// A boxed future, so [`Decider`] stays object-safe.
@@ -41,11 +41,13 @@ pub trait Decider: Send + Sync {
         ctx: &'a DeciderContext,
     ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>>;
 
-    /// Approves a document the worker names, or returns it with reasons.
+    /// Approves the document the worker names (its bytes are in `call`), or returns it with
+    /// reasons.
     fn approve<'a>(
         &'a self,
         ask: &'a AskDecider,
         ctx: &'a DeciderContext,
+        call: &'a ApprovalCall<'a>,
     ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>>;
 
     /// Reviews a slicing pull request.

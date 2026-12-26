@@ -13,7 +13,8 @@ use std::sync::Arc;
 use loom::driver::DriverError;
 use loom::verdict::Check;
 use loom_core::decider::{
-    BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
+    ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
+    SlicingVerdict,
 };
 use loom_core::kit::{
     AskDecider, BRIEF_FORMAT, DECIDER_TOOL, DecidedBy, DeciderReply, Outcome, Role,
@@ -157,10 +158,11 @@ async fn a_refiner_run_is_recorded_with_its_inputs_events_calls_and_verdict() ->
     ));
     let calls = rig.runs.calls(run).await?;
     assert_eq!(calls.len(), 3, "a question and two approvals");
-    assert!(
-        calls
-            .iter()
-            .all(|c| c.reply.is_some() && !c.head.is_empty())
+    // Each approval carries the hash Loom computed of the document it was handed.
+    assert!(calls.iter().all(|c| c.reply.is_some()));
+    assert_eq!(
+        calls.iter().filter(|c| c.document_sha256.is_some()).count(),
+        2
     );
     // The commit-msg hook named the story and the run on every commit.
     let log = git(&result.work, &["log", "--format=%B", "origin/main..HEAD"])?;
@@ -413,8 +415,8 @@ async fn a_run_whose_decider_calls_cannot_be_read_is_ended_all_the_same() -> Res
     // Every recorded run gets a stored call that does not read back: `calls` fails at the end.
     sqlx::query(
         "create function corrupt_call() returns trigger language plpgsql as $$ begin \
-         insert into decider_calls (run_id, seq, ask, head, at) \
-         values (new.id, 999, '{\"not\": \"an ask\"}'::jsonb, 'h', now()); \
+         insert into decider_calls (run_id, seq, ask, at) \
+         values (new.id, 999, '{\"not\": \"an ask\"}'::jsonb, now()); \
          return new; end $$",
     )
     .execute(rig.db.pool())
@@ -535,6 +537,7 @@ impl Decider for Escalating {
         &'a self,
         ask: &'a AskDecider,
         ctx: &'a DeciderContext,
+        _: &'a ApprovalCall<'a>,
     ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
         self.answer(ask, ctx)
     }

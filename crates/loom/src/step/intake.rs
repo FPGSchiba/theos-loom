@@ -15,7 +15,6 @@ fn context(deps: &StepDeps, item: &ItemRef) -> DeciderContext {
         project: deps.project.clone(),
         item: item.clone(),
         run: None,
-        work: None,
         brief: None,
     }
 }

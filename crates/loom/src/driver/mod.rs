@@ -321,7 +321,7 @@ where
             role,
             &brief,
             work,
-            &Evidence::from_calls(calls),
+            &Evidence::from_calls(&plan.item.key, calls),
             &OfBranch {
                 prs: self.pr.as_ref(),
                 repo: &plan.repo_slug,

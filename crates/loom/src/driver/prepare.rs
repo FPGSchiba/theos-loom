@@ -202,11 +202,11 @@ impl Shared {
                 project: self.plan.item.project.clone(),
                 item: self.plan.item.clone(),
                 run: Some(ctx.run),
-                work: Some(ctx.workspace.path().to_owned()),
                 brief: Some(brief.clone()),
             },
             store: self.runs.clone(),
             run: ctx.run,
+            max_document_bytes: self.settings.max_document_bytes,
         };
         let cancel = CancellationToken::new();
         let task = tokio::spawn(serve_run(listener, socket, cancel.clone()));

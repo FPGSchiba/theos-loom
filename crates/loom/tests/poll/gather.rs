@@ -205,7 +205,10 @@ fn escalation() -> DeciderCall {
             decided_by: DecidedBy::Decider,
         }),
         error: None,
-        head: "h".into(),
+        story: "ED-1".into(),
+        document_sha256: None,
+        document: None,
+        builder_check: None,
         at: OffsetDateTime::now_utc(),
     }
 }

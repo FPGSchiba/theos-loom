@@ -425,6 +425,7 @@ async fn the_composition_runs_all_four_tasks_and_stops_on_cancel() -> Res<()> {
         driver_settings: loom::driver::Settings {
             loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
             placement: loom::driver::Placement::Host,
+            max_document_bytes: loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES,
         },
         prices: None,
         gate,

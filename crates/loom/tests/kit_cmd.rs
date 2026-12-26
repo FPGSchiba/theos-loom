@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use loom::digest::sha256_hex;
 use loom_core::kit::{
     AskDecider, AskKind, BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, DecidedBy,
     DeciderReply, ENV_ROLE, Outcome, PLAN_ROOT, Role,
@@ -73,15 +74,9 @@ fn refined(plan: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> 
     Ok(dir)
 }
 
-/// The decider approved each of `documents` while the clone was at its `HEAD`: the entries the
-/// shim would have logged.
+/// The decider approved each of `documents` as the clone has it now: the entries the shim would
+/// have logged, with the hash of the bytes it sent.
 fn approve(root: &Path, documents: &[&str]) -> TestResult {
-    let head = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    let head = String::from_utf8(head.stdout)?.trim().to_owned();
     for document in documents {
         let ask = AskDecider {
             kind: AskKind::Approval,
@@ -98,7 +93,11 @@ fn approve(root: &Path, documents: &[&str]) -> TestResult {
             reasons: Vec::new(),
             decided_by: DecidedBy::StandIn,
         };
-        decider_log::append(root, &LogEntry::replied(ask, reply).with_head(head.clone()))?;
+        let sha256 = sha256_hex(&fs::read(root.join(document))?);
+        decider_log::append(
+            root,
+            &LogEntry::replied(ask, reply).with_document_sha256(sha256),
+        )?;
     }
     Ok(())
 }

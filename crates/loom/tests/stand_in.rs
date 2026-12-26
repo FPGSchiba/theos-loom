@@ -3,18 +3,15 @@
 mod support;
 
 use std::path::Path;
-use std::process::Command;
 
 use loom_core::decider::{
-    Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr, SlicingVerdict,
+    ApprovalCall, Decider, DeciderContext, IntakeVerdict, SlicingPr, SlicingVerdict,
 };
 use loom_core::kit::{
     AskDecider, AskKind, BRIEF_FORMAT, Brief, DECIDER_TOOL, DecidedBy, Outcome, PLAN_ROOT, Role,
 };
 use loom_core::run::RunId;
 use loom_core::state::{ItemKind, ItemRef};
-use loom_run::dispatch::Template;
-use loom_run::dispatch::answers::{AnswerEntry, record};
 use support::stand_in::{ANSWER, StandIn};
 
 fn item() -> ItemRef {
@@ -43,17 +40,16 @@ fn brief(run: RunId, design: &str, plan: &str) -> Brief {
     }
 }
 
-fn ctx(run: RunId, work: Option<&Path>) -> DeciderContext {
-    ctx_with(run, work, brief(run, "docs/design.md", "docs/plan.md"))
+fn ctx(run: RunId) -> DeciderContext {
+    ctx_with(run, brief(run, "docs/design.md", "docs/plan.md"))
 }
 
-fn ctx_with(run: RunId, work: Option<&Path>, brief: Brief) -> DeciderContext {
+fn ctx_with(run: RunId, brief: Brief) -> DeciderContext {
     DeciderContext {
         brief: Some(brief),
         project: "p".into(),
         item: item(),
         run: Some(run),
-        work: work.map(Path::to_path_buf),
     }
 }
 
@@ -69,25 +65,22 @@ fn ask(kind: AskKind, document: Option<&str>) -> AskDecider {
     }
 }
 
-fn clone_with_check(answer: Option<&str>) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let status = Command::new("git")
-        .current_dir(dir.path())
-        .args(["init", "-q"])
-        .status()?;
-    assert!(status.success());
-    if let Some(answer) = answer {
-        let entry = AnswerEntry::now(Role::Refiner, Template::BuilderCheck, answer.into())?;
-        record(dir.path(), &entry)?;
+/// The document the call carries; the stand-in never reads it, only the builder-check answer.
+const DOCUMENT: &[u8] = b"# a design
+";
+
+fn call(builder_check: Option<&str>) -> ApprovalCall<'_> {
+    ApprovalCall {
+        document: DOCUMENT,
+        builder_check,
     }
-    Ok(dir)
 }
 
 // AC: TU-05.3
 #[tokio::test]
 async fn answers_every_question_with_the_constant() {
     let reply = StandIn::default()
-        .answer(&ask(AskKind::Question, None), &ctx(RunId::new(), None))
+        .answer(&ask(AskKind::Question, None), &ctx(RunId::new()))
         .await
         .expect("reply");
     assert_eq!(
@@ -101,11 +94,11 @@ async fn answers_every_question_with_the_constant() {
 
 #[tokio::test]
 async fn approves_a_design_when_nothing_important_is_left() {
-    let work = clone_with_check(Some("Fine. Nothing Important Left.")).expect("clone");
     let reply = StandIn::default()
         .approve(
             &ask(AskKind::Approval, Some("docs/design.md")),
-            &ctx(RunId::new(), Some(work.path())),
+            &ctx(RunId::new()),
+            &call(Some("Fine. Nothing Important Left.")),
         )
         .await
         .expect("reply");
@@ -115,12 +108,11 @@ async fn approves_a_design_when_nothing_important_is_left() {
 
 #[tokio::test]
 async fn returns_a_design_with_the_builders_questions() {
-    let work = clone_with_check(Some("Gaps:\nWhat about errors?\nWho owns the cache?\nok"))
-        .expect("clone");
     let reply = StandIn::default()
         .approve(
             &ask(AskKind::Approval, Some("docs/design.md")),
-            &ctx(RunId::new(), Some(work.path())),
+            &ctx(RunId::new()),
+            &call(Some("Gaps:\nWhat about errors?\nWho owns the cache?\nok")),
         )
         .await
         .expect("reply");
@@ -130,11 +122,11 @@ async fn returns_a_design_with_the_builders_questions() {
 
 #[tokio::test]
 async fn returns_a_design_without_a_builder_check() {
-    let work = clone_with_check(None).expect("clone");
     let reply = StandIn::default()
         .approve(
             &ask(AskKind::Approval, Some("docs/design.md")),
-            &ctx(RunId::new(), Some(work.path())),
+            &ctx(RunId::new()),
+            &call(None),
         )
         .await
         .expect("reply");
@@ -144,48 +136,50 @@ async fn returns_a_design_without_a_builder_check() {
 }
 
 #[tokio::test]
-async fn design_approval_without_a_clone_fails() {
-    let err = StandIn::default()
-        .approve(
-            &ask(AskKind::Approval, Some("docs/design.md")),
-            &ctx(RunId::new(), None),
-        )
-        .await
-        .expect_err("no work");
-    assert!(matches!(err, DeciderError::Failed(_)));
-}
-
-#[tokio::test]
 async fn approves_a_plan_only_after_the_runs_design() {
-    let work = clone_with_check(Some("nothing important left")).expect("clone");
+    let check = call(Some("nothing important left"));
     let decider = StandIn::default();
     let run = RunId::new();
     let plan = ask(AskKind::Approval, Some("docs/plan.md"));
     let design = ask(AskKind::Approval, Some("docs/design.md"));
-    let context = ctx(run, Some(work.path()));
+    let context = ctx(run);
 
-    let early = decider.approve(&plan, &context).await.expect("reply");
+    let early = decider
+        .approve(&plan, &context, &check)
+        .await
+        .expect("reply");
     assert_eq!(early.outcome, Outcome::Returned);
     assert_eq!(early.reasons.len(), 1);
 
     // another run's design approval does not count
-    let other = ctx(RunId::new(), Some(work.path()));
-    decider.approve(&design, &other).await.expect("reply");
-    let still = decider.approve(&plan, &context).await.expect("reply");
+    let other = ctx(RunId::new());
+    decider
+        .approve(&design, &other, &check)
+        .await
+        .expect("reply");
+    let still = decider
+        .approve(&plan, &context, &check)
+        .await
+        .expect("reply");
     assert_eq!(still.outcome, Outcome::Returned);
 
-    decider.approve(&design, &context).await.expect("reply");
-    let after = decider.approve(&plan, &context).await.expect("reply");
+    decider
+        .approve(&design, &context, &check)
+        .await
+        .expect("reply");
+    let after = decider
+        .approve(&plan, &context, &check)
+        .await
+        .expect("reply");
     assert_eq!(after.outcome, Outcome::Approved);
 }
 
 #[tokio::test]
 async fn a_design_named_like_a_planner_is_still_the_design() {
-    let work = clone_with_check(Some("nothing important left")).expect("clone");
+    let check = call(Some("nothing important left"));
     let run = RunId::new();
     let context = ctx_with(
         run,
-        Some(work.path()),
         brief(
             run,
             "docs/specs/stories/APP-4-meal-planner.md",
@@ -198,19 +192,25 @@ async fn a_design_named_like_a_planner_is_still_the_design() {
     );
     let plan = ask(AskKind::Approval, Some("docs/plans/APP-4-meal-planner.md"));
     let decider = StandIn::default();
-    let reply = decider.approve(&design, &context).await.expect("reply");
+    let reply = decider
+        .approve(&design, &context, &check)
+        .await
+        .expect("reply");
     assert_eq!(reply.outcome, Outcome::Approved);
-    let reply = decider.approve(&plan, &context).await.expect("reply");
+    let reply = decider
+        .approve(&plan, &context, &check)
+        .await
+        .expect("reply");
     assert_eq!(reply.outcome, Outcome::Approved);
 }
 
 #[tokio::test]
 async fn an_unknown_document_is_returned() {
-    let work = clone_with_check(Some("nothing important left")).expect("clone");
     let reply = StandIn::default()
         .approve(
             &ask(AskKind::Approval, Some("docs/other.md")),
-            &ctx(RunId::new(), Some(work.path())),
+            &ctx(RunId::new()),
+            &call(Some("nothing important left")),
         )
         .await
         .expect("reply");
@@ -228,7 +228,7 @@ async fn slicing_follows_the_plan_check() {
         epic: item(),
         plan_check_clean: true,
     };
-    let context = ctx(RunId::new(), None);
+    let context = ctx(RunId::new());
     assert_eq!(
         decider.review_slicing(&pr, &context).await.expect("v"),
         SlicingVerdict::Approved
@@ -243,7 +243,7 @@ async fn slicing_follows_the_plan_check() {
 #[tokio::test]
 async fn both_intakes_accept() {
     let decider = StandIn::default();
-    let context = ctx(RunId::new(), None);
+    let context = ctx(RunId::new());
     assert_eq!(
         decider.intake_epic(&item(), &context).await.expect("v"),
         IntakeVerdict::Accepted

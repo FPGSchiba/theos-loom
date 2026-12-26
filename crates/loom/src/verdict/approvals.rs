@@ -1,21 +1,23 @@
 //! R-v: the refiner's design and plan are approved, and not changed since.
 //!
-//! An approval holds when the decider approved the document and
-//! `git log <head>..HEAD -- <document>` is empty in the clone: nothing touched the document after
-//! the clone was at `head`, the commit of the call (T5, the git CLI).
-
-use std::path::Path;
+//! An approval is bound to the document's content (decision 0058, spec 10.5, H9): the decider
+//! approved bytes whose sha-256 Loom computed, and the approval holds while the document's blob at
+//! `HEAD` hashes to an approved hash. "Not changed since" follows from that: a change makes a new
+//! hash that no approval has. Only the approvals of this run and story are in the evidence
+//! ([`Evidence::from_calls`]). The builder-check answer and the dispatch counts are the worker's
+//! claims and no verdict here rests on them.
 
 use loom_core::kit::Brief;
-use loom_run::check::CheckError;
+use loom_run::check::{CheckError, RepoView, Rev};
 
 use super::evidence::{Approval, Evidence};
 use super::report::{Check, Finding};
+use crate::digest::sha256_hex;
 
 /// The findings about the approvals of the brief's design and plan.
 pub(super) fn findings(
     brief: &Brief,
-    work: &Path,
+    view: &dyn RepoView,
     evidence: &Evidence,
 ) -> Result<Vec<Finding>, CheckError> {
     let design = brief
@@ -30,7 +32,7 @@ pub(super) fn findings(
         .ok_or(CheckError::MissingField { field: "plan_path" })?;
     let mut out = Vec::new();
     for (name, path) in [("design", design), ("plan", plan)] {
-        if let Some(what) = missing(name, path, work, evidence) {
+        if let Some(what) = missing(name, path, view, evidence)? {
             out.push(Finding::new(Check::Approvals, what));
         }
     }
@@ -42,52 +44,32 @@ fn bare(path: &str) -> &str {
 }
 
 /// Why `path` has no valid approval; `None` when it has one.
-fn missing(name: &str, path: &str, work: &Path, evidence: &Evidence) -> Option<String> {
+fn missing(
+    name: &str,
+    path: &str,
+    view: &dyn RepoView,
+    evidence: &Evidence,
+) -> Result<Option<String>, CheckError> {
     let mine: Vec<&Approval> = evidence
         .approvals
         .iter()
         .filter(|a| bare(&a.document) == bare(path))
         .collect();
     if mine.is_empty() {
-        return Some(format!(
+        return Ok(Some(format!(
             "the {name} {path} is not approved: ask the decider for approval of it"
-        ));
+        )));
     }
-    let mut changed = false;
-    for approval in mine {
-        match changed_since(work, &approval.head, bare(path)) {
-            Some(false) => return None,
-            Some(true) => changed = true,
-            None => {}
-        }
+    let Some(blob) = view.blob_at(Rev::Head, bare(path))? else {
+        return Ok(Some(format!(
+            "the {name} {path} is not committed, so no approval of it holds"
+        )));
+    };
+    let hash = sha256_hex(&blob);
+    if mine.iter().any(|a| a.sha256 == hash) {
+        return Ok(None);
     }
-    Some(if changed {
-        format!("the {name} {path} changed after its approval: ask the decider for approval again")
-    } else {
-        format!(
-            "the approval of the {name} {path} records no head commit the clone has: \
-             ask the decider for approval again"
-        )
-    })
-}
-
-/// Whether `document` has a commit since `head`; `None` when git cannot tell (no such `head`).
-fn changed_since(work: &Path, head: &str, document: &str) -> Option<bool> {
-    if head.is_empty() || head.starts_with('-') {
-        return None;
-    }
-    let range = format!("{head}..HEAD");
-    let out = loom_run::clone_git::run(
-        work,
-        &[
-            "log".as_ref(),
-            "--format=%H".as_ref(),
-            range.as_ref(),
-            "--".as_ref(),
-            document.as_ref(),
-        ],
-    )
-    .ok()
-    .filter(|out| out.ok)?;
-    Some(!out.stdout.trim().is_empty())
+    Ok(Some(format!(
+        "the {name} {path} changed after its approval: ask the decider for approval again"
+    )))
 }
