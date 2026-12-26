@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use crate::config::{RunConfig, RunSpec};
 use crate::git::{self, GitError};
+use crate::git_auth::{AuthError, GitAuth};
 use crate::ident::short_hash;
 use crate::remove::remove_tree;
 use crate::worker_clone::UnstartedClone;
@@ -28,6 +29,12 @@ pub enum WorkspaceError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The token variable of the repository is not set; only its name is said.
+    #[error("the token variable `{var}` is not set")]
+    MissingToken {
+        /// The variable's name.
+        var: String,
+    },
     /// A directory could not be created or removed.
     #[error("{what} {path}: {source}")]
     Io {
@@ -45,6 +52,15 @@ pub enum WorkspaceError {
     /// A repository URL that git would read as an option.
     #[error("invalid repository url {0:?}")]
     BadUrl(String),
+}
+
+impl From<AuthError> for WorkspaceError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::MissingToken { var } => Self::MissingToken { var },
+            AuthError::Git(e) => Self::Git(e),
+        }
+    }
 }
 
 /// `<data_dir>/runs`, where every run's directory lives: the runs root the guard refuses
@@ -88,6 +104,8 @@ impl Workspace {
     ///
     /// The story branch is created from `origin/<default_branch>` when it does not exist yet.
     /// `origin` of the clone points at `spec.repo_url`, so a push goes to the real repository.
+    /// `auth` signs the mirror's fetches in to it; neither the mirror nor the clone keeps anything of
+    /// it.
     ///
     /// # Errors
     /// [`WorkspaceError`] when a git command or a directory operation fails; a half-made run
@@ -96,6 +114,7 @@ impl Workspace {
         config: &RunConfig,
         run: RunId,
         spec: &RunSpec,
+        auth: &GitAuth,
     ) -> Result<UnstartedClone, WorkspaceError> {
         if spec.repo_url.is_empty() || spec.repo_url.starts_with('-') {
             return Err(WorkspaceError::BadUrl(spec.repo_url.clone()));
@@ -109,7 +128,7 @@ impl Workspace {
         let run_dir = run_dir(config, run);
         let work = run_dir.join("work");
 
-        match clone_for_run(&mirror, &run_dir, work, spec).await {
+        match clone_for_run(&mirror, &run_dir, work, spec, auth).await {
             Ok(clone) => Ok(clone),
             Err(error) => {
                 if let Err(cleanup) = remove_tree(&run_dir).await {
@@ -203,6 +222,7 @@ async fn clone_for_run(
     run_dir: &Path,
     work: PathBuf,
     spec: &RunSpec,
+    auth: &GitAuth,
 ) -> Result<UnstartedClone, WorkspaceError> {
     let parent = mirror.parent().unwrap_or(mirror);
     for dir in [parent, run_dir] {
@@ -218,7 +238,7 @@ async fn clone_for_run(
     let clone = {
         // The fetch changes the mirror and the clone reads it: hold the lock for both.
         let _guard = locks::lock(mirror).await;
-        refresh_mirror(mirror, url, git::FETCH_LIMIT, git::CLONE_LIMIT).await?;
+        refresh_mirror(mirror, url, auth, git::FETCH_LIMIT, git::CLONE_LIMIT).await?;
         UnstartedClone::clone_from(mirror, run_dir, work).await?
     };
     let origin_branch = format!("refs/remotes/origin/{}", spec.story_branch);
@@ -249,19 +269,22 @@ async fn clone_for_run(
 async fn refresh_mirror(
     mirror: &Path,
     url: &OsStr,
+    auth: &GitAuth,
     fetch_limit: Duration,
     clone_limit: Duration,
 ) -> Result<(), WorkspaceError> {
     if mirror.exists() {
-        match fetch_mirror(mirror, fetch_limit).await {
+        match fetch_mirror(mirror, auth, fetch_limit).await {
             Ok(()) => return Ok(()),
+            // The mirror is fine; a first clone would lack the token too.
+            Err(error @ WorkspaceError::MissingToken { .. }) => return Err(error),
             Err(error) => {
                 tracing::warn!(%error, mirror = %mirror.display(), "the fetch failed; cloning the mirror afresh");
                 drop_mirror(mirror).await?;
             }
         }
     }
-    create_mirror(mirror, url, clone_limit).await
+    create_mirror(mirror, url, auth, clone_limit).await
 }
 
 /// Every object a mirror takes from its remote is checked (spec P05 §10.10 H4), on the fetch and
@@ -269,8 +292,12 @@ async fn refresh_mirror(
 /// the same transport and the same check.
 const FSCK: &str = "fetch.fsckObjects=true";
 
-/// Fetches `mirror`, bounded by git's low-speed limits and `limit` ([`git::run_network`]).
-async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceError> {
+/// Fetches `mirror`, bounded by git's low-speed limits and `limit` ([`GitAuth::network`]).
+async fn fetch_mirror(
+    mirror: &Path,
+    auth: &GitAuth,
+    limit: Duration,
+) -> Result<(), WorkspaceError> {
     // Run outside the mirror (`--git-dir`), so no process of the fetch has it as its working
     // directory and it can be dropped even while a killed fetch's helper still winds down.
     let args = [
@@ -282,7 +309,7 @@ async fn fetch_mirror(mirror: &Path, limit: Duration) -> Result<(), WorkspaceErr
         "--prune".as_ref(),
         "--quiet".as_ref(),
     ];
-    git::run_network(None, &args, limit).await?;
+    auth.network(None, &args, limit).await?;
     Ok(())
 }
 
@@ -335,8 +362,13 @@ async fn remove_dead(mirror: &Path) {
 
 /// Clones the mirror beside its final path and renames it, so a cancelled, crashed or timed-out
 /// first clone never leaves a half mirror that later runs would take for a good one. The clone
-/// is bounded by git's low-speed limits and `limit` ([`git::run_network`]).
-async fn create_mirror(mirror: &Path, url: &OsStr, limit: Duration) -> Result<(), WorkspaceError> {
+/// is bounded by git's low-speed limits and `limit` ([`GitAuth::network`]).
+async fn create_mirror(
+    mirror: &Path,
+    url: &OsStr,
+    auth: &GitAuth,
+    limit: Duration,
+) -> Result<(), WorkspaceError> {
     let mut name = mirror.as_os_str().to_owned();
     name.push(".partial");
     let partial = PathBuf::from(name);
@@ -355,7 +387,7 @@ async fn create_mirror(mirror: &Path, url: &OsStr, limit: Duration) -> Result<()
         url,
         partial.as_os_str(),
     ];
-    if let Err(error) = git::run_network(None, &args, limit).await {
+    if let Err(error) = auth.network(None, &args, limit).await {
         // Best effort: the error that matters is the clone's. A partial left here is removed
         // by the next first clone.
         let _ = remove_dir(&partial).await;
@@ -417,9 +449,14 @@ mod tests {
             ],
         );
         let mirror = tmp.path().join("mirror.git");
-        create_mirror(&mirror, repo.as_os_str(), git::CLONE_LIMIT)
-            .await
-            .expect("mirror");
+        create_mirror(
+            &mirror,
+            repo.as_os_str(),
+            &GitAuth::ambient(),
+            git::CLONE_LIMIT,
+        )
+        .await
+        .expect("mirror");
         // A server that accepts the connection and never answers.
         let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = silent.local_addr().expect("addr").port();
@@ -431,7 +468,7 @@ mod tests {
 
         let fetched = tokio::time::timeout(
             Duration::from_secs(30),
-            refresh_mirror(&mirror, OsStr::new(&url), limit, limit),
+            refresh_mirror(&mirror, OsStr::new(&url), &GitAuth::ambient(), limit, limit),
         )
         .await
         .expect("the fetch and the fresh clone end within their limits");
@@ -463,7 +500,12 @@ mod tests {
 
         let created = tokio::time::timeout(
             Duration::from_secs(30),
-            create_mirror(&mirror, OsStr::new(&url), Duration::from_secs(2)),
+            create_mirror(
+                &mirror,
+                OsStr::new(&url),
+                &GitAuth::ambient(),
+                Duration::from_secs(2),
+            ),
         )
         .await
         .expect("the clone ends within its limit");

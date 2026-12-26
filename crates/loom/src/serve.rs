@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::audit_task::{AuditTask, AuditTaskError};
 use crate::cli::ServeArgs;
 use crate::config::{Config, ConfigError};
-use crate::driver::{Capturing, Driver, RunCapturer, Settings};
+use crate::driver::{Capturing, Driver, RepoAuth, RunCapturer, Settings};
 use crate::facts::Stores;
 use crate::gate_config::GateConfig;
 use crate::gate_deps::{DATABASE_URL_VAR, Deps};
@@ -358,6 +358,8 @@ struct DriverParts<'a, L> {
     capturer: Arc<dyn RunCapturer>,
     settings: Settings,
     prices: Option<PriceBook>,
+    /// How to sign in to the planning repo.
+    planning_auth: GitAuth,
 }
 
 /// The run driver of the steps.
@@ -381,7 +383,11 @@ fn driver_of<L: Launcher + 'static>(
             component_remote.clone(),
         ),
     )
-    .with_settings(parts.settings);
+    .with_settings(parts.settings)
+    .with_git_auth(RepoAuth {
+        planning: parts.planning_auth,
+        components: GitAuth::with_token_var(config.env.github_token.as_str()),
+    });
     if let Some(prices) = parts.prices {
         driver = driver.with_prices(prices);
     }
@@ -436,6 +442,7 @@ where
             capturer,
             settings: driver_settings,
             prices,
+            planning_auth: git_auth.clone(),
         },
     );
     let deps = StepDeps {

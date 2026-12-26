@@ -14,6 +14,7 @@ use std::time::Duration;
 use loom_core::run::{RawStreamStore, RunId, StreamKind};
 use loom_run::config::KitRef;
 use loom_run::git::{self, Bound, Caps, GitError, Input};
+use loom_run::git_auth::GitAuth;
 use loom_run::launcher::LocalLauncher;
 use loom_run::runner::Runner;
 use loom_run::workspace::Workspace;
@@ -198,7 +199,7 @@ async fn only_an_unstarted_clone_runs_git_in_the_runs_root() {
     };
     let spec = spec(&repo, "story/ED-12", kit);
 
-    let clone = Workspace::prepare(&config(&data), RunId::new(), &spec)
+    let clone = Workspace::prepare(&config(&data), RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("the runs' own clone is made past the guard");
 

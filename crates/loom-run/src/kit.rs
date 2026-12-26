@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::config::{KitRef, RunConfig};
 use crate::git::{self, GitError};
+use crate::git_auth::{AuthError, GitAuth};
 use crate::ident::short_hash;
 use crate::locks;
 use crate::remove::remove_tree;
@@ -36,6 +37,12 @@ pub enum KitError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The token variable of the repository is not set; only its name is said.
+    #[error("the token variable `{var}` is not set")]
+    MissingToken {
+        /// The variable's name.
+        var: String,
+    },
     /// A file operation failed.
     #[error("{what} {path}: {source}")]
     Io {
@@ -72,6 +79,15 @@ pub enum KitError {
     },
 }
 
+impl From<AuthError> for KitError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::MissingToken { var } => Self::MissingToken { var },
+            AuthError::Git(e) => Self::Git(e),
+        }
+    }
+}
+
 /// A checkout of the kit.
 #[derive(Debug, Clone)]
 pub struct Kit {
@@ -84,7 +100,11 @@ impl Kit {
     ///
     /// # Errors
     /// [`KitError`] for a bad version, a failed git command or a failed file operation.
-    pub async fn prepare(config: &RunConfig, kit: &KitRef) -> Result<Self, KitError> {
+    pub async fn prepare(
+        config: &RunConfig,
+        kit: &KitRef,
+        auth: &GitAuth,
+    ) -> Result<Self, KitError> {
         let version = &kit.version;
         let single_component = matches!(
             Path::new(version).components().collect::<Vec<_>>()[..],
@@ -122,7 +142,7 @@ impl Kit {
         if partial.exists() {
             remove_dir(&partial).await?;
         }
-        clone_partial(&kit.repository, version, &partial, git::CLONE_LIMIT).await?;
+        clone_partial(&kit.repository, version, &partial, auth, git::CLONE_LIMIT).await?;
         let manifest_version = match checked_version(&partial, version) {
             Ok(found) => found,
             Err(error) => {
@@ -193,11 +213,12 @@ pub(crate) async fn partials(config: &RunConfig) -> Result<Vec<PathBuf>, Workspa
 }
 
 /// Clones `version` of `repository` (`--depth 1`) into `partial`, bounded by git's low-speed
-/// limits and `limit` ([`git::run_network`]); on any failure the partial checkout is removed.
+/// limits and `limit` ([`GitAuth::network`]); on any failure the partial checkout is removed.
 async fn clone_partial(
     repository: &str,
     version: &str,
     partial: &Path,
+    auth: &GitAuth,
     limit: Duration,
 ) -> Result<(), KitError> {
     let args = [
@@ -211,7 +232,7 @@ async fn clone_partial(
         OsStr::new(repository),
         partial.as_os_str(),
     ];
-    if let Err(error) = git::run_network(None, &args, limit).await {
+    if let Err(error) = auth.network(None, &args, limit).await {
         // Best effort: the error that matters is the clone's.
         let _ = remove_dir(partial).await;
         return Err(error.into());
@@ -310,7 +331,7 @@ mod tests {
             repository: source.display().to_string(),
             version: pinned.to_owned(),
         };
-        let result = Kit::prepare(&config, &kit).await;
+        let result = Kit::prepare(&config, &kit, &GitAuth::ambient()).await;
         if let Ok(kit) = &result {
             // The checkout is read-only; make it deletable for the temp dir.
             let _ = crate::remove::remove_tree(kit.path()).await;
@@ -360,7 +381,13 @@ mod tests {
 
         let cloned = tokio::time::timeout(
             Duration::from_secs(30),
-            clone_partial(&url, "v1", &partial, Duration::from_secs(2)),
+            clone_partial(
+                &url,
+                "v1",
+                &partial,
+                &GitAuth::ambient(),
+                Duration::from_secs(2),
+            ),
         )
         .await
         .expect("the clone ends within its limit");

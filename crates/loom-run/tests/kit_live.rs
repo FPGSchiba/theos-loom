@@ -30,6 +30,7 @@ use loom_plan::brief::for_story;
 use loom_run::caps::Caps;
 use loom_run::config::{KitRef, Mount, RunConfig, RunSpec};
 use loom_run::dispatch::{self, Template};
+use loom_run::git_auth::GitAuth;
 use loom_run::kit::Kit;
 use loom_run::launcher::PodmanLauncher;
 use loom_run::runner::Runner;
@@ -333,7 +334,7 @@ async fn run_live(
     handle.join().await;
     db.drop_db().await.expect("drop the test database");
 
-    let kit_version = Kit::prepare(&config, &kit)
+    let kit_version = Kit::prepare(&config, &kit, &GitAuth::ambient())
         .await
         .expect("the pinned kit is prepared")
         .manifest_version()

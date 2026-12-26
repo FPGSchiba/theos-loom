@@ -46,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use loom_gate::repo::RepoId;
 
+use crate::git_auth::GitAuth;
 use crate::inspect::{InspectError, InspectRepo};
 use crate::verdict::{BranchPrs, Check, Finding, Report};
 use events::Recorded;
@@ -136,6 +137,36 @@ pub enum DriverError {
     Verdict(#[from] CheckError),
 }
 
+/// How the host signs in to the repositories the runs' clones are made from (umbrella §3.2: the
+/// planning repo with the planning token, every other with the workers' token).
+#[derive(Debug, Clone)]
+pub struct RepoAuth {
+    /// The planning repo, which a slicer's clone is made from. Its token never reaches a worker.
+    pub planning: GitAuth,
+    /// The component repositories, and the kit's.
+    pub components: GitAuth,
+}
+
+impl RepoAuth {
+    /// The machine's own credentials for every repository.
+    #[must_use]
+    pub fn ambient() -> Self {
+        Self {
+            planning: GitAuth::ambient(),
+            components: GitAuth::ambient(),
+        }
+    }
+
+    /// How to sign in to the repository a run of `role` works in.
+    #[must_use]
+    pub fn of(&self, role: Role) -> &GitAuth {
+        match role {
+            Role::Slicer => &self.planning,
+            Role::Refiner | Role::Implementer => &self.components,
+        }
+    }
+}
+
 /// Runs worker runs.
 ///
 /// [`Driver::run`] must be awaited to its end: a dropped future leaves the run's socket task and
@@ -150,6 +181,7 @@ pub struct Driver<L, S> {
     pr: Arc<dyn BranchPrs>,
     settings: Settings,
     capturing: Capturing,
+    auth: RepoAuth,
     /// The captures of the runs whose finish is not done.
     captured: Mutex<HashMap<RunId, Captured>>,
     /// Cancelled when the server stops: every run ends with it.
@@ -183,6 +215,7 @@ where
             pr,
             settings: Settings::default(),
             capturing,
+            auth: RepoAuth::ambient(),
             captured: Mutex::new(HashMap::new()),
             stopping: CancellationToken::new(),
         }
@@ -200,6 +233,13 @@ where
     #[must_use]
     pub fn with_settings(mut self, settings: Settings) -> Self {
         self.settings = settings;
+        self
+    }
+
+    /// Signs in to the runs' repositories with `auth` instead of the machine's own credentials.
+    #[must_use]
+    pub fn with_git_auth(mut self, auth: RepoAuth) -> Self {
+        self.auth = auth;
         self
     }
 
@@ -236,7 +276,9 @@ where
             recorded,
             state: Mutex::new(State::default()),
             started: Mutex::new(started),
+            kit_auth: self.auth.components.clone(),
         });
+        let repo_auth = self.auth.of(shared.plan.role).clone();
         // The runner removes the run directory when the run ends, before the capture could read
         // the clone: it keeps it, and this driver removes it once the run is captured (unless
         // `keep_run_dirs`).
@@ -246,7 +288,8 @@ where
             inner: Arc::clone(&self.launcher),
             shared: Arc::clone(&shared),
         };
-        let runner = Runner::new(config, launcher, self.raw.clone(), self.prices.clone());
+        let runner = Runner::new(config, launcher, self.raw.clone(), self.prices.clone())
+            .with_git_auth(repo_auth, self.auth.components.clone());
         let (handle, rx) = runner.start(spec)?;
         let run = handle.id;
         let stored = tokio::spawn(events::store(self.runs.clone(), run, rx, watching));
@@ -522,5 +565,26 @@ async fn cleanup(state: State) {
             tracing::warn!(socket = %socket.display(), "cannot remove the decider socket: {e}");
         }
         plan_copy::discard(&dir.join("plan"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Umbrella 3.2: the planning token reads the planning repo and nothing else.
+    #[test]
+    fn a_slicer_s_repository_is_read_with_the_planning_token_and_every_other_with_the_workers() {
+        let auth = RepoAuth {
+            planning: GitAuth::with_token_var("PLANNING"),
+            components: GitAuth::with_token_var("WORKERS"),
+        };
+        for (role, var) in [
+            (Role::Slicer, "PLANNING"),
+            (Role::Refiner, "WORKERS"),
+            (Role::Implementer, "WORKERS"),
+        ] {
+            assert!(format!("{:?}", auth.of(role)).contains(var), "{role}");
+        }
     }
 }

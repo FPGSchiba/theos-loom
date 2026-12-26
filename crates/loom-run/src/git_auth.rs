@@ -3,16 +3,18 @@
 //!
 //! A token is never an argument (an argument shows in `ps` and in error messages): [`GitAuth`] hands
 //! git a credential helper through `GIT_CONFIG_*` that reads the token from a variable of git's
-//! environment, and scrubs the token from what git says. The poller, the state sync, the server's
-//! clones and the steps' pushes all go through it.
+//! environment, and scrubs the token from what git says. The runs' mirrors and kits, and in `loom` the
+//! poller, the state sync, the server's clones and the steps' pushes all go through it. Nothing of a
+//! token is written into a clone's configuration.
 
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use loom_run::git::{self, GitError};
 use thiserror::Error;
+
+use crate::git::{self, GitError};
 
 /// A network git command that did not run or did not succeed.
 #[derive(Debug, Error)]
@@ -93,7 +95,7 @@ impl GitAuth {
         let token = (self.source)(var)
             .filter(|t| !t.is_empty())
             .ok_or_else(|| AuthError::MissingToken { var: var.clone() })?;
-        // Git inherits no `GIT_CONFIG_*` from Loom (`loom_run::git`'s environment allowlist, spec
+        // Git inherits no `GIT_CONFIG_*` from Loom (`crate::git`'s environment allowlist, spec
         // H7), so these are the only entries: the first clears any helper the host configures,
         // the second reads the token.
         let env = vec![

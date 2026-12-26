@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{RunConfig, RunSpec};
+use crate::git_auth::GitAuth;
 use crate::launcher::Launcher;
 use crate::prices::PriceBook;
 
@@ -43,6 +44,8 @@ pub struct Runner<L, S> {
     store: Arc<S>,
     prices: Option<Arc<PriceBook>>,
     limits: PreludeLimits,
+    repo_auth: GitAuth,
+    kit_auth: GitAuth,
 }
 
 /// How long the commands before the run may take: a hung `claude update` must not hold the run
@@ -85,7 +88,18 @@ where
             store: Arc::new(store),
             prices: prices.map(Arc::new),
             limits: PreludeLimits::default(),
+            repo_auth: GitAuth::ambient(),
+            kit_auth: GitAuth::ambient(),
         }
+    }
+
+    /// Signs in to the runs' repository with `repo` and to the kit's with `kit`, instead of the
+    /// machine's own credentials, when it fetches them on the host.
+    #[must_use]
+    pub fn with_git_auth(mut self, repo: GitAuth, kit: GitAuth) -> Self {
+        self.repo_auth = repo;
+        self.kit_auth = kit;
+        self
     }
 
     /// Replaces the [`PreludeLimits`]; the defaults suit real runs, tests use shorter ones.

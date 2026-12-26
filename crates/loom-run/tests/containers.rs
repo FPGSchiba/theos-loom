@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use lines::fake_line;
 use loom_core::run::{RunEvent, RunId, StopCause};
+use loom_run::git_auth::GitAuth;
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, PodmanLauncher};
 use loom_run::workspace::Workspace;
 use podman::{assert_nothing_left, containers, launcher, podman, podman_config};
@@ -130,9 +131,14 @@ async fn a_podman_that_is_not_rootless_is_refused() {
         version: "main".to_owned(),
     };
     let run = RunId::new();
-    let workspace = Workspace::prepare(&config, run, &support::spec(&repo, "story/x", kit))
-        .await
-        .expect("the clone");
+    let workspace = Workspace::prepare(
+        &config,
+        run,
+        &support::spec(&repo, "story/x", kit),
+        &GitAuth::ambient(),
+    )
+    .await
+    .expect("the clone");
     let ctx = LaunchContext {
         run,
         workspace,

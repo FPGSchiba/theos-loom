@@ -14,6 +14,7 @@ use loom_core::run::RunId;
 use loom_run::WorkerClone;
 use loom_run::capture::{CaptureError, CaptureLimits, CaptureSpec, Capturer, LocalCapturer};
 use loom_run::config::{KitRef, RunConfig, RunSpec};
+use loom_run::git_auth::GitAuth;
 use loom_run::workspace::Workspace;
 
 /// Runs git in `dir` with a fixed identity; its trimmed stdout.
@@ -75,7 +76,7 @@ impl World {
             mounts: Vec::new(),
         };
         let run = RunId::new();
-        let clone = Workspace::prepare(&config, run, &spec)
+        let clone = Workspace::prepare(&config, run, &spec, &GitAuth::ambient())
             .await
             .expect("the clone");
         // The setup before the start goes through the clone's own git.

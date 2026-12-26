@@ -19,7 +19,6 @@ pub mod facts;
 pub mod gate_config;
 pub mod gate_deps;
 pub mod gate_target;
-pub mod git_auth;
 mod git_locks;
 pub mod github;
 pub mod inspect;
@@ -34,3 +33,5 @@ pub mod state_sync;
 pub mod step;
 pub mod verdict;
 mod whole_clone;
+
+pub use loom_run::git_auth;

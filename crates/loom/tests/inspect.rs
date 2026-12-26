@@ -345,7 +345,7 @@ async fn captured_run(tmp: &Path) -> (PathBuf, String, Capture, String) {
         mounts: Vec::new(),
     };
     let run = RunId::new();
-    let clone = Workspace::prepare(&config, run, &spec)
+    let clone = Workspace::prepare(&config, run, &spec, &GitAuth::ambient())
         .await
         .expect("the clone");
     let base = clone.git(&["rev-parse", "HEAD"]).await.expect("the base");

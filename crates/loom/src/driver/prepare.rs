@@ -30,6 +30,7 @@ use super::plan_copy;
 use super::spec::{Layout, Settings, prompt};
 use super::{RunPlan, StartHook};
 use crate::decider_socket::{RunSocket, serve_run};
+use crate::git_auth::GitAuth;
 use crate::poll::hash::content_hash;
 
 /// A step of the preparation failed; the run ends as failed with this as its reason.
@@ -71,6 +72,8 @@ pub(super) struct Shared {
     pub state: Mutex<State>,
     /// Runs once the run's files are ready, before its record is written.
     pub started: Mutex<Option<StartHook>>,
+    /// How to sign in to the kit's repository.
+    pub kit_auth: GitAuth,
 }
 
 impl Shared {
@@ -103,7 +106,7 @@ impl Shared {
             .await
             .map_err(at("cannot read the clone's HEAD"))?;
         self.note(|s| s.base = Some(base_commit.clone()));
-        let kit = Kit::prepare(&self.config, &self.plan.kit)
+        let kit = Kit::prepare(&self.config, &self.plan.kit, &self.kit_auth)
             .await
             .map_err(at("cannot prepare the kit"))?;
         self.serve(&ctx, &layout, &brief)?;

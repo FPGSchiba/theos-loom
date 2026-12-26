@@ -12,6 +12,7 @@ pub mod decider_log;
 pub mod dispatch;
 pub mod egress;
 pub mod git;
+pub mod git_auth;
 mod git_env;
 pub mod hook;
 mod ident;

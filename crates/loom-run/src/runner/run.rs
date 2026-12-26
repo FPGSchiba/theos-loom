@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::chunks::ChunkWriter;
 use crate::config::{RunConfig, RunSpec, SpecError};
 use crate::deadline::sleep_until_some;
+use crate::git_auth::GitAuth;
 use crate::kit::{Kit, KitError};
 use crate::launcher::{LaunchContext, LaunchError, Launcher, Session};
 use crate::prices::PriceBook;
@@ -59,6 +60,9 @@ pub(super) struct Run<L, S: RawStreamStore> {
     /// stop or a half-made start to abort.
     pub(super) launching: bool,
     limits: PreludeLimits,
+    /// How to sign in to the run's repository, and to the kit's.
+    repo_auth: GitAuth,
+    kit_auth: GitAuth,
     /// The tasks reading the CLI's stdout and stderr.
     pub(super) pumps: Vec<JoinHandle<()>>,
     /// Stops the pumps when the CLI's output does not end by itself.
@@ -86,6 +90,8 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             session: None,
             launching: false,
             limits: runner.limits,
+            repo_auth: runner.repo_auth.clone(),
+            kit_auth: runner.kit_auth.clone(),
             pumps: Vec::new(),
             pump_stop: CancellationToken::new(),
             ledger: UsageLedger::default(),
@@ -126,8 +132,9 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
 
     async fn try_steps(&mut self) -> Result<StopCause, StepError> {
         self.spec.validate(&self.config)?;
-        let workspace = Workspace::prepare(&self.config, self.id, &self.spec).await?;
-        let kit = Kit::prepare(&self.config, &self.spec.kit).await?;
+        let workspace =
+            Workspace::prepare(&self.config, self.id, &self.spec, &self.repo_auth).await?;
+        let kit = Kit::prepare(&self.config, &self.spec.kit, &self.kit_auth).await?;
         self.emit(RunEvent::Kit {
             repository: self.spec.kit.repository.clone(),
             version: self.spec.kit.version.clone(),

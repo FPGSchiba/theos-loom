@@ -6,6 +6,7 @@ use std::path::Path;
 
 use loom_core::run::RunId;
 use loom_run::config::KitRef;
+use loom_run::git_auth::GitAuth;
 use loom_run::kit::Kit;
 use loom_run::workspace::Workspace;
 use support::{commit_files, config, git, make_repo, plugin_json, spec};
@@ -27,9 +28,10 @@ async fn two_runs_of_one_story_get_two_clones() {
     let config = config(&tmp.path().join("data"));
     let spec = spec(&repo, "story/ED-12", kit_ref(&repo, "v1"));
 
+    let auth = GitAuth::ambient();
     let (one, two) = tokio::join!(
-        Workspace::prepare(&config, RunId::new(), &spec),
-        Workspace::prepare(&config, RunId::new(), &spec)
+        Workspace::prepare(&config, RunId::new(), &spec, &auth),
+        Workspace::prepare(&config, RunId::new(), &spec, &auth)
     );
     let (one, two) = (one.expect("first clone"), two.expect("second clone"));
 
@@ -55,7 +57,7 @@ async fn a_clone_shares_no_object_file_with_the_mirror() {
     let config = config(&data);
     let spec = spec(&repo, "story/x", kit_ref(&repo, "v1"));
 
-    let ws = Workspace::prepare(&config, RunId::new(), &spec)
+    let ws = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("prepare");
 
@@ -121,7 +123,7 @@ async fn a_missing_story_branch_starts_from_the_default_branch() {
     let config = config(&tmp.path().join("data"));
     let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
 
-    let ws = Workspace::prepare(&config, RunId::new(), &spec)
+    let ws = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("prepare");
 
@@ -147,7 +149,7 @@ async fn an_existing_story_branch_is_checked_out_with_its_commits() {
     let config = config(&tmp.path().join("data"));
     let spec = spec(&repo, "story/ED-12", kit_ref(&repo, "v1"));
 
-    let ws = Workspace::prepare(&config, RunId::new(), &spec)
+    let ws = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("prepare");
 
@@ -161,13 +163,13 @@ async fn a_later_run_sees_what_was_pushed_since() {
     make_repo(&repo, &[("a.txt", "a")]);
     let config = config(&tmp.path().join("data"));
     let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
-    let first = Workspace::prepare(&config, RunId::new(), &spec)
+    let first = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("first");
     drop(first);
 
     commit_files(&repo, &[("b.txt", "b")], "later");
-    let second = Workspace::prepare(&config, RunId::new(), &spec)
+    let second = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("second");
 
@@ -182,7 +184,7 @@ async fn remove_deletes_the_run_dir() {
     let config = config(&tmp.path().join("data"));
     let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
     let run = RunId::new();
-    let ws = Workspace::prepare(&config, run, &spec)
+    let ws = Workspace::prepare(&config, run, &spec, &GitAuth::ambient())
         .await
         .expect("prepare");
     let work = ws.path().to_owned();
@@ -205,7 +207,7 @@ async fn a_failing_git_command_names_the_command_and_stderr() {
         kit_ref(tmp.path(), "v1"),
     );
 
-    let err = Workspace::prepare(&config, RunId::new(), &spec)
+    let err = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect_err("fails");
 
@@ -231,10 +233,10 @@ async fn the_kit_is_checked_out_at_its_pinned_version() {
     make_kit_repo(&kit_src);
     let config = config(&tmp.path().join("data"));
 
-    let v1 = Kit::prepare(&config, &kit_ref(&kit_src, "v1"))
+    let v1 = Kit::prepare(&config, &kit_ref(&kit_src, "v1"), &GitAuth::ambient())
         .await
         .expect("v1");
-    let v2 = Kit::prepare(&config, &kit_ref(&kit_src, "v2"))
+    let v2 = Kit::prepare(&config, &kit_ref(&kit_src, "v2"), &GitAuth::ambient())
         .await
         .expect("v2");
 
@@ -256,12 +258,15 @@ async fn a_kit_version_is_cloned_once() {
     let config = config(&tmp.path().join("data"));
     let reference = kit_ref(&kit_src, "v1");
 
-    let first = Kit::prepare(&config, &reference).await.expect("first");
+    let first = Kit::prepare(&config, &reference, &GitAuth::ambient())
+        .await
+        .expect("first");
     // With the source gone, only an existing checkout can satisfy the next calls.
     std::fs::remove_dir_all(&kit_src).expect("remove source");
+    let auth = GitAuth::ambient();
     let (a, b) = tokio::join!(
-        Kit::prepare(&config, &reference),
-        Kit::prepare(&config, &reference)
+        Kit::prepare(&config, &reference, &auth),
+        Kit::prepare(&config, &reference, &auth)
     );
 
     assert_eq!(a.expect("a").path(), first.path());
@@ -275,7 +280,7 @@ async fn the_kit_files_are_read_only() {
     make_kit_repo(&kit_src);
     let config = config(&tmp.path().join("data"));
 
-    let kit = Kit::prepare(&config, &kit_ref(&kit_src, "v1"))
+    let kit = Kit::prepare(&config, &kit_ref(&kit_src, "v1"), &GitAuth::ambient())
         .await
         .expect("prepare");
 
@@ -299,7 +304,9 @@ async fn a_kit_version_that_is_a_path_or_an_option_is_refused() {
             version: version.to_owned(),
         };
         assert!(
-            Kit::prepare(&config, &reference).await.is_err(),
+            Kit::prepare(&config, &reference, &GitAuth::ambient())
+                .await
+                .is_err(),
             "{version:?}"
         );
     }
@@ -321,7 +328,7 @@ async fn a_stale_partial_mirror_does_not_break_the_first_prepare() {
     std::fs::create_dir_all(&partial).expect("partial dir");
     std::fs::write(partial.join("garbage"), "not a repository").expect("garbage");
 
-    let ws = Workspace::prepare(&config, RunId::new(), &spec)
+    let ws = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("prepare");
 
@@ -338,7 +345,7 @@ async fn a_mirror_with_stale_lock_files_is_cloned_afresh() {
     git(&repo, &["branch", "gone"]);
     let config = config(&tmp.path().join("data"));
     let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
-    let first = Workspace::prepare(&config, RunId::new(), &spec)
+    let first = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("first");
     drop(first);
@@ -358,7 +365,7 @@ async fn a_mirror_with_stale_lock_files_is_cloned_afresh() {
     commit_files(&repo, &[("b.txt", "b")], "later");
     git(&repo, &["branch", "-D", "gone"]);
 
-    let second = Workspace::prepare(&config, RunId::new(), &spec)
+    let second = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("the next prepare still works");
 
@@ -380,14 +387,14 @@ async fn a_story_branch_or_url_that_looks_like_an_option_is_refused() {
 
     let bad_branch = spec(&repo, "-x", kit_ref(&repo, "v1"));
     assert!(
-        Workspace::prepare(&config, RunId::new(), &bad_branch)
+        Workspace::prepare(&config, RunId::new(), &bad_branch, &GitAuth::ambient())
             .await
             .is_err()
     );
     let mut bad_url = spec(&repo, "story/x", kit_ref(&repo, "v1"));
     bad_url.repo_url = "--upload-pack=x".to_owned();
     assert!(
-        Workspace::prepare(&config, RunId::new(), &bad_url)
+        Workspace::prepare(&config, RunId::new(), &bad_url, &GitAuth::ambient())
             .await
             .is_err()
     );
@@ -415,7 +422,7 @@ async fn sweep_removes_what_a_crash_left_and_the_next_prepare_works() {
     let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
     let hash = loom_hash(&spec.repo_url);
     // What a crashed Loom leaves: a run's clone, a dead and a partial mirror, a partial kit.
-    let crashed = Workspace::prepare(&config, RunId::new(), &spec)
+    let crashed = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("prepare");
     let left_run = crashed.path().to_owned();
@@ -423,7 +430,7 @@ async fn sweep_removes_what_a_crash_left_and_the_next_prepare_works() {
     let mirrors = data.join("mirrors");
     let dead = mirrors.join(format!("{hash}.git.dead-1-2-3"));
     let partial = mirrors.join(format!("{hash}.git.partial"));
-    let kit = Kit::prepare(&config, &kit_ref(&repo, "v1"))
+    let kit = Kit::prepare(&config, &kit_ref(&repo, "v1"), &GitAuth::ambient())
         .await
         .expect("kit");
     let kit_partial = kit.path().with_file_name("v2.partial");
@@ -451,7 +458,7 @@ async fn sweep_removes_what_a_crash_left_and_the_next_prepare_works() {
         mirrors.join(format!("{hash}.git")).is_dir(),
         "the mirror stays"
     );
-    let next = Workspace::prepare(&config, RunId::new(), &spec)
+    let next = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("the next prepare works");
     assert!(next.path().join("VERSION").exists());
@@ -467,7 +474,7 @@ async fn sweep_keeps_the_run_dirs_when_the_config_keeps_them() {
     let mut config = config(&data);
     config.keep_run_dirs = true;
     let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
-    let kept = Workspace::prepare(&config, RunId::new(), &spec)
+    let kept = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("prepare");
     let partial = data
@@ -529,12 +536,12 @@ async fn the_mirror_refuses_a_corrupt_object() {
     make_repo(&repo, &[("a.txt", "a")]);
     let config = config(&tmp.path().join("data"));
     let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
-    Workspace::prepare(&config, RunId::new(), &spec)
+    Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
         .await
         .expect("a clean repository is mirrored");
     corrupt_branch(&repo).expect("the corrupt object is written");
 
-    let refused = Workspace::prepare(&config, RunId::new(), &spec).await;
+    let refused = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient()).await;
 
     let why = format!("{:?}", refused.expect_err("the corrupt object is refused"));
     assert!(
