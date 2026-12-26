@@ -523,6 +523,8 @@ async fn push_sends_a_runs_head_to_the_branch_of_a_remote() {
         (url.as_str(), head.as_str(), "-b"),
         (url.as_str(), head.as_str(), "a..b"),
         (url.as_str(), head.as_str(), ""),
+        // A rev that names no commit here.
+        (url.as_str(), "refs/runs/none/head", "b"),
     ] {
         let pushed = world.repo.push(url, rev, branch, &limits, &auth).await;
         assert!(
@@ -1090,6 +1092,30 @@ async fn a_folder_commit_keeps_the_bytes_and_every_other_entry_of_head() {
     }
     assert!(git(repo, &["ls-tree", &made, "--", "run.sh"]).starts_with("100755"));
 
+    // An export without the folder removes every file of it, and only those.
+    let without = world.tmp.path().join("without");
+    std::fs::create_dir_all(&without).expect("without");
+    let emptied = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run: RunId::new(),
+            head: &head,
+            export: &without,
+            folder: "e/tickets",
+            message: &["feat: slice"],
+            identity: Some(("Loom Test", "loom@example.test")),
+        })
+        .await
+        .expect("the removal");
+    assert_eq!(
+        git(
+            repo,
+            &["ls-tree", "-r", "--name-only", &emptied, "--", "e/"]
+        ),
+        ""
+    );
+    assert!(git(repo, &["ls-tree", &emptied, "--", "run.sh"]).starts_with("100755"));
+
     // A folder as head has it makes no commit.
     let same = world.tmp.path().join("same");
     std::fs::create_dir_all(same.join("e/tickets")).expect("same");
@@ -1223,5 +1249,66 @@ async fn a_tree_bomb_is_refused_by_the_push_check_and_the_folder_commit() {
         started.elapsed() < Duration::from_secs(60),
         "{:?}",
         started.elapsed()
+    );
+}
+
+// H4: a path is git's, spaces and all: `design.md ` or ` design.md` is not the allowed
+// `design.md`.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_path_that_differs_from_an_allowed_one_by_spaces_is_refused() {
+    let world = World::new().await;
+    for name in ["design.md ", " design.md"] {
+        let head = world.commit_on(&world.base, name);
+        git(
+            world.repo.path(),
+            &["fetch", "-q", &world.src.to_string_lossy(), &head],
+        );
+        let limits = PushLimits {
+            base: &world.base,
+            paths: PushPaths::Files(vec!["design.md"]),
+        };
+
+        let why = refused_push(world.repo.check_push(&head, &limits).await);
+
+        assert!(why.contains(&format!(": {name}")), "{why:?}");
+    }
+}
+
+// H4: a push carries at most `MAX_RANGE_COMMITS` commits; the listing of the range stops at the
+// first commit past it.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_range_of_more_commits_than_loom_pushes_is_refused() {
+    let world = World::new().await;
+    // 1001 empty commits on the base, made in one `fast-import`.
+    let mut stream = String::new();
+    for i in 0..=loom::inspect::MAX_RANGE_COMMITS {
+        let from = if i == 0 {
+            format!("from {}\n", world.base)
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            stream,
+            "commit refs/heads/long\ncommitter T <t@x> 0 +0000\ndata 1\nc\n{from}\n"
+        );
+    }
+    git_in(&world.src, &["fast-import", "--quiet"], stream.as_bytes());
+    let tip = git(&world.src, &["rev-parse", "refs/heads/long"]);
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &tip],
+    );
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(Vec::new()),
+    };
+
+    let why = refused_push(world.repo.check_push(&tip, &limits).await);
+
+    assert!(
+        why.contains("commits") && why.contains("more than 1000"),
+        "{why}"
     );
 }

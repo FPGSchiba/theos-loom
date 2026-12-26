@@ -252,6 +252,31 @@ mod tests {
         );
     }
 
+    // Names git's line-based input can't carry are refused, never mangled (Unix: such names
+    // can't be made on Windows).
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_with_a_newline_or_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("t")).expect("folder");
+        std::fs::write(dir.path().join("t/a\nb.md"), "x").expect("newline");
+        let newline = files_under(dir.path(), "t");
+        assert!(
+            matches!(&newline, Err(InspectError::Refused(why)) if why.contains("file name")),
+            "{newline:?}"
+        );
+        let other = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(other.path().join("t")).expect("folder");
+        let bad = std::ffi::OsStr::from_bytes(b"\xff.md");
+        std::fs::write(other.path().join("t").join(bad), "x").expect("not utf-8");
+        let not_utf8 = files_under(other.path(), "t");
+        assert!(
+            matches!(&not_utf8, Err(InspectError::Refused(why)) if why.contains("UTF-8")),
+            "{not_utf8:?}"
+        );
+    }
+
     #[test]
     fn the_files_of_a_folder_are_listed_and_a_missing_folder_has_none() {
         let dir = tempfile::tempdir().expect("tempdir");

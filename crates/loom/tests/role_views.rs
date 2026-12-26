@@ -531,9 +531,131 @@ fn a_missing_commit_is_a_git_error_not_an_absent_document() -> TestResult {
             "{rev:?}"
         );
     }
+    // Listings and the export of missing commits are git errors too, not "too large".
+    assert!(
+        matches!(forged.dirty_paths(), Err(CheckError::Git(_))),
+        "a listing of missing commits"
+    );
+    let exported = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(forged.with_plan_tree());
+    assert!(
+        matches!(&exported, Err(CheckError::Git(_))),
+        "an export of a missing commit"
+    );
     // A missing file of a real commit is still just absent, and a folder is no document.
     assert_eq!(kept.view.blob_at(Rev::Head, "nope.md")?, None);
     assert_eq!(kept.view.blob_at(Rev::Head, "")?, None);
     assert_eq!(kept.refs.head, kept.view.head()?);
+    Ok(())
+}
+
+/// Writes `input` to `git --git-dir <repo> <args>`; its trimmed stdout.
+fn git_dir_in(repo: &Path, args: &[&str], input: &[u8]) -> String {
+    use std::io::Write as _;
+    let mut child = Command::new("git")
+        .arg("--git-dir")
+        .arg(repo)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("git runs");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write");
+    let out = child.wait_with_output().expect("git ends");
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A commit in the repository `repo` on `parent`, whose tree is `parent`'s plus `bomb/`: one
+/// subtree nested 20 times on each of 10 levels, a few KiB that list as 20^10 paths.
+fn bomb_commit(repo: &Path, parent: &str) -> String {
+    let mut entry = (
+        "100644",
+        "blob",
+        git_dir_in(repo, &["hash-object", "-w", "--stdin"], b"x"),
+    );
+    for _ in 0..10 {
+        let mut listing = String::new();
+        for i in 0..20 {
+            listing.push_str(
+                &[
+                    entry.0,
+                    " ",
+                    entry.1,
+                    " ",
+                    &entry.2,
+                    "\tn",
+                    &i.to_string(),
+                    "\n",
+                ]
+                .concat(),
+            );
+        }
+        entry = (
+            "040000",
+            "tree",
+            git_dir_in(repo, &["mktree"], listing.as_bytes()),
+        );
+    }
+    let top = git_dir_in(repo, &["ls-tree", parent], b"");
+    let listing = [&top, "\n040000 tree ", &entry.2, "\tbomb\n"].concat();
+    let tree = git_dir_in(repo, &["mktree"], listing.as_bytes());
+    git_dir_in(
+        repo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit-tree",
+            "-p",
+            parent,
+            "-m",
+            "bomb",
+            &tree,
+        ],
+        b"",
+    )
+}
+
+// H5: the captured view lists the run's trees bounded before it diffs them: a snapshot that is a
+// tree bomb is `TooLarge` (the run fails its check), not a hang.
+// AC: TU-05.1
+#[test]
+fn a_snapshot_that_is_a_tree_bomb_is_too_large_to_check() -> TestResult {
+    let dir = cases::refined("d.md", "p.md")?;
+    let kept = capture(dir.path(), CAPS);
+    let bomb = bomb_commit(kept.repo.path(), &kept.refs.head);
+    let view = CapturedView::new(
+        kept.repo.clone(),
+        loom::inspect::RunRefs {
+            head: kept.refs.head.clone(),
+            snapshot: bomb,
+        },
+        kept.capture.clone(),
+        CAPS,
+    );
+    let started = std::time::Instant::now();
+
+    let dirty = view.dirty_paths();
+    let added = view.added_paths(&kept.base);
+
+    assert!(
+        matches!(&dirty, Err(CheckError::TooLarge(why)) if why.contains("more than")),
+        "{dirty:?}"
+    );
+    assert!(matches!(&added, Err(CheckError::TooLarge(_))), "{added:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
     Ok(())
 }

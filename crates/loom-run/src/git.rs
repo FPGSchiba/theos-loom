@@ -344,26 +344,9 @@ pub fn run_capped_blocking(
         command: line.clone(),
         source,
     };
-    let mut command = if cfg!(target_os = "linux") {
-        let mut command = std::process::Command::new("prlimit");
-        command
-            .arg(format!("--data={0}:{0}", caps.data_bytes))
-            .arg("--")
-            .arg("git");
-        command
-    } else {
-        std::process::Command::new("git")
-    };
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    command
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(spawn_error)?;
+    let mut child = blocking_command(cwd, args, caps)
+        .spawn()
+        .map_err(spawn_error)?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -425,6 +408,145 @@ pub fn run_capped_blocking(
 
 /// The command line of [`run_capped`] for messages: on Linux it names `prlimit`, so a host
 /// without it is told what is missing.
+/// The blocking `git <args>` process under `caps`' data-memory cap (Linux: `prlimit --data`),
+/// with stdin closed and stdout and stderr piped, not started.
+fn blocking_command(cwd: Option<&Path>, args: &[&OsStr], caps: Caps) -> std::process::Command {
+    let mut command = if cfg!(target_os = "linux") {
+        let mut command = std::process::Command::new("prlimit");
+        command
+            .arg(format!("--data={0}:{0}", caps.data_bytes))
+            .arg("--")
+            .arg("git");
+        command
+    } else {
+        std::process::Command::new("git")
+    };
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// [`run_capped_bounded`] for a caller that is not async (the synchronous `RepoView` of a
+/// capture): git's stdout is read as it comes on a thread of its own and counted; past `bound`
+/// the thread stops and git is killed ([`Bounded::Over`]), past `caps.time` too
+/// ([`GitError::TimedOut`]).
+///
+/// # Errors
+/// [`GitError`], among them [`GitError::TimedOut`] when `caps.time` passes.
+pub fn run_capped_bounded_blocking(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    caps: Caps,
+    bound: Bound,
+) -> Result<Bounded, GitError> {
+    use std::io::Read;
+
+    let line = capped_display(args);
+    let spawn_error = |source| GitError::Spawn {
+        command: line.clone(),
+        source,
+    };
+    let mut child = blocking_command(cwd, args, caps)
+        .spawn()
+        .map_err(spawn_error)?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || -> std::io::Result<Option<Vec<u8>>> {
+        let Some(mut stdout) = stdout else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut out = Vec::new();
+        let mut records = 0usize;
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = stdout.read(&mut chunk)?;
+            if n == 0 {
+                return Ok(Some(out));
+            }
+            let part = &chunk[..n];
+            records = records.saturating_add(part.split(|b| *b == bound.separator).count() - 1);
+            if records > bound.records || (out.len() + n) as u64 > bound.bytes {
+                return Ok(None);
+            }
+            out.extend_from_slice(part);
+        }
+    });
+    let errors = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(stderr) = stderr {
+            let _ = stderr.take(MAX_STDERR).read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let deadline = std::time::Instant::now() + caps.time;
+    let mut pause = Duration::from_millis(1);
+    let kill = |child: &mut std::process::Child| {
+        if let Err(error) = child.kill() {
+            tracing::warn!(%error, command = %line, "could not kill a git");
+        }
+        let _ = child.wait();
+    };
+    while !reader.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            kill(&mut child);
+            return Err(GitError::TimedOut {
+                command: line.clone(),
+                limit: caps.time,
+            });
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(20));
+    }
+    let out = match reader.join() {
+        Ok(Ok(Some(out))) => out,
+        Ok(Ok(None)) => {
+            kill(&mut child);
+            return Ok(Bounded::Over);
+        }
+        Ok(Err(source)) => {
+            kill(&mut child);
+            return Err(spawn_error(source));
+        }
+        Err(_) => {
+            kill(&mut child);
+            return Err(spawn_error(std::io::Error::other(
+                "the reader of git's output panicked",
+            )));
+        }
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                kill(&mut child);
+                return Err(GitError::TimedOut {
+                    command: line.clone(),
+                    limit: caps.time,
+                });
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(source) => return Err(spawn_error(source)),
+        }
+    };
+    let errors = errors.join().unwrap_or_default();
+    if status.success() {
+        Ok(Bounded::Complete(out))
+    } else {
+        Err(GitError::Failed {
+            command: line.clone(),
+            status,
+            stderr: String::from_utf8_lossy(&errors).trim().to_owned(),
+        })
+    }
+}
+
 fn capped_display(args: &[&OsStr]) -> String {
     if cfg!(target_os = "linux") {
         format!("prlimit -- {}", display(args))
@@ -952,6 +1074,41 @@ mod tests {
             bound(10, 1 << 20),
         )
         .await;
+        assert!(matches!(failed, Err(GitError::Failed { .. })), "{failed:?}");
+    }
+
+    #[test]
+    fn a_blocking_bounded_call_is_cut_off_past_its_records_or_its_bytes() {
+        let caps = Caps {
+            time: Duration::from_secs(30),
+            data_bytes: 1 << 30,
+        };
+        let bound = |records, bytes| Bound {
+            records,
+            bytes,
+            separator: b'\n',
+        };
+        let many = run_capped_bounded_blocking(
+            None,
+            &["var".as_ref(), "-l".as_ref()],
+            caps,
+            bound(1, 1 << 20),
+        )
+        .expect("git var runs");
+        assert_eq!(many, Bounded::Over);
+        let whole =
+            run_capped_bounded_blocking(None, &["version".as_ref()], caps, bound(10, 1 << 20))
+                .expect("git version runs");
+        assert!(
+            matches!(&whole, Bounded::Complete(out) if out.starts_with(b"git version")),
+            "{whole:?}"
+        );
+        let failed = run_capped_bounded_blocking(
+            None,
+            &["no-such-command".as_ref()],
+            caps,
+            bound(10, 1 << 20),
+        );
         assert!(matches!(failed, Err(GitError::Failed { .. })), "{failed:?}");
     }
 }

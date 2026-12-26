@@ -81,9 +81,10 @@ pub(super) async fn findings(
         .story
         .as_ref()
         .ok_or(CheckError::MissingField { field: "story" })?;
-    let (head, commits, tagged) = facts(repo, &pr.base)
-        .await
-        .map_err(|e| CheckError::Git(e.to_string()))?;
+    let (head, commits, tagged) = facts(repo, &pr.base).await.map_err(|e| match e {
+        GateError::TooLarge(why) => CheckError::TooLarge(why),
+        other => CheckError::Git(other.to_string()),
+    })?;
     let results = judge_local(LocalPr {
         number: pr.number,
         title: pr.title.clone(),

@@ -101,9 +101,10 @@ impl InspectRepo {
         }
         let range = format!("{base}..{rev}");
         let commits = self
-            .listing(
+            .listing_at_most(
                 &["rev-list", "--parents", &range, "--"],
                 b'\n',
+                MAX_RANGE_COMMITS,
                 "the range's commits",
             )
             .await?;
@@ -112,12 +113,6 @@ impl InspectRepo {
             .lines()
             .map(|l| l.split_whitespace().collect())
             .collect();
-        if commits.len() > MAX_RANGE_COMMITS {
-            return Err(InspectError::Refused(format!(
-                "the range {range} has {} commits, more than the {MAX_RANGE_COMMITS} Loom pushes",
-                commits.len()
-            )));
-        }
         let merges: Vec<&str> = commits
             .iter()
             .filter(|c| c.len() > 2)
@@ -152,8 +147,9 @@ impl InspectRepo {
             )
             .await?;
         let changed: Vec<String> = String::from_utf8_lossy(&listing)
+            // `--format=` puts nothing between the commits: every record is a path as git has it,
+            // spaces and all (never trimmed: `design.md ` is not `design.md`).
             .split('\0')
-            .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(str::to_owned)
             .collect::<BTreeSet<_>>()

@@ -77,6 +77,33 @@ pub const MAX_LISTED: usize = 100_000;
 /// The most bytes one record of a listing takes: a path git allows and its metadata.
 const MAX_RECORD_BYTES: u64 = 4096 + 128;
 
+/// The bound of a listing of at most `records` records ended by `separator`.
+fn bound(separator: u8, records: usize) -> Bound {
+    Bound {
+        records,
+        bytes: (records as u64 + 1).saturating_mul(MAX_RECORD_BYTES),
+        separator,
+    }
+}
+
+/// What a bounded listing of `what` gave: over its `records` or its time is a refusal.
+fn listed(
+    ran: Result<Bounded, GitError>,
+    records: usize,
+    what: &str,
+) -> Result<Vec<u8>, InspectError> {
+    match ran {
+        Ok(Bounded::Complete(out)) => Ok(out),
+        Ok(Bounded::Over) => Err(InspectError::Refused(format!(
+            "{what}: more than {records} entries"
+        ))),
+        Err(GitError::TimedOut { limit, .. }) => Err(InspectError::Refused(format!(
+            "git could not list {what} within {limit:?}"
+        ))),
+        Err(other) => Err(other.into()),
+    }
+}
+
 /// Set once the host passed [`check_host`] in this process.
 static HOST_CHECKED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
@@ -576,23 +603,44 @@ impl InspectRepo {
         separator: u8,
         what: &str,
     ) -> Result<Vec<u8>, InspectError> {
+        self.listing_at_most(args, separator, MAX_LISTED, what)
+            .await
+    }
+
+    /// [`InspectRepo::listing`] with at most `records` records.
+    pub(crate) async fn listing_at_most(
+        &self,
+        args: &[&str],
+        separator: u8,
+        records: usize,
+        what: &str,
+    ) -> Result<Vec<u8>, InspectError> {
+        let all = self.args(args);
+        let ran = git::run_capped_bounded(None, &all, CHECK_CAPS, bound(separator, records)).await;
+        listed(ran, records, what)
+    }
+
+    /// [`InspectRepo::listing`] for a caller that is not async (the captured view).
+    ///
+    /// # Errors
+    /// As [`InspectRepo::listing`].
+    pub(crate) fn listing_blocking(
+        &self,
+        args: &[&str],
+        separator: u8,
+        what: &str,
+    ) -> Result<Vec<u8>, InspectError> {
+        let all = self.args(args);
+        let ran =
+            git::run_capped_bounded_blocking(None, &all, CHECK_CAPS, bound(separator, MAX_LISTED));
+        listed(ran, MAX_LISTED, what)
+    }
+
+    /// `--git-dir <this repository> <args>`.
+    fn args<'a>(&'a self, args: &'a [&'a str]) -> Vec<&'a OsStr> {
         let mut all: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.path.as_os_str()];
         all.extend(args.iter().map(OsStr::new));
-        let bound = Bound {
-            records: MAX_LISTED,
-            bytes: (MAX_LISTED as u64 + 1).saturating_mul(MAX_RECORD_BYTES),
-            separator,
-        };
-        match git::run_capped_bounded(None, &all, CHECK_CAPS, bound).await {
-            Ok(Bounded::Complete(out)) => Ok(out),
-            Ok(Bounded::Over) => Err(InspectError::Refused(format!(
-                "{what}: more than {MAX_LISTED} entries"
-            ))),
-            Err(GitError::TimedOut { limit, .. }) => Err(InspectError::Refused(format!(
-                "git could not list {what} within {limit:?}"
-            ))),
-            Err(other) => Err(other.into()),
-        }
+        all
     }
 
     /// Runs `git <args>` on this repository with `input`, under [`CHECK_CAPS`]; stdout as it is.

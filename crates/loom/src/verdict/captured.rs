@@ -33,7 +33,7 @@ use loom_run::check::{CheckError, PlanTree, PrView, RepoView, Rev, validate_repo
 use loom_gate::GateError;
 use loom_gate::repo::ExportCaps;
 
-use crate::inspect::{InspectRepo, RunRefs};
+use crate::inspect::{InspectError, InspectRepo, RunRefs};
 #[cfg(unix)]
 use crate::step::{Remote, StepError};
 
@@ -175,6 +175,28 @@ impl CapturedView {
         Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
     }
 
+    /// A bounded listing of run data (`InspectRepo::listing_blocking`): over its bound or its time
+    /// is [`CheckError::TooLarge`], which fails the run's check.
+    fn listing(&self, args: &[&str], what: &str) -> Result<Vec<u8>, CheckError> {
+        self.repo
+            .listing_blocking(args, 0, what)
+            .map_err(|e| match e {
+                InspectError::Refused(why) => CheckError::TooLarge(why),
+                other => CheckError::Git(other.to_string()),
+            })
+    }
+
+    /// Lists each of `revs`' trees, bounded and streamed, before anything diffs them: git's diff
+    /// queues every path first, so a tree that nests one subtree many times must be refused
+    /// before a diff gets to it.
+    fn trees_listable(&self, revs: &[&str]) -> Result<(), CheckError> {
+        for rev in revs {
+            let what = format!("the tree of {rev}");
+            self.listing(&["ls-tree", "-r", "-z", "--name-only", rev], &what)?;
+        }
+        Ok(())
+    }
+
     fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, CheckError> {
         self.repo
             .git_read(args)
@@ -188,15 +210,19 @@ impl RepoView for CapturedView {
     }
 
     fn dirty_paths(&self) -> Result<Vec<String>, CheckError> {
-        let listing = self.git_bytes(&[
-            "diff-tree",
-            "-r",
-            "-z",
-            "--name-only",
-            "--no-renames",
-            &self.refs.head,
-            &self.refs.snapshot,
-        ])?;
+        self.trees_listable(&[&self.refs.head, &self.refs.snapshot])?;
+        let listing = self.listing(
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--no-renames",
+                &self.refs.head,
+                &self.refs.snapshot,
+            ],
+            "the paths that differ between head and the snapshot",
+        )?;
         Ok(paths(&listing))
     }
 
@@ -242,15 +268,19 @@ impl RepoView for CapturedView {
         if !is_sha(base) {
             return Err(CheckError::Git(format!("the base {base:?} is not a sha")));
         }
-        let listing = self.git_bytes(&[
-            "diff-tree",
-            "-r",
-            "-z",
-            "--name-only",
-            "--diff-filter=A",
-            base,
-            &self.refs.snapshot,
-        ])?;
+        self.trees_listable(&[base, &self.refs.snapshot])?;
+        let listing = self.listing(
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--diff-filter=A",
+                base,
+                &self.refs.snapshot,
+            ],
+            "the paths the snapshot adds",
+        )?;
         Ok(paths(&listing).into_iter().collect())
     }
 

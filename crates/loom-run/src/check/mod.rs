@@ -99,6 +99,10 @@ pub enum CheckError {
         /// The cap.
         cap: u64,
     },
+    /// The run's data lists more than Loom handles (a tree that nests one subtree many times), or
+    /// its listing ran past its time: the run fails its check with this, it is not an error.
+    #[error("the run's data is too large to check: {0}")]
+    TooLarge(String),
     /// A log of the kit (the dispatch log, the ask-decider log) could not be read.
     #[error("{name}: {reason}")]
     Log {

@@ -806,3 +806,24 @@ fn clone_of(rig: &Rig, run: loom_core::run::RunId) -> std::path::PathBuf {
         .join(run.to_string())
         .join("work")
 }
+
+// The steps reach Loom's inspection repository of a repository by its slug; a slug that is no
+// `owner/name` is refused before anything is made.
+#[tokio::test]
+async fn an_inspection_repository_is_opened_by_its_slug() -> Res<()> {
+    let rig = Rig::new().await?;
+
+    let repo = rig.driver.inspection("shop/web").await?;
+    let bad = rig.driver.inspection("no-slash").await;
+
+    assert!(
+        repo.path().ends_with("inspect/shop/web.git"),
+        "{}",
+        repo.path().display()
+    );
+    assert!(
+        matches!(bad, Err(loom::inspect::InspectError::Name(_))),
+        "{bad:?}"
+    );
+    rig.finish().await
+}

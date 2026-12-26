@@ -761,3 +761,127 @@ async fn the_gh_cli_finds_no_pull_request_in_a_directory_that_is_no_repo() -> Te
     assert!(!matches!(got, Ok(Some(_))), "{got:?}");
     Ok(())
 }
+
+/// Writes `input` to `git --git-dir <repo> <args>`; its trimmed stdout.
+fn git_dir_in(
+    repo: &Path,
+    args: &[&str],
+    input: &[u8],
+) -> Result<String, Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+    let mut child = Command::new("git")
+        .arg("--git-dir")
+        .arg(repo)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    child.stdin.take().ok_or("no stdin")?.write_all(input)?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?} failed").into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// A commit in the repository `repo` on `parent`, whose tree is `parent`'s plus `bomb/`: one
+/// subtree nested 20 times on each of 10 levels, a few KiB that list as 20^10 paths.
+fn bomb_commit(repo: &Path, parent: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let mut entry = (
+        "100644",
+        "blob",
+        git_dir_in(repo, &["hash-object", "-w", "--stdin"], b"x")?,
+    );
+    for _ in 0..10 {
+        let mut listing = String::new();
+        for i in 0..20 {
+            listing.push_str(
+                &[
+                    entry.0,
+                    " ",
+                    entry.1,
+                    " ",
+                    &entry.2,
+                    "\tn",
+                    &i.to_string(),
+                    "\n",
+                ]
+                .concat(),
+            );
+        }
+        entry = (
+            "040000",
+            "tree",
+            git_dir_in(repo, &["mktree"], listing.as_bytes())?,
+        );
+    }
+    let top = git_dir_in(repo, &["ls-tree", parent], b"")?;
+    let listing = [&top, "\n040000 tree ", &entry.2, "\tbomb\n"].concat();
+    let tree = git_dir_in(repo, &["mktree"], listing.as_bytes())?;
+    git_dir_in(
+        repo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit-tree",
+            "-p",
+            parent,
+            "-m",
+            "bomb",
+            &tree,
+        ],
+        b"",
+    )
+}
+
+// H5, the rule in every listing of run data: R4 lists the head's files bounded, so a head that is
+// a tree bomb fails the run's check with a clear finding instead of an error or a hang.
+// AC: TU-05.2
+#[tokio::test]
+async fn a_head_that_is_a_tree_bomb_fails_the_check_as_too_large() -> TestResult {
+    let b = branch(&both_tags(), &good_message)?;
+    let work = b.dir.path();
+    let head = git(work, &["rev-parse", "HEAD"])?;
+    let inspection = tempfile::tempdir()?;
+    git(inspection.path(), &["init", "-q", "--bare"])?;
+    git(
+        work,
+        &[
+            "push",
+            "-q",
+            &inspection.path().display().to_string(),
+            "HEAD:refs/heads/work",
+            "main:refs/remotes/origin/main",
+        ],
+    )?;
+    let bomb = bomb_commit(inspection.path(), &head)?;
+    git(
+        inspection.path(),
+        &["update-ref", &loom::inspect::head_ref(b.run), &bomb],
+    )?;
+    let brief = brief(Role::Implementer, &[b.run]);
+    let facts = pr_facts(GOOD_TITLE, &body(b.run), &head);
+    let lookup = |_: &Path| Ok(Some(facts.clone()));
+    let view = CloneView::new(work).with_pr(&lookup);
+
+    let report = verdict_on(
+        Role::Implementer,
+        &brief,
+        &view,
+        &RulesRepo::inspection(inspection.path(), b.run),
+        &no_evidence(),
+    )
+    .await?;
+
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|f| f.what.contains("too large to check")),
+        "{}",
+        failing(&report)
+    );
+    Ok(())
+}
