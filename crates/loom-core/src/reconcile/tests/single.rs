@@ -210,3 +210,24 @@ fn no_pass_gives_an_item_two_steps() {
     f.max_runs = 10;
     assert_single(&f);
 }
+
+// A step that ends while the pass gathers must not be decided again from what was read before.
+#[test]
+fn an_item_in_flight_gets_no_step_and_takes_no_place() {
+    let busy = story("S1", "E")
+        .story_at(StoryStatus::Queued)
+        .with(|i| i.in_flight = true);
+    let free = story("S2", "E").story_at(StoryStatus::Queued);
+    assert_eq!(
+        next_steps(&facts(vec![busy, free.clone()])),
+        vec![Step::StartRun {
+            item: free.item,
+            role: Role::Refiner,
+            attempt: 1
+        }]
+    );
+    // Nor does an epic queue a story whose own step is in progress.
+    let e = epic("E").epic_at(EpicStatus::Active);
+    let new = story("S3", "E").with(|i| i.in_flight = true);
+    assert_eq!(next_steps(&facts(vec![e, new])), vec![]);
+}

@@ -1,7 +1,6 @@
 //! The story rows of §5.3, backlog intake (D4, R-w), and the failure rules (R-e, R-f).
 
 use super::Pass;
-use crate::component::RunPurpose;
 use crate::decider::IntakeVerdict;
 use crate::kit::Role;
 use crate::reconcile::facts::{ItemFacts, Mark, PrState};
@@ -11,11 +10,6 @@ use crate::state::{Cause, ItemStatus, StoryState, StoryStatus, Target};
 
 /// The steps of one story.
 pub(super) fn steps(pass: &mut Pass<'_>, s: &ItemFacts) {
-    let purpose = if s.compliance {
-        RunPurpose::Compliance
-    } else {
-        RunPurpose::Other
-    };
     let status = match s.status {
         None => return untracked(pass, s),
         Some(ItemStatus::Story(status)) => status,
@@ -23,11 +17,11 @@ pub(super) fn steps(pass: &mut Pass<'_>, s: &ItemFacts) {
     };
     match status {
         StoryStatus::Queued if s.waits_for.is_empty() => {
-            pass.start(s, purpose, start(s, Role::Refiner, 1));
+            pass.start(s, start(s, Role::Refiner, 1));
         }
-        StoryStatus::Refining => working(pass, s, Role::Refiner, purpose),
-        StoryStatus::Refined => pass.start(s, purpose, start(s, Role::Implementer, 1)),
-        StoryStatus::Implementing => working(pass, s, Role::Implementer, purpose),
+        StoryStatus::Refining => working(pass, s, Role::Refiner),
+        StoryStatus::Refined => pass.start(s, start(s, Role::Implementer, 1)),
+        StoryStatus::Implementing => working(pass, s, Role::Implementer),
         StoryStatus::InReview => in_review(pass, s),
         StoryStatus::Queued | StoryStatus::Blocked { .. } | StoryStatus::Merged => {}
     }
@@ -42,9 +36,9 @@ fn start(s: &ItemFacts, role: Role, attempt: u8) -> Step {
 }
 
 /// A story in `refining` or `implementing`: its role's run decides.
-fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role, purpose: RunPurpose) {
+fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role) {
     match progress(&s.runs, role, pass.now) {
-        Progress::Start(attempt) => pass.start(s, purpose, start(s, role, attempt)),
+        Progress::Start(attempt) => pass.start(s, start(s, role, attempt)),
         Progress::Wait => {}
         Progress::Passed(run) => pass.push(Step::Finish {
             item: s.item.clone(),
@@ -63,7 +57,6 @@ fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role, purpose: RunPurpose) 
         }),
         Progress::Retry(run) => pass.start(
             s,
-            purpose,
             Step::Retry {
                 item: s.item.clone(),
                 role,

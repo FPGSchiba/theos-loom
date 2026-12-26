@@ -5,10 +5,10 @@ mod story;
 
 use super::facts::{Facts, ItemFacts, Mark};
 use super::step::Step;
-use crate::component::{RunPurpose, may_start};
+use crate::component::may_start;
 use crate::state::{Cause, ItemKind, ItemRef, StoryState, Target};
 
-/// The next steps of every item, items ordered by key.
+/// The next steps of every item that has no step in progress, items ordered by key.
 pub(super) fn next_steps(facts: &Facts) -> Vec<Step> {
     let mut items: Vec<&ItemFacts> = facts.items.iter().collect();
     items.sort_by(|a, b| {
@@ -27,6 +27,9 @@ pub(super) fn next_steps(facts: &Facts) -> Vec<Step> {
     };
     for i in 0..pass.items.len() {
         let item = pass.items[i];
+        if item.in_flight {
+            continue;
+        }
         match item.item.kind {
             ItemKind::Epic => epic::steps(&mut pass, item),
             ItemKind::Story => story::steps(&mut pass, item),
@@ -55,13 +58,13 @@ impl<'a> Pass<'a> {
 
     /// Adds a step that starts a run (`StartRun`, `Retry`) when the item is ready, sign-in
     /// works, the account's rate limit has reset, a slot is free and the component may start a
-    /// run of `purpose` (R-d, R-e).
-    fn start(&mut self, item: &ItemFacts, purpose: RunPurpose, step: Step) {
+    /// run of the item's purpose (R-d, R-e).
+    fn start(&mut self, item: &ItemFacts, step: Step) {
         if item.mark == Mark::Ready
             && !self.auth_failed
             && !self.rate_limited
             && self.slots > 0
-            && may_start(&item.component, purpose)
+            && may_start(&item.component, item.purpose)
         {
             self.slots -= 1;
             self.steps.push(step);
@@ -85,7 +88,7 @@ impl<'a> Pass<'a> {
     /// Queues the stories of `epic` that have no state yet; stories in the loop keep theirs.
     fn queue_new_stories(&mut self, epic: &ItemRef, cause: &Cause) {
         for story in self.stories_of(epic) {
-            if story.status.is_none() {
+            if story.status.is_none() && !story.in_flight {
                 self.push(Step::Move {
                     item: story.item.clone(),
                     to: Target::Story(StoryState::Queued),

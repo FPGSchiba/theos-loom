@@ -1,6 +1,6 @@
 //! What the reconciler knows on one pass: plain facts, gathered by the `loom` crate.
 
-use crate::component::ComponentStatus;
+use crate::component::{ComponentStatus, RunPurpose};
 use crate::decider::{IntakeVerdict, SlicingVerdict};
 use crate::kit::Role;
 use crate::run::RunId;
@@ -32,6 +32,9 @@ pub struct ItemFacts {
     pub item: ItemRef,
     /// Its current state (P02); `None` when it has none yet.
     pub status: Option<ItemStatus>,
+    /// A step of it was in progress when the pass began: these facts may be older than what the
+    /// step does, so the pass decides nothing for it.
+    pub in_flight: bool,
     /// Whether Loom may start work on it.
     pub mark: Mark,
     /// Its content differs from the last one seen (R-q). Loom's own slicing merge does not count.
@@ -39,9 +42,9 @@ pub struct ItemFacts {
     /// The keys it waits for: its `after` and `needs` that aren't `merged` yet (R-d); empty when
     /// it may start. Stories only.
     pub waits_for: Vec<String>,
-    /// `origin: compliance`: its runs may start on a component paused only by drift (P06).
-    /// Stories only; a slicer is never compliance work.
-    pub compliance: bool,
+    /// What its runs are for: `Compliance` for a story with `origin: compliance`, whose runs may
+    /// start on a component paused only by drift (P06). A slicer is never compliance work.
+    pub purpose: RunPurpose,
     /// The status of its component (P06).
     pub component: ComponentStatus,
     /// How the epic is sliced (`component.toml`). Epics only.

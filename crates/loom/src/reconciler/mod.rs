@@ -3,8 +3,8 @@
 //!
 //! A pass runs on the poll timer (it polls the planning repo first) and whenever a step ends (it
 //! reuses the poller's latest poll, which is the step's own when the step polled). Steps run in tasks of their own, so a step that starts a run does not
-//! hold the pass; when a step ends it wakes the loop. An item with a step in progress gets no
-//! second one (`flight`). Before its first pass the loop recovers from a restart (`recovery`).
+//! hold the pass; when a step ends it wakes the loop. An item with a step in progress when
+//! the pass begins gets no step from it (`flight`). Before its first pass the loop recovers from a restart (`recovery`).
 //!
 //! Unix only, like the steps and the driver it runs.
 
@@ -81,6 +81,8 @@ pub struct Reconciler {
     /// When this server started, by the database's clock (`auth_failed_since` compares its times).
     server_started: OffsetDateTime,
     flights: Arc<Flights>,
+    /// Held by the pass that runs.
+    passing: tokio::sync::Mutex<()>,
     /// Woken when a step ends.
     wake: Arc<Notify>,
 }
@@ -113,6 +115,7 @@ impl Reconciler {
             sweep,
             server_started,
             flights: Arc::default(),
+            passing: tokio::sync::Mutex::default(),
             wake: Arc::default(),
         })
     }
@@ -182,6 +185,12 @@ impl Reconciler {
     /// # Errors
     /// [`ReconcilerError`] when the poll or the facts fail; nothing is started then.
     pub async fn pass(&self, source: PollSource) -> Result<Vec<Step>, ReconcilerError> {
+        // One pass at a time, and what is in flight comes first: a step that ends while the facts
+        // are read may have changed what was read before, so its item waits for the next pass,
+        // which its end wakes. Whatever was not in flight here has ended, and its poll, records and
+        // moves are read below.
+        let _pass = self.passing.lock().await;
+        let in_flight = self.flights.now();
         let poll = self.poll(source).await?;
         // A server that has recovered has no open record that is not running here.
         let open = self.deps.stores.runs.open().await?;
@@ -191,6 +200,7 @@ impl Reconciler {
             project: &self.deps.project,
             planning_repo: &self.deps.planning_repo,
             running_here: &running_here,
+            in_flight: &in_flight.items,
             server_started: self.server_started,
             max_runs: self.config.max_runs,
             now: OffsetDateTime::now_utc().unix_timestamp(),
@@ -199,7 +209,7 @@ impl Reconciler {
         let mut facts = gather(&self.deps.stores, &input).await?;
         // A run whose step is about to record it already takes a place.
         let recorded: HashSet<_> = open.iter().map(|r| (r.kind, r.key.clone())).collect();
-        facts.running += self.flights.starting().difference(&recorded).count();
+        facts.running += in_flight.starting.difference(&recorded).count();
         let mut started = Vec::new();
         for step in next_steps(&facts) {
             let item = item_of(&step);

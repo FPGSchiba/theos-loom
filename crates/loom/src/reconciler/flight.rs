@@ -9,7 +9,7 @@ use loom_core::state::{ItemKind, ItemRef};
 use tokio::sync::Notify;
 
 /// An item's identity within a project: kind and key.
-type Key = (ItemKind, String);
+pub(super) type Key = (ItemKind, String);
 
 fn key_of(item: &ItemRef) -> Key {
     (item.kind, item.key.clone())
@@ -22,6 +22,15 @@ pub(super) struct Flights {
     items: Mutex<HashMap<Key, bool>>,
     /// Notified whenever an item leaves.
     left: Notify,
+}
+
+/// The items in flight at one moment.
+#[derive(Debug)]
+pub(super) struct InFlight {
+    /// Every one of them.
+    pub(super) items: HashSet<Key>,
+    /// Those whose step opens a run record.
+    pub(super) starting: HashSet<Key>,
 }
 
 /// Holds an item in flight; dropping it lets the item have another step.
@@ -47,14 +56,17 @@ impl Flights {
         })
     }
 
-    /// The items whose step is about to open a run record.
-    pub(super) fn starting(&self) -> HashSet<(ItemKind, String)> {
+    /// The items in flight now, and those of them whose step opens a run record.
+    pub(super) fn now(&self) -> InFlight {
         let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        items
-            .iter()
-            .filter(|(_, starts)| **starts)
-            .map(|(key, _)| key.clone())
-            .collect()
+        InFlight {
+            items: items.keys().cloned().collect(),
+            starting: items
+                .iter()
+                .filter(|(_, starts)| **starts)
+                .map(|(key, _)| key.clone())
+                .collect(),
+        }
     }
 
     /// Waits until no item is in flight.
@@ -107,8 +119,10 @@ mod tests {
         let first = flights.enter(&item("A-1"), true);
         assert!(first.is_some());
         assert!(flights.enter(&item("A-1"), false).is_none());
-        assert!(flights.enter(&item("A-2"), false).is_some());
-        assert_eq!(flights.starting().len(), 1);
+        let second = flights.enter(&item("A-2"), false);
+        assert!(second.is_some());
+        let now = flights.now();
+        assert_eq!((now.items.len(), now.starting.len()), (2, 1));
         drop(first);
         assert!(flights.enter(&item("A-1"), false).is_some());
     }

@@ -1,7 +1,6 @@
 //! The epic rows of §5.3: intake, slicing (R-o), Jann's changes (R-q) and `done` (R-p).
 
 use super::Pass;
-use crate::component::RunPurpose;
 use crate::decider::{IntakeVerdict, SlicingVerdict};
 use crate::kit::Role;
 use crate::reconcile::facts::{ItemFacts, Mark, PrState, RunFact, RunOutcome, SlicingMode};
@@ -91,7 +90,6 @@ fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
     match progress(&e.runs, Role::Slicer, pass.now) {
         Progress::Start(attempt) => pass.start(
             e,
-            RunPurpose::Other,
             Step::StartRun {
                 item: e.item.clone(),
                 role: Role::Slicer,
@@ -174,7 +172,6 @@ fn returned(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
 fn slice_again(pass: &mut Pass<'_>, e: &ItemFacts, after: &RunFact) {
     pass.start(
         e,
-        RunPurpose::Other,
         Step::Retry {
             item: e.item.clone(),
             role: Role::Slicer,

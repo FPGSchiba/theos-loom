@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use loom::facts::{GatherInput, Stores, gather};
 use loom::poll::{Poll, PollConfig, Poller, clone_path};
 use loom::verdict::{Check, Finding, Report};
-use loom_core::component::{ComponentRef, ComponentStatus, PauseCause};
+use loom_core::component::{ComponentRef, ComponentStatus, PauseCause, RunPurpose};
 use loom_core::decider::{IntakeVerdict, SlicingVerdict};
 use loom_core::kit::{
     AskDecider, AskKind, BRIEF_FORMAT, Brief, DecidedBy, DeciderReply, Outcome, PLAN_ROOT, Role,
@@ -63,6 +63,7 @@ impl Env {
             project: "shop",
             planning_repo: REPO,
             running_here: running,
+            in_flight: &HashSet::new(),
             server_started: self.started,
             max_runs: 1,
             now: 1_000,
@@ -354,8 +355,8 @@ async fn compliance_and_the_component_status_are_gathered() -> TestResult {
         })
         .await?;
     let facts = env.facts().await?;
-    assert!(item!(&facts, "SH-5").compliance);
-    assert!(!item!(&facts, "SH-2").compliance);
+    assert_eq!(item!(&facts, "SH-5").purpose, RunPurpose::Compliance);
+    assert_eq!(item!(&facts, "SH-2").purpose, RunPurpose::Other);
     assert_eq!(
         item!(&facts, "SH-2").component,
         ComponentStatus::Paused {

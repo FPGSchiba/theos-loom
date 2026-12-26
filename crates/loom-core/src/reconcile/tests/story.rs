@@ -1,7 +1,7 @@
 //! Rows of §5.3 for stories, and the arms of R-e.
 
 use super::{With, backlog, facts, failed, rid, steps, story};
-use crate::component::{ComponentStatus, PauseCause};
+use crate::component::{ComponentStatus, PauseCause, RunPurpose};
 use crate::decider::IntakeVerdict;
 use crate::kit::Role;
 use crate::reconcile::{Mark, NotCounted, PrState, RunOutcome, Step, next_steps};
@@ -50,7 +50,7 @@ fn a_queued_story_waits_while_its_component_may_not_start_it() {
         .story_at(StoryStatus::Queued)
         .with(|i| i.component = drift());
     assert_eq!(steps(vec![drifted.clone()]), vec![]);
-    let compliance = drifted.with(|i| i.compliance = true);
+    let compliance = drifted.with(|i| i.purpose = RunPurpose::Compliance);
     assert_eq!(steps(vec![compliance]), vec![start("S1", Role::Refiner, 1)]);
 }
 

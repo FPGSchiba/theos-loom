@@ -7,7 +7,7 @@ mod story;
 use uuid::Uuid;
 
 use super::{Facts, ItemFacts, Mark, PrFact, PrState, RunFact, RunOutcome, SlicingMode, Step};
-use crate::component::ComponentStatus;
+use crate::component::{ComponentStatus, RunPurpose};
 use crate::decider::SlicingVerdict;
 use crate::kit::Role;
 use crate::run::RunId;
@@ -35,10 +35,11 @@ fn blank(item: ItemRef) -> ItemFacts {
         mark: Mark::Ready,
         changed: false,
         waits_for: Vec::new(),
-        compliance: false,
+        purpose: RunPurpose::Other,
         component: ComponentStatus::Active,
         slicing: SlicingMode::Auto,
         intake: None,
+        in_flight: false,
         stories_left_out: false,
         runs: Vec::new(),
         pr: None,

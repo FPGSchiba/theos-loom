@@ -13,7 +13,7 @@ mod subjects;
 
 use std::collections::{HashMap, HashSet};
 
-use loom_core::component::{ComponentRef, ComponentStatus};
+use loom_core::component::{ComponentRef, ComponentStatus, RunPurpose};
 use loom_core::reconcile::{Facts, ItemFacts, SlicingMode};
 use loom_core::run::RunId;
 use loom_core::state::{ItemKind, ItemSnapshot};
@@ -70,6 +70,8 @@ pub struct GatherInput<'a> {
     pub planning_repo: &'a str,
     /// The runs that run in this server now; an open record not in it was left by a restart.
     pub running_here: &'a HashSet<RunId>,
+    /// The items that had a step in progress before anything else of this pass was read.
+    pub in_flight: &'a HashSet<(ItemKind, String)>,
     /// When this server started: an `AuthFailed` run since then stops all runs (R-e).
     pub server_started: OffsetDateTime,
     /// How many runs may run at once (R-d).
@@ -167,10 +169,18 @@ async fn item_facts(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<ItemFacts, Fac
     Ok(ItemFacts {
         item: subject.item.clone(),
         status,
+        in_flight: cx
+            .input
+            .in_flight
+            .contains(&(subject.item.kind, subject.item.key.clone())),
         mark: subject.mark,
         changed: changes::changed(cx, subject).await?,
         waits_for: gating::waits_for(cx, subject),
-        compliance: subject.planned.is_some_and(|p| p.compliance),
+        purpose: if subject.planned.is_some_and(|p| p.compliance) {
+            RunPurpose::Compliance
+        } else {
+            RunPurpose::Other
+        },
         component: cx
             .components
             .get(&subject.item.component)

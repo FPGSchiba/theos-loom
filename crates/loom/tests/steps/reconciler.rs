@@ -163,6 +163,32 @@ async fn crashed_refiner(l: &Loop) -> Res<RunId> {
     Ok(run.id)
 }
 
+/// Leaves the epic blocked with its content seen: the loop does nothing for it and queues none of
+/// its stories.
+async fn epic_left_alone(l: &Loop) -> Res<()> {
+    l.seed(
+        &l.epic(),
+        &[
+            Target::Epic(EpicState::Intake),
+            Target::Epic(EpicState::Active),
+            Target::Epic(EpicState::Blocked),
+        ],
+    )
+    .await?;
+    let poll = l.deps.poller.poll().await?;
+    let epic = poll
+        .items
+        .iter()
+        .find(|p| p.item.key == l.epic().key)
+        .ok_or("no epic")?;
+    l.deps
+        .stores
+        .seen
+        .set("shop", &epic.item.key, &epic.hash)
+        .await?;
+    Ok(())
+}
+
 /// Waits until `done` holds; the database is watched, never the clock trusted.
 async fn eventually<F, Fut>(what: &str, mut done: F) -> Res<()>
 where
@@ -265,6 +291,50 @@ async fn two_passes_at_once_start_a_story_s_run_once_and_a_later_pass_waits_for_
     rec.idle().await;
     assert_eq!(l.runs(&l.story()).await?.len(), 1);
     assert_eq!(gate.calls(), 1);
+    l.finish().await
+}
+
+#[tokio::test]
+async fn a_step_in_progress_takes_one_place_and_leaves_the_others_to_other_stories() -> Res<()> {
+    let l = Loop::new().await?;
+    epic_left_alone(&l).await?;
+    l.seed(&l.story(), &[Target::Story(StoryState::Queued)])
+        .await?;
+    let gate = Gate::over(Arc::clone(&l.deps.driver));
+    let rec = Reconciler::new(
+        StepDeps {
+            driver: gate.clone(),
+            ..l.deps.clone()
+        },
+        l.rig.db.pool(),
+        ReconcilerConfig {
+            max_runs: 2,
+            ..config(Duration::from_secs(120))
+        },
+        no_sweep(),
+    )
+    .await?;
+    // The story's run is held at its start, before its record; a second story is queued then.
+    rec.pass(PollSource::Fresh).await?;
+    gate.entered.notified().await;
+    let second = ItemRef {
+        key: "SH-3".into(),
+        ..l.story()
+    };
+    l.seed(&second, &[Target::Story(StoryState::Queued)])
+        .await?;
+
+    let steps = rec.pass(PollSource::Last).await?;
+
+    assert!(
+        steps
+            .iter()
+            .any(|s| matches!(s, Step::StartRun { item, .. } if item.key == "SH-3")),
+        "{steps:?}"
+    );
+    assert_eq!(run_starts(&steps), 1, "{steps:?}");
+    gate.release.add_permits(2);
+    rec.idle().await;
     l.finish().await
 }
 
@@ -418,28 +488,8 @@ async fn a_shutdown_gives_a_step_in_progress_its_grace_and_returns() -> Res<()> 
 #[tokio::test]
 async fn a_trigger_wakes_the_loop_for_a_pass_on_the_last_poll() -> Res<()> {
     let l = Loop::new().await?;
-    // The epic is blocked and its content seen, so the loop never queues the story on its own and
-    // the test's move of it races no step of the loop's.
-    l.seed(
-        &l.epic(),
-        &[
-            Target::Epic(EpicState::Intake),
-            Target::Epic(EpicState::Active),
-            Target::Epic(EpicState::Blocked),
-        ],
-    )
-    .await?;
-    let poll = l.deps.poller.poll().await?;
-    let epic = poll
-        .items
-        .iter()
-        .find(|p| p.item.key == l.epic().key)
-        .ok_or("no epic")?;
-    l.deps
-        .stores
-        .seen
-        .set("shop", &epic.item.key, &epic.hash)
-        .await?;
+    // The loop never queues the story on its own, so the test's move of it races no step of it.
+    epic_left_alone(&l).await?;
     let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
