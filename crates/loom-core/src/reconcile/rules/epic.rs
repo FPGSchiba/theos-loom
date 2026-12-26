@@ -4,7 +4,7 @@ use super::Pass;
 use crate::decider::{IntakeVerdict, SlicingVerdict};
 use crate::kit::Role;
 use crate::reconcile::facts::{ItemFacts, Mark, PrFact, PrState, RunFact, RunOutcome, SlicingMode};
-use crate::reconcile::failure::{Progress, failed_twice_note, progress};
+use crate::reconcile::failure::{Progress, progress};
 use crate::reconcile::step::Step;
 use crate::state::{Cause, EpicState, EpicStatus, ItemStatus, StoryStatus, Target};
 
@@ -104,10 +104,10 @@ fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
             note: format!("the slicer escalated in run {}", run.id),
         }),
         Progress::Retry(run) => slice_again(pass, e, run),
-        Progress::Failed(runs) => pass.push(Step::Block {
+        Progress::GivenUp { runs, note } => pass.push(Step::Block {
             item: e.item.clone(),
             runs: runs.iter().map(|r| r.id).collect(),
-            note: failed_twice_note(Role::Slicer, &runs),
+            note,
         }),
     }
 }

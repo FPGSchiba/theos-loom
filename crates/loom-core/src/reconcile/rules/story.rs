@@ -4,7 +4,7 @@ use super::Pass;
 use crate::decider::IntakeVerdict;
 use crate::kit::Role;
 use crate::reconcile::facts::{ItemFacts, Mark, PrState};
-use crate::reconcile::failure::{Progress, failed_twice_note, progress};
+use crate::reconcile::failure::{Progress, progress};
 use crate::reconcile::step::Step;
 use crate::state::{Cause, ItemStatus, StoryState, StoryStatus, Target};
 
@@ -63,10 +63,10 @@ fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role) {
                 failed: run.id,
             },
         ),
-        Progress::Failed(runs) => pass.push(Step::Block {
+        Progress::GivenUp { runs, note } => pass.push(Step::Block {
             item: s.item.clone(),
             runs: runs.iter().map(|r| r.id).collect(),
-            note: failed_twice_note(role, &runs),
+            note,
         }),
     }
 }

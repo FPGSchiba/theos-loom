@@ -61,8 +61,38 @@ pub(super) enum Progress<'a> {
     Escalated(&'a RunFact),
     /// The last run is the step's first failure.
     Retry(&'a RunFact),
-    /// The step failed twice: these runs, oldest first.
-    Failed(Vec<&'a RunFact>),
+    /// The step is over without a result; the item is blocked with `note`, naming `runs`, oldest
+    /// first: it failed twice, or it was interrupted [`INTERRUPTIONS`] times in a row.
+    GivenUp {
+        /// The runs that led there.
+        runs: Vec<&'a RunFact>,
+        /// Why.
+        note: String,
+    },
+}
+
+/// How many runs of a step in a row may end interrupted before the item is blocked: an
+/// interruption uses no retry (R-e), so a cause that stays would start paid runs without end while
+/// nobody watches.
+const INTERRUPTIONS: usize = 5;
+
+/// The interrupted runs `of_role` ends with. A wait for the account (rate limit, sign-in) neither
+/// counts nor breaks the row.
+fn interrupted_last<'a>(of_role: &[&'a RunFact]) -> Vec<&'a RunFact> {
+    let mut row: Vec<&RunFact> = of_role
+        .iter()
+        .rev()
+        .copied()
+        .take_while(|r| matches!(r.outcome, RunOutcome::NotCounted { .. }))
+        .filter(|r| {
+            r.outcome
+                == RunOutcome::NotCounted {
+                    why: NotCounted::Interrupted,
+                }
+        })
+        .collect();
+    row.reverse();
+    row
 }
 
 /// The progress of `role`'s step. A step's attempts are counted since the role's last run that
@@ -80,6 +110,18 @@ pub(super) fn progress(runs: &[RunFact], role: Role, now: i64) -> Progress<'_> {
             NotCounted::RateLimited {
                 resets_at: Some(at),
             } if now < *at => Progress::Wait,
+            NotCounted::Interrupted if interrupted_last(&of_role).len() >= INTERRUPTIONS => {
+                let runs = interrupted_last(&of_role);
+                let ids: Vec<String> = runs.iter().map(|r| r.id.to_string()).collect();
+                Progress::GivenUp {
+                    note: format!(
+                        "Loom interrupted the {role} {} times in a row; runs {}",
+                        runs.len(),
+                        ids.join(", ")
+                    ),
+                    runs,
+                }
+            }
             NotCounted::RateLimited { .. } | NotCounted::AuthFailed | NotCounted::Interrupted => {
                 Progress::Start(last.attempt)
             }
@@ -97,14 +139,17 @@ pub(super) fn progress(runs: &[RunFact], role: Role, now: i64) -> Progress<'_> {
             if failures.len() < 2 {
                 Progress::Retry(last)
             } else {
-                Progress::Failed(failures)
+                Progress::GivenUp {
+                    note: failed_twice_note(role, &failures),
+                    runs: failures,
+                }
             }
         }
     }
 }
 
 /// The note of a step that failed twice: the role, and each run with its cause.
-pub(super) fn failed_twice_note(role: Role, runs: &[&RunFact]) -> String {
+fn failed_twice_note(role: Role, runs: &[&RunFact]) -> String {
     let each: Vec<String> = runs
         .iter()
         .map(|r| match &r.outcome {
