@@ -26,6 +26,7 @@ const KEPT: [&str; 10] = [
     "TEMP",
     "TMP",
     "PATHEXT",
+    "LLVM_PROFILE_FILE",
 ];
 
 /// Runs `program kit capture …` as a local process, in the run's clone, with only the variables
