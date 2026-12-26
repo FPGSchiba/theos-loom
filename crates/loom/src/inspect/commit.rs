@@ -49,7 +49,8 @@ impl InspectRepo {
     /// commit, which [`made_ref`] holds; `commit.head` itself when the folder is as head has it.
     ///
     /// # Errors
-    /// [`InspectError::Refused`] for a file name git's line-based input can't carry;
+    /// [`InspectError::Refused`] for a file name git's line-based input can't carry, or a folder at
+    /// head that lists more files than [`super::MAX_LISTED`];
     /// [`InspectError::Io`] when the export can't be read; [`InspectError::Git`] when git fails.
     pub async fn commit_folder(&self, commit: &FolderCommit<'_>) -> Result<String, InspectError> {
         let folder = commit.folder.trim_end_matches('/');
@@ -57,9 +58,10 @@ impl InspectRepo {
         let _guard = self.lock().await;
         let prefix = format!("{folder}/");
         let listing = self
-            .git_with(
+            .listing(
                 &["ls-tree", "-r", "-z", commit.head, "--", &prefix],
-                Input::default(),
+                0,
+                "head's folder",
             )
             .await?;
         let at_head = parse_tree(&listing);

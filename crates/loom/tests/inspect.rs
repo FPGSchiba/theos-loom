@@ -6,6 +6,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -1108,4 +1109,119 @@ async fn a_folder_commit_keeps_the_bytes_and_every_other_entry_of_head() {
         .await
         .expect("nothing to commit");
     assert_eq!(unchanged, head);
+}
+
+/// A tree in `dir` that nests one subtree `width` times on each of `depth` levels: a few KiB of
+/// objects that list as `width ^ depth` files.
+fn tree_bomb(dir: &Path, width: usize, depth: usize) -> String {
+    let blob = git_in(dir, &["hash-object", "-w", "--stdin"], b"x");
+    let mut entry = ("100644", "blob", blob);
+    for _ in 0..depth {
+        let mut listing = String::new();
+        for i in 0..width {
+            let _ = writeln!(listing, "{} {} {}\tn{i}", entry.0, entry.1, entry.2);
+        }
+        let tree = git_in(dir, &["mktree"], listing.as_bytes());
+        entry = ("040000", "tree", tree);
+    }
+    entry.2
+}
+
+/// A commit in `world.src` on `parent` whose tree is `parent`'s with `tree` at `name/`.
+fn commit_with_tree(world: &World, parent: &str, name: &str, tree: &str) -> String {
+    let listing = git(&world.src, &["ls-tree", parent]);
+    let listing = format!("{listing}\n040000 tree {tree}\t{name}\n");
+    let full = git_in(&world.src, &["mktree"], listing.as_bytes());
+    git(
+        &world.src,
+        &["commit-tree", "-p", parent, "-m", name, &full],
+    )
+}
+
+// H4: every commit of the range is checked, not only the net diff: a workflow added and then
+// deleted again is still refused.
+// AC: TU-05.1
+#[tokio::test]
+async fn a_path_added_and_removed_again_in_the_range_is_still_refused() {
+    let world = World::new().await;
+    let added = world.commit_on(&world.base, "b.txt");
+    let with_workflow = {
+        let tree = world.tree_with(&added, "x.yml");
+        git(
+            &world.src,
+            &["commit-tree", "-p", &added, "-m", "add", &tree],
+        )
+    };
+    let reverted = {
+        let tree = git(&world.src, &["rev-parse", &format!("{added}^{{tree}}")]);
+        git(
+            &world.src,
+            &["commit-tree", "-p", &with_workflow, "-m", "revert", &tree],
+        )
+    };
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &reverted],
+    );
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Files(vec!["b.txt"]),
+    };
+    assert_eq!(
+        git(
+            world.repo.path(),
+            &["diff", "--name-only", &world.base, &reverted]
+        ),
+        "b.txt",
+        "the net diff alone looks harmless"
+    );
+
+    let why = refused_push(world.repo.check_push(&reverted, &limits).await);
+
+    assert!(why.contains("outside") && why.contains("x.yml"), "{why}");
+}
+
+// H5: a tree bomb in a pushed range or in head's folder is refused after the first entries past
+// the bound, without listing it (it would list 20^10 paths).
+// AC: TU-05.1
+#[tokio::test]
+async fn a_tree_bomb_is_refused_by_the_push_check_and_the_folder_commit() {
+    let world = World::new().await;
+    let bomb = tree_bomb(&world.src, 20, 10);
+    let head = commit_with_tree(&world, &world.base, "tickets", &bomb);
+    git(
+        world.repo.path(),
+        &["fetch", "-q", &world.src.to_string_lossy(), &head],
+    );
+    let limits = PushLimits {
+        base: &world.base,
+        paths: PushPaths::Under("tickets"),
+    };
+    let started = std::time::Instant::now();
+
+    let why = refused_push(world.repo.check_push(&head, &limits).await);
+    assert!(why.contains("more than"), "{why}");
+
+    let export = world.tmp.path().join("empty-export");
+    std::fs::create_dir_all(&export).expect("export");
+    let refused = world
+        .repo
+        .commit_folder(&FolderCommit {
+            run: RunId::new(),
+            head: &head,
+            export: &export,
+            folder: "tickets",
+            message: &["feat: slice"],
+            identity: None,
+        })
+        .await;
+    assert!(
+        matches!(&refused, Err(InspectError::Refused(why)) if why.contains("more than")),
+        "{refused:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }

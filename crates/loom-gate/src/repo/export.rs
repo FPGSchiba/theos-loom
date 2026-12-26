@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use loom_run::git::{self, Caps, Input};
+use loom_run::git::{self, Bound, Bounded, Caps, Input};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::checkout::{Checkout, check_rev};
@@ -25,6 +25,8 @@ use crate::GateError;
 
 /// The most data memory the git of an export may hold.
 const EXPORT_DATA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The most bytes one entry of a listing takes: its mode, type, id and a path git allows.
+const MAX_ENTRY_BYTES: u64 = 4096 + 128;
 /// The longest header line of `cat-file --batch` that is read: `<id> blob <size>`.
 const MAX_HEADER: u64 = 256;
 
@@ -83,17 +85,8 @@ impl Checkout {
         caps: ExportCaps,
     ) -> Result<(), GateError> {
         check_rev(commit)?;
-        let listing = self
-            .git_bytes(&["ls-tree", "-r", "-z", "--full-tree", commit, "--"])
-            .await?;
+        let listing = self.listing(commit, caps).await?;
         let entries = parse_listing(&listing)?;
-        if entries.len() > caps.max_entries {
-            return Err(GateError::TooLarge(format!(
-                "{} files, the cap is {}",
-                entries.len(),
-                caps.max_entries
-            )));
-        }
         if entries.is_empty() {
             return Ok(());
         }
@@ -114,6 +107,28 @@ impl Checkout {
         tokio::time::timeout(caps.time, self.stream(&entries, &sizes, &targets, caps))
             .await
             .map_err(|_| bad_output(format!("the export did not end within {:?}", caps.time)))?
+    }
+
+    /// The recursive listing of `commit`'s tree (`ls-tree -r -z`), read as it comes and cut off past
+    /// `caps.max_entries` entries: a tree that reuses one subtree many times lists as billions of
+    /// paths from a few KiB, and is [`GateError::TooLarge`] after the first entries past the cap.
+    async fn listing(&self, commit: &str, caps: ExportCaps) -> Result<Vec<u8>, GateError> {
+        let args = ["ls-tree", "-r", "-z", "--full-tree", commit, "--"].map(OsStr::new);
+        let bound = Bound {
+            records: caps.max_entries,
+            bytes: (caps.max_entries as u64 + 1).saturating_mul(MAX_ENTRY_BYTES),
+            separator: 0,
+        };
+        let too_many =
+            || GateError::TooLarge(format!("more than {} files, the cap", caps.max_entries));
+        match git::run_capped_bounded(Some(self.path()), &args, caps.git(), bound).await {
+            Ok(Bounded::Complete(listing)) => Ok(listing),
+            Ok(Bounded::Over) => Err(too_many()),
+            Err(git::GitError::TimedOut { limit, .. }) => Err(GateError::TooLarge(format!(
+                "its listing did not end within {limit:?}"
+            ))),
+            Err(other) => Err(other.into()),
+        }
     }
 
     /// The size of each entry's blob, from `cat-file --batch-check`, in the entries' order.
@@ -176,11 +191,7 @@ impl Checkout {
         let read = async move {
             let mut reader = BufReader::new(stdout);
             for ((entry, size), target) in entries.iter().zip(sizes).zip(targets) {
-                if let Some(parent) = target.parent() {
-                    tokio::fs::create_dir_all(parent)
-                        .await
-                        .map_err(io(parent))?;
-                }
+                make_parent(target, &entry.path).await?;
                 let mut file = create_new(target, &entry.path).await?;
                 copy_blob(&mut reader, &entry.id, *size, &mut file, target).await?;
             }
@@ -276,6 +287,24 @@ where
         return Err(bad_output(format!("`{id}` is cut short")));
     }
     Ok(())
+}
+
+/// Makes the folders `target` goes in. Where case does not count, a file `A` and a folder `a/`
+/// are one name: that is a [`GateError::PathClash`] of `path`, like two files.
+async fn make_parent(target: &Path, path: &str) -> Result<(), GateError> {
+    let Some(parent) = target.parent() else {
+        return Ok(());
+    };
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|source| match source.kind() {
+            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotADirectory => {
+                GateError::PathClash {
+                    path: path.to_owned(),
+                }
+            }
+            _ => io(parent)(source),
+        })
 }
 
 /// Makes `target`, a file that must not exist yet: on a file system that folds case,
@@ -456,6 +485,21 @@ mod tests {
             }
             Err(other) => panic!("{other}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_where_a_folder_goes_is_a_clash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a"), "file").expect("file");
+        let clash = make_parent(&dir.path().join("a").join("x"), "a/x").await;
+        assert!(
+            matches!(&clash, Err(GateError::PathClash { path }) if path == "a/x"),
+            "{clash:?}"
+        );
+        make_parent(&dir.path().join("b").join("x"), "b/x")
+            .await
+            .expect("a new folder");
+        assert!(dir.path().join("b").is_dir());
     }
 
     // AC: TU-06.2

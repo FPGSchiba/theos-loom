@@ -5,14 +5,24 @@
 //!
 //! - it descends from the base (`merge-base --is-ancestor`);
 //! - the range `base..commit` holds no merge commit (`rev-list --merges`);
-//! - every path that differs between the base and the commit (`diff-tree`) is on the role's list
-//!   ([`PushPaths`]): the refiner's design and plan, the slicer's epic's `tickets/` folder.
+//! - every path that **any commit of the range** changes (`log --name-only`, not only the net diff:
+//!   a commit that adds a workflow and a later one that deletes it would still be pushed) is on the
+//!   role's list ([`PushPaths`]): the refiner's design and plan, the slicer's epic's `tickets/`.
+//!
+//! The listings are bounded (`InspectRepo::listing`): a range of more than
+//! [`MAX_RANGE_COMMITS`] commits, a commit whose tree lists more paths than the cap (a tree bomb:
+//! git's diff would queue every path), or git that runs past its time, is refused too.
 //!
 //! Anything else is [`InspectError::Refused`], naming what is wrong: the step blocks the item with
 //! it, instead of failing and trying again.
 
 use super::{InspectError, InspectRepo};
-use loom_run::git::{GitError, Input};
+use std::collections::BTreeSet;
+
+use loom_run::git::GitError;
+
+/// The most commits one push may carry.
+pub const MAX_RANGE_COMMITS: usize = 1000;
 
 /// The paths a push may change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,12 +72,13 @@ pub struct PushLimits<'a> {
 }
 
 impl InspectRepo {
-    /// Checks the commit `rev` of this repository against `limits` (H4) and returns the paths it
-    /// changes against the base.
+    /// Checks the commit `rev` of this repository against `limits` (H4) and returns the paths the
+    /// commits of `base..rev` change, sorted.
     ///
     /// # Errors
     /// [`InspectError::Refused`] when `rev` does not descend from the base, the range has a merge
-    /// commit, or a path outside the role's list changed; [`InspectError::Git`] when git fails.
+    /// commit, a commit of it changes a path outside the role's list, or a listing is over its
+    /// bound or its time; [`InspectError::Git`] when git fails.
     pub async fn check_push(
         &self,
         rev: &str,
@@ -81,35 +92,72 @@ impl InspectRepo {
                     "{rev} does not descend from the base {base}"
                 )));
             }
+            Err(GitError::TimedOut { limit, .. }) => {
+                return Err(InspectError::Refused(format!(
+                    "git could not tell within {limit:?} whether {rev} descends from {base}"
+                )));
+            }
             Err(other) => return Err(other.into()),
         }
         let range = format!("{base}..{rev}");
-        let merges = self.git(&["rev-list", "--merges", &range, "--"]).await?;
-        if !merges.is_empty() {
-            let shas: Vec<&str> = merges.lines().collect();
+        let commits = self
+            .listing(
+                &["rev-list", "--parents", &range, "--"],
+                b'\n',
+                "the range's commits",
+            )
+            .await?;
+        let commits = String::from_utf8_lossy(&commits);
+        let commits: Vec<Vec<&str>> = commits
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        if commits.len() > MAX_RANGE_COMMITS {
             return Err(InspectError::Refused(format!(
-                "the range {range} has merge commits: {}",
-                shas.join(", ")
+                "the range {range} has {} commits, more than the {MAX_RANGE_COMMITS} Loom pushes",
+                commits.len()
             )));
         }
+        let merges: Vec<&str> = commits
+            .iter()
+            .filter(|c| c.len() > 2)
+            .filter_map(|c| c.first().copied())
+            .collect();
+        if !merges.is_empty() {
+            return Err(InspectError::Refused(format!(
+                "the range {range} has merge commits: {}",
+                merges.join(", ")
+            )));
+        }
+        // Every commit's tree is listed (bounded, streamed) before anything diffs it: git's diff
+        // queues every path first, so a tree bomb must be refused before it gets there.
+        for sha in commits.iter().filter_map(|c| c.first()) {
+            let what = format!("the tree of {sha}");
+            self.listing(&["ls-tree", "-r", "-z", "--name-only", sha], 0, &what)
+                .await?;
+        }
         let listing = self
-            .git_with(
+            .listing(
                 &[
-                    "diff-tree",
-                    "-r",
-                    "-z",
+                    "log",
+                    "--format=",
                     "--name-only",
+                    "-z",
                     "--no-renames",
-                    base,
-                    rev,
+                    &range,
+                    "--",
                 ],
-                Input::default(),
+                0,
+                "the range's changed paths",
             )
             .await?;
         let changed: Vec<String> = String::from_utf8_lossy(&listing)
             .split('\0')
+            .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
         let outside: Vec<&str> = changed
             .iter()

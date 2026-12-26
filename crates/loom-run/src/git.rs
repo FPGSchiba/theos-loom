@@ -200,6 +200,130 @@ pub async fn run_capped_with(
     execute_with(command, &capped_display(args), Some(caps.time), input.stdin).await
 }
 
+/// How much output a bounded call ([`run_capped_bounded`]) may give: at most `records` records
+/// (each ended by `separator`) and at most `bytes` bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bound {
+    /// The most records.
+    pub records: usize,
+    /// The most bytes.
+    pub bytes: u64,
+    /// The byte that ends a record (`0` for `-z` output).
+    pub separator: u8,
+}
+
+/// What a bounded call gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bounded {
+    /// Git ended within the bound; its whole stdout.
+    Complete(Vec<u8>),
+    /// Git's output went past the bound: git and what it started were killed then, and nothing it
+    /// wrote is kept.
+    Over,
+}
+
+/// The most of git's stderr a bounded call keeps for its error message.
+const MAX_STDERR: u64 = 64 * 1024;
+
+/// [`run_capped`] for a listing whose size the data decides (a recursive `ls-tree`, a `log
+/// --name-only` over a worker's commits): git's stdout is read as it comes and counted, and git is
+/// killed with its process group as soon as it goes past `bound` ([`Bounded::Over`]), so a tree
+/// that reuses one subtree many times (a few KiB that list as billions of paths) costs neither
+/// memory nor time.
+///
+/// # Errors
+/// [`GitError`], among them [`GitError::TimedOut`] when `caps.time` passes.
+pub async fn run_capped_bounded(
+    cwd: Option<&Path>,
+    args: &[&OsStr],
+    caps: Caps,
+    bound: Bound,
+) -> Result<Bounded, GitError> {
+    let line = capped_display(args);
+    let spawn_error = |source| GitError::Spawn {
+        command: line.clone(),
+        source,
+    };
+    let mut command = capped_command(cwd, args, caps);
+    procgroup::isolate(&mut command);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
+    let mut group = GroupKill::new(&child);
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let read = async move {
+        let Some(mut stdout) = stdout else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut out = Vec::new();
+        let mut records = 0usize;
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = stdout.read(&mut chunk).await?;
+            if n == 0 {
+                return Ok::<_, std::io::Error>(Some(out));
+            }
+            let part = &chunk[..n];
+            records = records.saturating_add(part.split(|b| *b == bound.separator).count() - 1);
+            if records > bound.records || (out.len() + n) as u64 > bound.bytes {
+                return Ok(None);
+            }
+            out.extend_from_slice(part);
+        }
+    };
+    // Its own task: a git that is past its bound is blocked on stdout and never closes stderr, so
+    // stderr must not hold up the kill.
+    let drain = tokio::spawn(async move {
+        let mut errors = Vec::new();
+        if let Some(stderr) = stderr {
+            let _ = stderr.take(MAX_STDERR).read_to_end(&mut errors).await;
+        }
+        errors
+    });
+    let Ok(read) = tokio::time::timeout(caps.time, read).await else {
+        group.kill();
+        if let Err(error) = child.kill().await {
+            tracing::warn!(%error, command = %line, "could not kill a timed-out git");
+        }
+        drain.abort();
+        return Err(GitError::TimedOut {
+            command: line,
+            limit: caps.time,
+        });
+    };
+    let out = match read {
+        Ok(Some(out)) => out,
+        Ok(None) => {
+            group.kill();
+            if let Err(error) = child.kill().await {
+                tracing::warn!(%error, command = %line, "could not kill a git past its bound");
+            }
+            drain.abort();
+            return Ok(Bounded::Over);
+        }
+        Err(source) => {
+            drain.abort();
+            return Err(spawn_error(source));
+        }
+    };
+    let status = child.wait().await.map_err(spawn_error)?;
+    group.disarm();
+    if status.success() {
+        drain.abort();
+        Ok(Bounded::Complete(out))
+    } else {
+        let errors = drain.await.unwrap_or_default();
+        Err(GitError::Failed {
+            command: line,
+            status,
+            stderr: String::from_utf8_lossy(&errors).trim().to_owned(),
+        })
+    }
+}
+
 /// [`run_capped`] for a caller that is not async: the same caps and the same `prlimit` wrapper, the
 /// time cap held by polling the child and killing it past `caps.time` (git and the one or two
 /// processes it starts; there is no process group). Returns git's stdout as it is.
@@ -787,5 +911,47 @@ mod tests {
             "{}",
             trimmed(&ident)
         );
+    }
+
+    #[tokio::test]
+    async fn a_bounded_call_is_cut_off_past_its_records_or_its_bytes() {
+        let caps = Caps {
+            time: Duration::from_secs(30),
+            data_bytes: 1 << 30,
+        };
+        // `git var -l` prints many lines; `git version` one.
+        let bound = |records, bytes| Bound {
+            records,
+            bytes,
+            separator: b'\n',
+        };
+        let many = run_capped_bounded(
+            None,
+            &["var".as_ref(), "-l".as_ref()],
+            caps,
+            bound(1, 1 << 20),
+        )
+        .await
+        .expect("git var runs");
+        assert_eq!(many, Bounded::Over);
+        let few_bytes = run_capped_bounded(None, &["version".as_ref()], caps, bound(10, 3))
+            .await
+            .expect("git version runs");
+        assert_eq!(few_bytes, Bounded::Over);
+        let whole = run_capped_bounded(None, &["version".as_ref()], caps, bound(10, 1 << 20))
+            .await
+            .expect("git version runs");
+        assert!(
+            matches!(&whole, Bounded::Complete(out) if out.starts_with(b"git version")),
+            "{whole:?}"
+        );
+        let failed = run_capped_bounded(
+            None,
+            &["no-such-command".as_ref()],
+            caps,
+            bound(10, 1 << 20),
+        )
+        .await;
+        assert!(matches!(failed, Err(GitError::Failed { .. })), "{failed:?}");
     }
 }

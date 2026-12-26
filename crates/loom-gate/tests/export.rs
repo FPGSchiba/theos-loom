@@ -2,6 +2,7 @@
 //! H5): the sizes and the entry count are checked with `cat-file --batch-check` before anything
 //! is written, and the blobs are streamed.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -110,7 +111,7 @@ async fn an_export_over_its_entry_cap_writes_nothing() -> TestResult {
     let refused = Checkout::at(&src).export_tree(&commit, &out, caps).await;
 
     assert!(
-        matches!(&refused, Err(GateError::TooLarge(why)) if why.contains("3 files")),
+        matches!(&refused, Err(GateError::TooLarge(why)) if why.contains("more than 2 files")),
         "{refused:?}"
     );
     assert_eq!(std::fs::read_dir(&out)?.count(), 0, "nothing is written");
@@ -131,5 +132,66 @@ async fn an_export_of_a_missing_commit_is_an_error() -> TestResult {
         .await;
 
     assert!(matches!(missing, Err(GateError::Git(_))), "{missing:?}");
+    Ok(())
+}
+
+/// Writes `input` to `git <args>` in `dir`; its trimmed stdout.
+fn git_in(dir: &Path, args: &[&str], input: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+    let mut child = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    child.stdin.take().ok_or("no stdin")?.write_all(input)?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?} failed").into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// A commit in `dir` whose tree nests one subtree `width` times on each of `depth` levels: a few
+/// KiB of objects that list as `width ^ depth` files.
+fn tree_bomb(dir: &Path, width: usize, depth: usize) -> Result<String, Box<dyn std::error::Error>> {
+    let blob = git_in(dir, &["hash-object", "-w", "--stdin"], b"x")?;
+    let mut entry = ("100644", "blob", blob);
+    for _ in 0..depth {
+        let mut listing = String::new();
+        for i in 0..width {
+            writeln!(listing, "{} {} {}\tn{i}", entry.0, entry.1, entry.2)?;
+        }
+        let tree = git_in(dir, &["mktree"], listing.as_bytes())?;
+        entry = ("040000", "tree", tree);
+    }
+    git(dir, &["commit-tree", "-m", "bomb", &entry.2])
+}
+
+// H5: the listing is cut off past the entry cap as it comes, so a tree bomb neither hangs nor
+// fills memory.
+#[tokio::test]
+async fn a_tree_bomb_is_too_large_without_being_listed() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(&src)?;
+    git(&src, &["init", "-q", "-b", "main"])?;
+    let bomb = tree_bomb(&src, 20, 10)?;
+    let out = tmp.path().join("out");
+    std::fs::create_dir_all(&out)?;
+    let started = std::time::Instant::now();
+
+    let refused = Checkout::at(&src).export_tree(&bomb, &out, CAPS).await;
+
+    assert!(
+        matches!(&refused, Err(GateError::TooLarge(why)) if why.contains("more than 1000 files")),
+        "{refused:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(std::fs::read_dir(&out)?.count(), 0, "nothing is written");
     Ok(())
 }

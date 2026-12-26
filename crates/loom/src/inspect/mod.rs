@@ -46,7 +46,7 @@ use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
 use loom_run::capture::manifest::is_sha;
 use loom_run::capture::{Capture, CaptureLimits, Manifest};
-use loom_run::git::{self, Caps, FETCH_LIMIT, GitError, Input};
+use loom_run::git::{self, Bound, Bounded, Caps, FETCH_LIMIT, GitError, Input};
 use loom_run::locks;
 use thiserror::Error;
 use tokio::sync::OwnedMutexGuard;
@@ -54,7 +54,7 @@ use tokio::sync::OwnedMutexGuard;
 use crate::git_auth::{AuthError, GitAuth};
 
 pub use commit::{FolderCommit, made_ref};
-pub use content::{PushLimits, PushPaths};
+pub use content::{MAX_RANGE_COMMITS, PushLimits, PushPaths};
 pub use host_git::{MIN_GIT, check_host, check_version};
 pub use sweep::sweep_runs;
 
@@ -71,6 +71,11 @@ const CHECK_CAPS: Caps = Caps {
     time: Duration::from_secs(30),
     data_bytes: BUNDLE_DATA_BYTES,
 };
+
+/// The most records (paths, shas) a listing of run data may give (`InspectRepo::listing`).
+pub const MAX_LISTED: usize = 100_000;
+/// The most bytes one record of a listing takes: a path git allows and its metadata.
+const MAX_RECORD_BYTES: u64 = 4096 + 128;
 
 /// Set once the host passed [`check_host`] in this process.
 static HOST_CHECKED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
@@ -528,8 +533,18 @@ impl InspectRepo {
         {
             return Err(InspectError::Name(format!("branch {branch:?}")));
         }
-        let changed = self.check_push(rev, limits).await?;
-        let spec = format!("{rev}:{target}");
+        // One sha for the check and the push: a ref that moved in between can't swap the commit.
+        let sha = self
+            .git(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ])
+            .await
+            .map_err(|_| InspectError::Name(format!("rev {rev:?}: not a commit here")))?;
+        let changed = self.check_push(&sha, limits).await?;
+        let spec = format!("{sha}:{target}");
         let args = [
             "--git-dir".as_ref(),
             self.path.as_os_str(),
@@ -549,6 +564,35 @@ impl InspectRepo {
         let mut all: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.path.as_os_str()];
         all.extend(args.iter().map(OsStr::new));
         git::run_capped_blocking(None, &all, CHECK_CAPS)
+    }
+
+    /// Runs `git <args>` on this repository under [`CHECK_CAPS`], for a listing of run data whose
+    /// size the data decides: at most [`MAX_LISTED`] records ended by `separator`, read as they
+    /// come. Past that, or past its time, git is killed and the listing of `what` is
+    /// [`InspectError::Refused`]: a worker's data that Loom will not handle, which blocks the item.
+    pub(crate) async fn listing(
+        &self,
+        args: &[&str],
+        separator: u8,
+        what: &str,
+    ) -> Result<Vec<u8>, InspectError> {
+        let mut all: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.path.as_os_str()];
+        all.extend(args.iter().map(OsStr::new));
+        let bound = Bound {
+            records: MAX_LISTED,
+            bytes: (MAX_LISTED as u64 + 1).saturating_mul(MAX_RECORD_BYTES),
+            separator,
+        };
+        match git::run_capped_bounded(None, &all, CHECK_CAPS, bound).await {
+            Ok(Bounded::Complete(out)) => Ok(out),
+            Ok(Bounded::Over) => Err(InspectError::Refused(format!(
+                "{what}: more than {MAX_LISTED} entries"
+            ))),
+            Err(GitError::TimedOut { limit, .. }) => Err(InspectError::Refused(format!(
+                "git could not list {what} within {limit:?}"
+            ))),
+            Err(other) => Err(other.into()),
+        }
     }
 
     /// Runs `git <args>` on this repository with `input`, under [`CHECK_CAPS`]; stdout as it is.

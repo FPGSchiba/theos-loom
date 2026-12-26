@@ -75,6 +75,9 @@ App is checked, and only then the database, the network and the containers are r
   `refs/runs/<run id>/{head,snapshot}` under a memory and time cap, and checked against its
   manifest; host-side checks and pushes read only these refs. Fetches into one repository hold
   its lock (`InspectRepo::lock`); a `gc` must hold it too.
+- **The mirrors fsck their history** (`fetch.fsckObjects`, spec H4): a repository whose old
+  commits have fsck errors fails its first clone. For a legitimate one, list those objects in a
+  file and point the mirror at it with `fetch.fsck.skipList` (git's own escape hatch).
 - **The decider seam** (`loom_core::decider`): every question and approval goes through the
   `Decider` trait. P05 ships no production decider, so `serve` refuses to start without one; P11
   brings the first. The test stand-in (`tests/support/stand_in.rs`) is for tests only (decision 0043).
