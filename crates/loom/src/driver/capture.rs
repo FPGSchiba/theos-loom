@@ -33,6 +33,7 @@ use loom_run::dispatch;
 use loom_run::workspace::mirror_path;
 
 use super::RunPlan;
+use crate::backoff::Backoff;
 use crate::config::CaptureConfig;
 use crate::inspect::{InspectError, InspectRepo, RunRefs};
 use crate::step::Remote;
@@ -65,6 +66,7 @@ pub struct Capturing {
     capturer: Arc<dyn RunCapturer>,
     config: CaptureConfig,
     remote: Remote,
+    backoff: Backoff,
 }
 
 impl Capturing {
@@ -76,7 +78,20 @@ impl Capturing {
             capturer,
             config,
             remote,
+            backoff: Backoff::default(),
         }
+    }
+
+    /// Waits as `backoff` says between tries of what a verdict asks GitHub.
+    #[must_use]
+    pub fn with_backoff(mut self, backoff: Backoff) -> Self {
+        self.backoff = backoff;
+        self
+    }
+
+    /// How the reads of GitHub that a verdict needs are tried again.
+    pub(super) fn backoff(&self) -> &Backoff {
+        &self.backoff
     }
 
     /// The server's `[capture]` section.

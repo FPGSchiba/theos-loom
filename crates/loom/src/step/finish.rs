@@ -4,7 +4,7 @@
 use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
-use loom_store::runs::{DeciderCall, RunRow};
+use loom_store::runs::DeciderCall;
 
 use super::{StepDeps, StepError, finish_implementer, finish_refiner, finish_slicer};
 use crate::verdict::Report;
@@ -26,7 +26,7 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
         })?;
     let calls = deps.stores.runs.calls(run).await?;
     let escalated = calls.iter().any(DeciderCall::escalated);
-    if !escalated && !passed(&row) {
+    if !escalated && !Report::stored_passed(&row) {
         return Err(StepError::Run {
             run,
             reason: "it neither passed nor escalated, so there is nothing to finish".to_owned(),
@@ -37,12 +37,4 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
         Role::Implementer => finish_implementer::run(deps, item, &row).await,
         Role::Slicer => finish_slicer::run(deps, item, &row).await,
     }
-}
-
-/// Whether the run's stored verdict found nothing undone.
-pub(super) fn passed(row: &RunRow) -> bool {
-    row.verdict
-        .as_ref()
-        .and_then(|v| serde_json::from_value::<Report>(v.clone()).ok())
-        .is_some_and(|r| r.passed())
 }

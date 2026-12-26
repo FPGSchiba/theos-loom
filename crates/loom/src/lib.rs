@@ -3,6 +3,7 @@
 
 pub mod audit_cmd;
 pub mod audit_task;
+pub mod backoff;
 pub mod cli;
 #[cfg(unix)]
 pub mod config;

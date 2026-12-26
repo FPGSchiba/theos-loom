@@ -23,6 +23,8 @@
 //!   bare remote (see `fake_gh_remote.rs`). With `--repo <owner/name>` and `FAKE_GH_REMOTES` set,
 //!   the remote is `<FAKE_GH_REMOTES>/<owner>/<name>.git`; without, the `origin` of the directory
 //!   the command ran in (the worker's own `gh` in its clone).
+//! - When the file `<FAKE_GH_STATE>.fail-views` holds a number `n` > 0, `pr view` counts it down
+//!   and fails, as GitHub does for a while.
 //! - `FAKE_GH_FAIL=1` makes every command exit 1 after printing `fake gh failure` and the value of
 //!   `GH_TOKEN` to stderr (to prove the caller scrubs it).
 
@@ -40,6 +42,9 @@ fn main() -> ExitCode {
     if std::env::var("FAKE_GH_FAIL").is_ok_and(|v| v == "1") {
         let token = std::env::var("GH_TOKEN").unwrap_or_default();
         return fail(&format!("fake gh failure {token}"));
+    }
+    if args.get(1).is_some_and(|a| a == "view") && views_fail() {
+        return fail("HTTP 502: Bad Gateway");
     }
     if let Some(done) = remote::handle(&args) {
         return match done {
@@ -59,6 +64,19 @@ fn main() -> ExitCode {
         }
         _ => ExitCode::SUCCESS,
     }
+}
+
+/// Whether this `pr view` is one of those the test wants to fail; counts it.
+fn views_fail() -> bool {
+    let Ok(state) = std::env::var("FAKE_GH_STATE") else {
+        return false;
+    };
+    let path = format!("{state}.fail-views");
+    let left: u32 = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    left > 0 && std::fs::write(&path, (left - 1).to_string()).is_ok()
 }
 
 fn record(args: &[String]) {

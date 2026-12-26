@@ -37,12 +37,19 @@ pub(super) async fn verdict(
     );
     match plan.role {
         Role::Implementer => {
-            let pr = prs.of_branch(&plan.repo_slug, &plan.branch).await?;
-            view = view
-                .with_pr(pr)
-                .with_pushed_tip(capturing.remote(), &plan.repo_url, &plan.branch)
+            let (remote, backoff) = (capturing.remote(), capturing.backoff());
+            let pr = backoff
+                .read("the pull request of the run's branch", || {
+                    prs.of_branch(&plan.repo_slug, &plan.branch)
+                })
+                .await?;
+            let tip = backoff
+                .read("the tip of the run's branch", || {
+                    remote.tip(&plan.repo_url, &plan.branch)
+                })
                 .await
                 .map_err(|e| CheckError::Git(e.to_string()))?;
+            view = view.with_pr(pr).with_tip(tip);
         }
         Role::Slicer => view = view.with_plan_tree().await?,
         Role::Refiner => {}

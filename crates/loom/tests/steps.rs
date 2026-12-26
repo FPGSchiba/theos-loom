@@ -28,6 +28,7 @@ use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use loom::reconciler::{PollSource, Reconciler, ReconcilerConfig, no_sweep};
 use loom::step::{Remote, StepError, execute};
 use loom_core::decider::{
     ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
@@ -35,7 +36,7 @@ use loom_core::decider::{
 };
 use loom_core::kit::{AskDecider, DecidedBy, DeciderReply, Outcome, Role};
 use loom_core::reconcile::Step;
-use loom_core::run::RunId;
+use loom_core::run::{RunId, StopCause};
 use loom_core::state::{Cause, EpicState, ItemKind, ItemRef, StoryState, Target};
 use loom_store::runs::PrState;
 use serde_json::json;
@@ -508,6 +509,43 @@ async fn failed_implementer(l: &Loop) -> Res<(RunId, RunId)> {
     )?;
     l.rig.script(&json!({}))?;
     Ok((refiner, run))
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn an_implementer_loom_could_not_judge_keeps_its_pull_request_and_uses_no_retry() -> Res<()> {
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    l.rig.fail_views(1000)?;
+    let unjudged = step(&l, start(l.story(), Role::Implementer, 1)).await;
+    assert!(
+        matches!(unjudged, Err(StepError::Driver(_))),
+        "{unjudged:?}"
+    );
+    let runs = l.runs(&l.story()).await?;
+    assert_eq!(runs[1].stop_cause, Some(StopCause::Completed));
+    l.rig.fail_views(0)?;
+
+    let rec = Reconciler::new(
+        l.deps.clone(),
+        l.rig.db.pool(),
+        ReconcilerConfig {
+            poll_interval: std::time::Duration::from_secs(3600),
+            max_runs: 1,
+            shutdown_grace: std::time::Duration::from_secs(60),
+        },
+        no_sweep(),
+    )
+    .await?;
+    let steps = rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+
+    assert!(
+        steps.contains(&start(l.story(), Role::Implementer, 1)),
+        "{steps:?}"
+    );
+    assert_eq!(l.gh_calls_of("pr close")?.len(), 0);
+    l.finish().await
 }
 
 // AC: TU-05.4

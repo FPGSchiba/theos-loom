@@ -6,7 +6,8 @@
 //! `run_events` while the run goes on (`events`). When it ends the driver stores its end and
 //! stop cause and runs the capture (`capture`): the clone is data from then on (decision 0058).
 //! The verdict is computed from the capture in Loom's inspection repository and the run's decider
-//! calls (`judge`) and stored, and the socket and the planning copy are removed. Nothing on the host
+//! calls (`judge`) and stored; a completed run without a stored verdict was not judged, which the
+//! facts read as Loom's interruption, never as the run's failure (R-e). The socket and the planning copy are removed. Nothing on the host
 //! reads the clone after its capture, so the run directory (the clone) is removed then, unless the
 //! configuration keeps run directories for debugging (`keep_run_dirs`). The capture stays for the
 //! finish step, which pushes from Loom's repository; [`Driver::discard`] removes it and the run's

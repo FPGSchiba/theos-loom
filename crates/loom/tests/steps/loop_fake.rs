@@ -405,6 +405,10 @@ async fn a_refiner_whose_capture_fails_twice_blocks_the_story_naming_both_runs()
     for r in &runs {
         assert!(note.contains(&r.id.to_string()), "{note}");
     }
+    // The note says what went wrong, not only that something did.
+    for r in &runs {
+        assert!(note.contains(&format!("run {}: capture: ", r.id)), "{note}");
+    }
     sb.finish().await
 }
 
@@ -429,6 +433,10 @@ async fn two_captures_that_fail_on_loom_s_side_block_the_story_naming_both_runs(
     assert_eq!(run, Some(runs[1].id));
     for r in &runs {
         assert!(note.contains(&r.id.to_string()), "{note}");
+    }
+    // The note says what went wrong, not only that something did.
+    for r in &runs {
+        assert!(note.contains(&format!("run {}: capture: ", r.id)), "{note}");
     }
     sb.finish().await
 }

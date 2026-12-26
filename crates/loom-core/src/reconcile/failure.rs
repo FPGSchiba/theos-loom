@@ -4,20 +4,57 @@ use super::facts::{NotCounted, RunFact, RunOutcome};
 use crate::kit::Role;
 use crate::run::{CapKind, StopCause};
 
-/// How a run ended, from its stop cause, Loom's verdict and whether the decider escalated (R-e).
+/// The most findings a failure's note names, and the most characters of each: the note is for a
+/// person, the run's stored verdict has all of it.
+const NOTE_FINDINGS: usize = 5;
+const NOTE_FINDING_CHARS: usize = 400;
+
+/// What Loom's verdict found undone, on one line.
+fn told(findings: &[String]) -> String {
+    let mut said: Vec<String> = findings
+        .iter()
+        .take(NOTE_FINDINGS)
+        .map(|f| {
+            let line = f.split_whitespace().collect::<Vec<_>>().join(" ");
+            match line.char_indices().nth(NOTE_FINDING_CHARS) {
+                Some((end, _)) => format!("{}...", &line[..end]),
+                None => line,
+            }
+        })
+        .collect();
+    if findings.len() > NOTE_FINDINGS {
+        said.push(format!("and {} more", findings.len() - NOTE_FINDINGS));
+    }
+    said.join("; ")
+}
+
+/// How a run ended, from its stop cause, what Loom's verdict found undone (`None` without a stored
+/// verdict) and whether the decider escalated (R-e).
+///
+/// A completed run without a verdict was never judged: Loom stopped or could not reach what it
+/// judges by. That is Loom's interruption, not the run's failure. A finding is the cause that is
+/// told, also of a run that Loom failed because it could not capture it.
 ///
 /// An escalation wins over every cause: a person has to look at the item, and a new run would
 /// only reach the same escalation again. `Cancelled` is Loom stopping the run (shutdown or
 /// restart), so it isn't counted.
 #[must_use]
-pub fn outcome(cause: &StopCause, verdict_passed: bool, escalated: bool) -> RunOutcome {
+pub fn outcome(cause: &StopCause, verdict: Option<&[String]>, escalated: bool) -> RunOutcome {
     if escalated {
         return RunOutcome::Escalated;
     }
     let failed = |note: String| RunOutcome::Failed { note };
     match cause {
-        StopCause::Completed if verdict_passed => RunOutcome::Passed,
-        StopCause::Completed => failed("Loom's check of the run failed".to_owned()),
+        StopCause::Completed => match verdict {
+            Some([]) => RunOutcome::Passed,
+            Some(findings) => failed(format!("Loom's check: {}", told(findings))),
+            None => RunOutcome::NotCounted {
+                why: NotCounted::Interrupted,
+            },
+        },
+        StopCause::Failed { .. } if verdict.is_some_and(|f| !f.is_empty()) => {
+            failed(told(verdict.unwrap_or_default()))
+        }
         StopCause::Failed {
             exit_code: Some(code),
         } => failed(format!("the CLI failed with exit code {code}")),
@@ -170,15 +207,66 @@ mod tests {
         matches!(o, RunOutcome::Failed { .. })
     }
 
+    fn found(what: &[&str]) -> Vec<String> {
+        what.iter().map(|w| (*w).to_owned()).collect()
+    }
+
     // AC: TU-05.4
     #[test]
     fn completed_runs_pass_or_fail_by_the_verdict() {
         assert_eq!(
-            outcome(&StopCause::Completed, true, false),
+            outcome(&StopCause::Completed, Some(&[]), false),
             RunOutcome::Passed
         );
-        let o = outcome(&StopCause::Completed, false, false);
-        assert!(failed(&o), "{o:?}");
+        let findings = found(&["plan not committed", "no pull request"]);
+        assert_eq!(
+            outcome(&StopCause::Completed, Some(&findings), false),
+            RunOutcome::Failed {
+                note: "Loom's check: plan not committed; no pull request".to_owned()
+            }
+        );
+    }
+
+    // A completed run without a verdict is work nobody judged: Loom's fault, never the run's.
+    // AC: TU-05.4
+    #[test]
+    fn a_completed_run_without_a_verdict_is_interrupted() {
+        assert_eq!(
+            outcome(&StopCause::Completed, None, false),
+            RunOutcome::NotCounted {
+                why: NotCounted::Interrupted
+            }
+        );
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn a_capture_that_failed_is_the_cause_that_is_told() {
+        let findings = found(&["capture: HEAD is not the story branch"]);
+        let RunOutcome::Failed { note } = outcome(
+            &StopCause::Failed { exit_code: None },
+            Some(&findings),
+            false,
+        ) else {
+            panic!("not a failure");
+        };
+        assert!(
+            note.contains("capture: HEAD is not the story branch"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_note_stays_short_whatever_the_check_found() {
+        let findings: Vec<String> = (0..50)
+            .map(|n| format!("{n} {}", "ä".repeat(5000)))
+            .collect();
+        let RunOutcome::Failed { note } = outcome(&StopCause::Completed, Some(&findings), false)
+        else {
+            panic!("not a failure");
+        };
+        assert!(note.chars().count() < 3000, "{}", note.chars().count());
+        assert!(note.ends_with("and 45 more"), "{note}");
     }
 
     // AC: TU-05.4
@@ -194,7 +282,7 @@ mod tests {
             },
         ];
         for cause in causes {
-            let o = outcome(&cause, true, false);
+            let o = outcome(&cause, None, false);
             assert!(failed(&o), "{cause:?} gave {o:?}");
         }
     }
@@ -207,7 +295,7 @@ mod tests {
                 &StopCause::RateLimited {
                     resets_at: Some(42)
                 },
-                false,
+                None,
                 false
             ),
             RunOutcome::NotCounted {
@@ -217,13 +305,13 @@ mod tests {
             }
         );
         assert_eq!(
-            outcome(&StopCause::AuthFailed, false, false),
+            outcome(&StopCause::AuthFailed, None, false),
             RunOutcome::NotCounted {
                 why: NotCounted::AuthFailed
             }
         );
         assert_eq!(
-            outcome(&StopCause::Cancelled, false, false),
+            outcome(&StopCause::Cancelled, None, false),
             RunOutcome::NotCounted {
                 why: NotCounted::Interrupted
             }
@@ -239,7 +327,7 @@ mod tests {
             StopCause::Cancelled,
         ] {
             assert_eq!(
-                outcome(&cause, false, true),
+                outcome(&cause, None, true),
                 RunOutcome::Escalated,
                 "{cause:?}"
             );
@@ -248,13 +336,12 @@ mod tests {
 
     #[test]
     fn a_failure_note_says_what_ended_the_run() {
-        let note = |cause: StopCause, passed| match outcome(&cause, passed, false) {
+        let note = |cause: StopCause| match outcome(&cause, None, false) {
             RunOutcome::Failed { note } => note,
             other => format!("{other:?}"),
         };
-        assert!(note(StopCause::Completed, false).contains("check"));
-        assert!(note(StopCause::Failed { exit_code: Some(3) }, true).contains('3'));
-        assert!(note(StopCause::NoPrice { model: "m1".into() }, true).contains("m1"));
-        assert!(note(StopCause::Cap(CapKind::WallTime), true).contains("cap"));
+        assert!(note(StopCause::Failed { exit_code: Some(3) }).contains('3'));
+        assert!(note(StopCause::NoPrice { model: "m1".into() }).contains("m1"));
+        assert!(note(StopCause::Cap(CapKind::WallTime)).contains("cap"));
     }
 }

@@ -427,7 +427,7 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
             (RunOutcome::Passed, 1),
             (
                 RunOutcome::Failed {
-                    note: "Loom's check of the run failed".into()
+                    note: "Loom's check: the push is missing".into()
                 },
                 2
             ),
@@ -457,7 +457,7 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_run_that_ended_without_a_verdict_did_not_pass() -> TestResult {
+async fn a_completed_run_without_a_verdict_was_not_judged_and_is_interrupted() -> TestResult {
     let env = Env::new().await?;
     let target = story("SH-5");
     env.walk(&target, &[StoryState::Queued]).await?;
@@ -468,10 +468,12 @@ async fn a_run_that_ended_without_a_verdict_did_not_pass() -> TestResult {
         .end(run.id, &end(StopCause::Completed, None))
         .await?;
     let facts = env.facts().await?;
-    assert!(matches!(
+    assert_eq!(
         item!(&facts, "SH-5").runs[0].outcome,
-        RunOutcome::Failed { .. }
-    ));
+        RunOutcome::NotCounted {
+            why: NotCounted::Interrupted
+        }
+    );
     env.finish().await
 }
 

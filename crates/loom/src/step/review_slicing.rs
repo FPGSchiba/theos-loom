@@ -5,8 +5,8 @@ use loom_core::decider::{DeciderContext, SlicingPr, SlicingVerdict};
 use loom_core::state::ItemRef;
 use loom_store::runs::PrState;
 
-use super::finish::passed;
 use super::{StepDeps, StepError};
+use crate::verdict::Report;
 
 /// Asks the decider about slicing pull request `number` of `epic` and records its verdict.
 ///
@@ -37,7 +37,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
         repo: repo.clone(),
         number,
         epic: epic.clone(),
-        plan_check_clean: passed(&slicer),
+        plan_check_clean: Report::stored_passed(&slicer),
     };
     let ctx = DeciderContext {
         project: deps.project.clone(),

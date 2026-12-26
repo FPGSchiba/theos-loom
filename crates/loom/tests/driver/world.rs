@@ -9,7 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
+use loom::backoff::Backoff;
 use loom::config::CaptureConfig;
 use loom::driver::{Capturing, Driver, Placement, RunCapturer, RunPlan, Settings};
 use loom::github::Gh;
@@ -331,7 +333,8 @@ impl Rig {
                         image: "i".to_owned(),
                     },
                     Remote::ambient(),
-                ),
+                )
+                .with_backoff(Backoff::new([Duration::from_millis(10); 2])),
             )
             .with_settings(Settings {
                 loom_program: env!("CARGO_BIN_EXE_loom").to_owned(),
@@ -350,6 +353,12 @@ impl Rig {
     /// Tells the fake `claude` what to do in the next run.
     pub fn script(&self, script: &Value) -> Res<()> {
         fs::write(self.world.file("script.json"), script.to_string())?;
+        Ok(())
+    }
+
+    /// Makes the next `n` `gh pr view` fail, as GitHub does for a while.
+    pub fn fail_views(&self, n: u32) -> Res<()> {
+        fs::write(self.world.file("gh-state.json.fail-views"), n.to_string())?;
         Ok(())
     }
 

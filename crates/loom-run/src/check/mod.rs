@@ -123,6 +123,19 @@ pub enum CheckError {
     Plan(#[from] loom_plan::ReadError),
 }
 
+impl CheckError {
+    /// Whether the check could not be made because of what the worker left (a document or log that
+    /// does not read, a planning repo it broke, data over a cap): a finding about its work, where
+    /// every other error is Loom's or the host's.
+    #[must_use]
+    pub fn is_the_workers(&self) -> bool {
+        matches!(
+            self,
+            Self::DocumentTooBig { .. } | Self::TooLarge(_) | Self::Log { .. } | Self::Plan(_)
+        )
+    }
+}
+
 /// Checks the work of a worker of `role` in `work` against its `brief`, with git and files on the
 /// clone ([`CloneView`]).
 ///

@@ -70,19 +70,16 @@ pub async fn verdict_on(
     evidence: &Evidence,
 ) -> Result<Report, CheckError> {
     match judged(role, brief, view, rules, evidence).await {
-        // The worker's data is too large to judge (H5): the run fails its check, it is no error.
-        Err(CheckError::TooLarge(why)) => Ok(Report {
-            failures: vec![Finding::new(
-                Check::Role,
-                format!("the run's data is too large to check: {why}"),
-            )],
+        // The worker's data cannot be judged (H5): the run fails its check, it is no error.
+        Err(error) if error.is_the_workers() => Ok(Report {
+            failures: vec![Finding::new(Check::Role, error.to_string())],
             notes: Vec::new(),
         }),
         other => other,
     }
 }
 
-/// The verdict of [`verdict_on`], with a listing over its bound as an error.
+/// The verdict of [`verdict_on`], with what the worker left unreadable as an error.
 async fn judged(
     role: Role,
     brief: &Brief,

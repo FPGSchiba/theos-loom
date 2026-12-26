@@ -554,6 +554,23 @@ async fn a_planning_repo_that_cannot_be_read_stops_the_run_before_it_starts() ->
     rig.finish().await
 }
 
+// Loom's own fault never costs finished work: a GitHub that fails for a moment is asked again.
+#[tokio::test]
+async fn a_github_that_fails_twice_does_not_cost_the_run_its_verdict() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+    rig.fail_views(2)?;
+
+    let result = rig
+        .driver
+        .run(rig.world.plan(Role::Implementer, 1, vec![refiner.run]))
+        .await?;
+
+    assert!(result.passed(), "{:?}", result.report);
+    rig.finish().await
+}
+
 #[tokio::test]
 async fn a_verdict_that_cannot_be_made_is_an_error_after_the_run_is_ended() -> Res<()> {
     let rig = Rig::with(

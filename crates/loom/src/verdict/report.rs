@@ -1,6 +1,7 @@
 //! What the verdict found: a typed report, stored as the run's `verdict` and shown by
 //! `loom kit check`.
 
+use loom_store::runs::RunRow;
 use serde::{Deserialize, Serialize};
 
 /// Which part of the verdict found a failure.
@@ -49,6 +50,23 @@ pub struct Report {
 }
 
 impl Report {
+    /// The verdict stored with a run; `None` when it has none, or one this Loom does not read.
+    #[must_use]
+    pub fn stored(run: &RunRow) -> Option<Self> {
+        serde_json::from_value(run.verdict.clone()?)
+            .inspect_err(
+                |error| tracing::warn!(run = %run.id, %error, "the stored verdict does not read"),
+            )
+            .ok()
+    }
+
+    /// Whether the verdict stored with a run found nothing undone: the one reading of "the run
+    /// passed".
+    #[must_use]
+    pub fn stored_passed(run: &RunRow) -> bool {
+        Self::stored(run).is_some_and(|report| report.passed())
+    }
+
     /// Whether nothing is undone.
     #[must_use]
     pub fn passed(&self) -> bool {

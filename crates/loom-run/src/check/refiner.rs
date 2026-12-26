@@ -112,12 +112,13 @@ fn read(
             .failures
             .push(Failure::new(format!("{name} not committed: {rel}")));
     }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|e| CheckError::Io {
-            what: format!("cannot read {rel}"),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
-        })
+    let text = String::from_utf8(bytes).ok();
+    if text.is_none() {
+        report
+            .failures
+            .push(Failure::new(format!("{name} is not UTF-8 text: {rel}")));
+    }
+    Ok(text)
 }
 
 /// True when `wanted` (normalised, one or more lines) is a whole-line block of `text`, its first

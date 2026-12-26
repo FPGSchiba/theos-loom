@@ -14,8 +14,8 @@ use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 use loom_store::runs::RunRow;
 
-use super::finish::passed;
 use super::{StepDeps, StepError, block, leftovers, start};
+use crate::verdict::Report;
 
 /// Cleans up after run `failed` and starts the role's next attempt.
 ///
@@ -64,7 +64,7 @@ async fn implementer(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<bo
     let refined = runs
         .iter()
         .rev()
-        .find(|r| r.role == Role::Refiner && passed(r))
+        .find(|r| r.role == Role::Refiner && Report::stored_passed(r))
         .and_then(|r| r.head_commit.clone())
         .ok_or_else(|| StepError::Run {
             run: row.id,

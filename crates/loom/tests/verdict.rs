@@ -752,6 +752,54 @@ async fn a_base_branch_the_clone_does_not_have_is_an_error_not_a_finding() -> Te
     Ok(())
 }
 
+// What the worker leaves unreadable is a finding about its work, not a check that Loom could not
+// make: a run whose verdict is an error is judged as Loom's fault and starts again.
+// AC: TU-05.4
+#[tokio::test]
+async fn what_the_worker_left_unreadable_is_a_finding() -> TestResult {
+    let (dir, _) = refined()?;
+    fs::write(dir.path().join("design.md"), [0xff, 0xfe, 0x00])?;
+    commit(dir.path(), "docs: not text")?;
+    let report = refine(dir.path(), &no_evidence()).await?;
+    let text = failing(&report);
+    assert!(
+        text.contains("design.md") && text.contains("UTF-8"),
+        "{text}"
+    );
+
+    let b = branch(&both_tags(), &good_message)?;
+    fs::write(
+        b.dir.path().join(".git/loom/dispatches.jsonl"),
+        "{\"role\": 7}\n",
+    )?;
+    let report = implement(&b, GOOD_TITLE, &body(b.run)).await?;
+    let text = failing(&report);
+    assert!(text.contains("dispatches.jsonl"), "{text}");
+    Ok(())
+}
+
+// A slicer that breaks the planning repo itself is judged too.
+#[tokio::test]
+async fn a_planning_tree_that_does_not_read_is_a_finding() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    init(dir.path())?;
+    write(dir.path(), "README.md", "no loom.toml here\n")?;
+    commit(dir.path(), "docs: the start")?;
+    let mut brief = brief(Role::Slicer, &[]);
+    brief.output_dir = Some(".".into());
+    brief.epic = Some("components/web/tickets/epic-x".into());
+    let report = verdict(
+        Role::Slicer,
+        &brief,
+        dir.path(),
+        &no_evidence(),
+        &FakePr(None),
+    )
+    .await?;
+    assert!(failing(&report).contains("loom.toml"), "{report:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_gh_cli_finds_no_pull_request_in_a_directory_that_is_no_repo() -> TestResult {
     let dir = tempfile::tempdir()?;

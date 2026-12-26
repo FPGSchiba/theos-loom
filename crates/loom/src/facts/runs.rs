@@ -64,19 +64,7 @@ async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError>
     };
     let calls = cx.stores.runs.calls(row.id).await?;
     let escalated = calls.iter().any(DeciderCall::escalated);
-    Ok(outcome(cause, verdict_passed(row), escalated))
-}
-
-/// Whether Loom's verdict on the run passed; no verdict, or one that does not read, did not.
-fn verdict_passed(row: &RunRow) -> bool {
-    let Some(value) = &row.verdict else {
-        return false;
-    };
-    match serde_json::from_value::<Report>(value.clone()) {
-        Ok(report) => report.passed(),
-        Err(e) => {
-            tracing::warn!(run = %row.id, error = %e, "the stored verdict does not read");
-            false
-        }
-    }
+    let findings: Option<Vec<String>> =
+        Report::stored(row).map(|r| r.failures.into_iter().map(|f| f.what).collect());
+    Ok(outcome(cause, findings.as_deref(), escalated))
 }
