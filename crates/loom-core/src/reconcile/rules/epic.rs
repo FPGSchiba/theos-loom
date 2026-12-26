@@ -33,6 +33,10 @@ pub(super) fn steps(pass: &mut Pass<'_>, e: &ItemFacts) {
             to: Target::Epic(EpicState::Done),
             cause: Cause::StoriesMerged,
         }),
+        // Its content is the one the intake accepted, so whatever of it has no state is queued,
+        // whichever pass finds it: a crash between the moves of the pass that activated the epic, a
+        // plan error that is fixed or a story that is not dropped any more loses nothing.
+        EpicStatus::Active if ready => pass.queue_new_stories(&e.item, &Cause::IntakeAccepted),
         EpicStatus::Active | EpicStatus::Done | EpicStatus::Blocked { .. } => {}
     }
 }
@@ -57,7 +61,7 @@ fn taken_in(pass: &mut Pass<'_>, e: &ItemFacts) {
     let note = match verdict {
         IntakeVerdict::Accepted | IntakeVerdict::AcceptedWithNotes { .. } => {
             let cause = Cause::IntakeAccepted;
-            if pass.stories_of(&e.item).is_empty() {
+            if pass.stories_of(&e.item).is_empty() && !e.stories_left_out {
                 return pass.push(move_to(e, EpicState::Slicing, cause));
             }
             pass.push(move_to(e, EpicState::Active, cause.clone()));
@@ -179,10 +183,12 @@ fn slice_again(pass: &mut Pass<'_>, e: &ItemFacts, after: &RunFact) {
     );
 }
 
-/// Every story of the epic that isn't dropped has merged, and there is at least one.
+/// Every story of the epic that isn't dropped has merged, there is at least one, and none is left
+/// out of the poll.
 fn all_merged(pass: &Pass<'_>, e: &ItemFacts) -> bool {
     let stories = pass.stories_of(&e.item);
-    !stories.is_empty()
+    !e.stories_left_out
+        && !stories.is_empty()
         && stories
             .iter()
             .all(|s| s.status == Some(ItemStatus::Story(StoryStatus::Merged)))

@@ -39,6 +39,7 @@ fn blank(item: ItemRef) -> ItemFacts {
         component: ComponentStatus::Active,
         slicing: SlicingMode::Auto,
         intake: None,
+        stories_left_out: false,
         runs: Vec::new(),
         pr: None,
     }

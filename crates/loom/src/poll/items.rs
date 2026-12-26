@@ -32,6 +32,9 @@ pub struct Planned {
     /// The keys a story waits for, `after` and `needs` as the dependency graph has them, epic
     /// prerequisites included; empty for an epic.
     pub waits_for: Vec<String>,
+    /// The epic has stories that are left out of the poll for errors in the planning repo; `false`
+    /// for a story.
+    pub stories_left_out: bool,
     /// The repo-relative path that holds the item: an epic's folder, a story's file.
     pub scope: String,
 }
@@ -45,6 +48,9 @@ pub struct Skipped {
     pub path: String,
     /// Why it is left out.
     pub reason: String,
+    /// The planning repo has an error there, or in what it depends on; `false` for a story that is
+    /// only listed in `tickets.toml` and not written yet.
+    pub error: bool,
 }
 
 /// The items of `repo`, read from the work tree at `root`.
@@ -74,6 +80,7 @@ pub(super) fn plan(
     }
     walk.shared_keys();
     walk.unread_files(repo);
+    walk.mark_incomplete_epics();
     (walk.planned, walk.skipped)
 }
 
@@ -178,7 +185,20 @@ impl Walk<'_> {
             key: key.map(str::to_owned),
             path: path.to_owned(),
             reason,
+            error: true,
         });
+    }
+
+    /// Notes at each epic whether errors left out stories of it. After everything that skips.
+    fn mark_incomplete_epics(&mut self) {
+        for epic in &mut self.planned {
+            let folder = format!("{}/", epic.scope);
+            epic.stories_left_out = epic.item.kind == ItemKind::Epic
+                && self
+                    .skipped
+                    .iter()
+                    .any(|s| s.error && s.path.starts_with(&folder));
+        }
     }
 
     /// The reason the errors on `paths` give, `None` when there are none.
@@ -245,6 +265,7 @@ impl Walk<'_> {
             slicing,
             compliance: false,
             waits_for: Vec::new(),
+            stories_left_out: false,
             scope: epic.path.clone(),
         });
         for story in &epic.stories {
@@ -288,10 +309,14 @@ impl Walk<'_> {
             );
         }
         let Some(file) = &story.file else {
-            let reason = self
-                .broken(&[&path])
-                .unwrap_or_else(|| "it has no story file yet".to_owned());
-            return self.skip(Some(&key), &path, reason);
+            let broken = self.broken(&[&path]);
+            self.skipped.push(Skipped {
+                key: Some(key),
+                path,
+                error: broken.is_some(),
+                reason: broken.unwrap_or_else(|| "it has no story file yet".to_owned()),
+            });
+            return;
         };
         if let Some(reason) = self.broken(&[&file.path]) {
             return self.skip(Some(&key), &file.path, reason);
@@ -319,6 +344,7 @@ impl Walk<'_> {
             slicing: SlicingMode::Auto,
             compliance: file.front.origin == Some(Origin::Compliance),
             waits_for,
+            stories_left_out: false,
             scope: file.path.clone(),
         });
     }

@@ -46,6 +46,9 @@ pub struct ItemFacts {
     pub component: ComponentStatus,
     /// How the epic is sliced (`component.toml`). Epics only.
     pub slicing: SlicingMode,
+    /// The epic has stories that the poll left out because the planning repo has errors in them:
+    /// it is not empty (no slicing), and it is not done. Epics only.
+    pub stories_left_out: bool,
     /// The decider's intake verdict on the item's current content, `None` when there is none.
     /// Epics: given since the epic last moved to `intake`. Backlog stories: before they have a
     /// state.

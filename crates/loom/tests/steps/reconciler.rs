@@ -418,13 +418,14 @@ async fn a_shutdown_gives_a_step_in_progress_its_grace_and_returns() -> Res<()> 
 #[tokio::test]
 async fn a_trigger_wakes_the_loop_for_a_pass_on_the_last_poll() -> Res<()> {
     let l = Loop::new().await?;
-    // The epic is active and its content seen, so the loop never queues the story on its own and
+    // The epic is blocked and its content seen, so the loop never queues the story on its own and
     // the test's move of it races no step of the loop's.
     l.seed(
         &l.epic(),
         &[
             Target::Epic(EpicState::Intake),
             Target::Epic(EpicState::Active),
+            Target::Epic(EpicState::Blocked),
         ],
     )
     .await?;

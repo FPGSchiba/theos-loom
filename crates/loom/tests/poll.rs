@@ -374,6 +374,40 @@ async fn a_story_without_a_mark_is_ready_in_a_ready_epic_only() -> TestResult {
 }
 
 #[tokio::test]
+async fn an_epic_knows_that_a_story_of_it_was_left_out() -> TestResult {
+    let world = Planning::new()?;
+    let poller = poller(&world);
+    assert!(!find!(&poller.poll().await?, "SH-1").stories_left_out);
+
+    // A story file that does not read at all: no item comes of it.
+    let good = world.read(CLEAR)?;
+    world.write(
+        CLEAR,
+        "---
+type: [
+---
+",
+    )?;
+    world.push("docs: break a story")?;
+    assert!(find!(&poller.poll().await?, "SH-1").stories_left_out);
+
+    // A story without its key.
+    world.write(
+        CLEAR,
+        &good.replace(
+            "key: SH-4
+",
+            "",
+        ),
+    )?;
+    world.push("docs: no key")?;
+    let poll = poller.poll().await?;
+    assert!(find!(&poll, "SH-1").stories_left_out);
+    assert!(!find!(&poll, "SH-2").stories_left_out);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_story_waits_for_what_the_dependency_graph_says() -> TestResult {
     let world = Planning::new()?;
     let text = world.read(CLEAR)?.replace(

@@ -177,6 +177,7 @@ async fn item_facts(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<ItemFacts, Fac
             .cloned()
             .unwrap_or(ComponentStatus::Active),
         slicing: subject.planned.map_or(SlicingMode::Auto, |p| p.slicing),
+        stories_left_out: subject.planned.is_some_and(|p| p.stories_left_out),
         intake: changes::intake(cx, subject, status).await?,
         runs: runs::of(cx, &subject.item).await?,
         pr: prs::of(cx, &subject.item).await?,

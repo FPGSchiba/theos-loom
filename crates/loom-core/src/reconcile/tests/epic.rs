@@ -401,6 +401,59 @@ fn an_active_epic_whose_stories_all_merged_is_done() {
     assert_eq!(steps(vec![e]), vec![]);
 }
 
+// Queueing looks at what is, not at the pass that activated the epic: a crash between the moves, a
+// fixed plan error or a story that is no longer dropped still queues.
+// AC: TU-05.1
+#[test]
+fn an_active_unchanged_ready_epic_queues_every_story_without_a_state() {
+    let e = epic("E").epic_at(EpicStatus::Active);
+    let merged = story("S1", "E").story_at(StoryStatus::Merged);
+    let new = story("S2", "E");
+    let paused = story("S3", "E").with(|i| i.mark = Mark::Paused);
+    let dropped = story("S4", "E").with(|i| i.mark = Mark::Dropped);
+    let stories = [merged, new.clone(), paused.clone(), dropped];
+    let all = |e: &crate::reconcile::ItemFacts| {
+        std::iter::once(e.clone())
+            .chain(stories.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        steps(all(&e)),
+        vec![
+            queue(&new.item, Cause::IntakeAccepted),
+            queue(&paused.item, Cause::IntakeAccepted),
+        ]
+    );
+    // A paused epic queues nothing, and a changed one is taken in first.
+    assert_eq!(
+        steps(all(&e.clone().with(|i| i.mark = Mark::Paused))),
+        vec![]
+    );
+    assert_eq!(steps(all(&e.with(|i| i.changed = true))), vec![intake("E")]);
+}
+
+// AC: TU-05.6
+#[test]
+fn an_epic_with_stories_left_out_for_plan_errors_is_neither_sliced_nor_done() {
+    let taken_in = epic("E").epic_at(EpicStatus::Intake).with(|i| {
+        i.intake = Some(IntakeVerdict::Accepted);
+        i.stories_left_out = true;
+    });
+    assert_eq!(
+        steps(vec![taken_in.clone()]),
+        vec![mv(
+            &taken_in.item,
+            Target::Epic(EpicState::Active),
+            Cause::IntakeAccepted
+        )]
+    );
+    let active = epic("E")
+        .epic_at(EpicStatus::Active)
+        .with(|i| i.stories_left_out = true);
+    let merged = story("S1", "E").story_at(StoryStatus::Merged);
+    assert_eq!(steps(vec![active, merged]), vec![]);
+}
+
 // AC: TU-05.6
 #[test]
 fn with_review_a_slicing_pr_jann_closed_is_sliced_again_and_one_not_yet_reviewed_is_reviewed() {
