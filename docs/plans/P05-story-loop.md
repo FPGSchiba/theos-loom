@@ -765,3 +765,348 @@ of `loom` and `loom-run`. **ACs:** TU-05.1, TU-05.2.
   repository, the guard), commit `test(loom): a hostile clone runs nothing on the host (P05)`.
 - [ ] **Step 5:** run the full local gate, push to PR #50, add Part C's Rulings (spec §10.9) to the
   PR body, and watch the PR's checks until they finish; fix what fails.
+
+## Part D: Loom's faults are not the worker's (decisions 0060, 0061, spec §11)
+
+Approved by Jann, 27 Dec 2026. Added in the second addendum's refine step, built in a fresh session on
+PR #50 after round 3's fixes are pushed and spec §11 is on `main`; the review loop then resumes with
+round 4. Read spec §11 whole first. The ACs don't change; each task names the TU-05 ACs its tests
+keep proving.
+
+**Order:** D1 → D2 → D3 → D4 → D5 → D6 → D7 → D8 → D9, one after another. Every task leaves the
+workspace building and all tests green. The file, type and test names were checked against the code
+after round 3's fixes (45dae3c, with `main` merged in 1b5f7b7).
+
+**Tests that assert a replaced rule** are rewritten to the new rule in the task that changes it, never
+deleted, and listed in the PR body under "Rules replaced by decision 0060" with old and new name:
+
+| Test today | Task |
+|---|---|
+| `loom-core` `reconcile/tests/story.rs`: `five_interrupted_runs_in_a_row_block_the_item_naming_them`, `no_run_of_any_item_starts_before_the_account_s_rate_limit_resets`, `nothing_starts_while_the_sign_in_is_failing` | D4 |
+| `loom-core` `reconcile/failure.rs`: `a_completed_run_without_a_verdict_is_interrupted` | D5 |
+| `tests/driver.rs`: `a_capture_that_fails_on_loom_s_side_fails_the_run_and_uses_its_retry`, `a_verdict_that_cannot_be_made_is_an_error_after_the_run_is_ended`, `a_run_that_cannot_be_prepared_is_not_recorded_and_leaves_nothing` | D5 |
+| `tests/steps.rs`: `an_implementer_loom_could_not_judge_keeps_its_pull_request_and_uses_no_retry` (it starts a second run today; now the first one is judged later) | D5 |
+| `tests/steps/loop_fake.rs`: `two_captures_that_fail_on_loom_s_side_block_the_story_naming_both_runs` | D5 |
+| `tests/steps/edges.rs`: `a_slicer_whose_clone_is_lost_is_interrupted_and_uses_no_retry` | D5 |
+| `tests/poll/gather.rs`: `a_completed_run_without_a_verdict_was_not_judged_and_is_interrupted` | D5 |
+| `tests/inspect.rs`: `the_sweep_after_a_restart_drops_every_runs_refs_and_capture_folder` (the sweep keeps the unclosed runs) | D5 |
+| `tests/steps/reconciler.rs`: `a_finish_that_keeps_failing_in_the_same_way_blocks_its_item_with_the_cause`, `a_pass_after_an_auth_failed_run_starts_no_run` | D6 |
+| `tests/poll/gather.rs`: `auth_failed_counts_only_when_a_run_ended_so_since_the_server_started`, `the_latest_rate_limit_holds_back_every_run_until_it_resets` | D6 |
+| `loom-store` `tests/runs.rs`: `the_latest_rate_limit_is_the_last_run_that_ended_on_one`, `auth_failed_since_sees_only_runs_that_ended_so_after_the_time` (their functions go; the rule moves to the holds) | D6 |
+
+**These keep their rule** and stay as they are, apart from their setup: `tests/steps.rs`
+`a_refiner_whose_clone_is_lost_is_interrupted_and_uses_no_retry` (clone and capture both gone) and
+`tests/steps/loop_fake.rs` `a_refiner_whose_capture_fails_twice_blocks_the_story_naming_both_runs`
+(the worker broke its own clone).
+
+**Shared vocabulary (Part D):**
+- `loom_core::fault::{Fault { place: Place, what: String }, Place}`;
+  `enum Place { Host, Claude, Repository { repo: String }, Component { component: String }, Decider, Item { kind: ItemKind, key: String } }`;
+  `Place: Display + FromStr` gives the text of spec §11.2 (`repository o/n`), which is the stored key.
+  `Fault::new(place, what)` cuts `what` at 400 characters.
+- `StopCause::Loom { fault: Fault, worked: bool }`; `NotCounted::Fault { place: Place }`.
+- `RunFact` gains `ended_at: Option<i64>` and `worked: bool`; `RunOutcome` gains `Unsettled`.
+- `Step::Settle { item: ItemRef, run: RunId }`; `Step::kind() -> StepKind`;
+  `enum StepKind { Poll, Intake, Start, Settle, Finish, SlicingPr, PrState }` (`Start` covers `Retry`;
+  `SlicingPr` covers review and merge). `Block` and `Move` have no kind: only the database is needed.
+- `loom_core::reconcile::holds::{Hold { place, kind: StepKind, what, since: i64, tries: u32, next_try: Option<i64>, holds_back: Vec<String> }, needs(&Step, &ItemFacts, &Places) -> Vec<Place>, gap(tries: u32, poll: u64) -> u64, row_wait(row: usize) -> u64}`.
+  `next_try: None` waits for a restart. `Places { planning_repo, kit_repo }`; `ItemFacts` gains
+  `repository: Result<String, String>` (the component's slug, or why it has none).
+- `loom_store::holds::HoldStore`: `fail(&Fault, StepKind, NextTry, now) -> Hold`, `end(&Place, StepKind)`,
+  `current() -> Vec<Hold>`, `any_repository_between(from, to) -> bool`, `tried(&Place, StepKind, next_try)`,
+  `holds_back(&Place, StepKind, &[String])`, `after_restart(now)`; `enum NextTry { Gap, At(i64), Restart }`.
+
+---
+
+### Task D1: Faults, and how the CLI tells of an outage (`loom-core`, `loom-run::stream`)
+
+**Files:** create `crates/loom-core/src/fault.rs`; modify `crates/loom-core/src/run/{stop,event}.rs`,
+`crates/loom-core/src/reconcile/{facts,failure}.rs`, `crates/loom-run/src/stream.rs`,
+`crates/loom-run/src/runner/watch.rs`; fixtures `crates/loom-run/tests/fixtures/streams/{outage_529,outage_no_response,invalid_request}.jsonl`
+and their README lines. **ACs:** TU-05.4.
+
+**Produces:** the fault vocabulary; `RunEvent::ApiFailed { status: Option<i64>, error: String, last: bool }`
+(`last`: the CLI's result, not a retry); `RunEvent::Assistant::is_real(&self) -> bool`.
+
+- [ ] **Step 1: tests.** `fault.rs`: every `Place` reads back from its text; `Fault::new` cuts at 400
+  characters. `stream.rs`: an `api_retry` with status 529, 500, 408 or `null` is `ApiFailed { last: false }`;
+  429, 401 and 403 stay `RateLimited` and `AuthFailed`, but a 403 or 400 whose `error` is
+  `billing_error`, `account_on_hold` or `oauth_org_not_allowed` is `ApiFailed`, and so is
+  `model_not_found` (spec §11.6 names all four); an assistant event with
+  the model `<synthetic>` is not real. `failure.rs` (`// AC: TU-05.4`):
+  `outcome(&StopCause::Loom { .. }, ..)` is `NotCounted::Fault`, also with findings. A table over the
+  three fixtures through the runner with the fake CLI (`// AC: TU-05.4`):
+
+  | stream, then exit | stop cause |
+  |---|---|
+  | `outage_529` (retries, `<synthetic>` message, error result), 1 | `Loom { place: Claude, worked: false }` |
+  | `outage_no_response` after one real message, 1 | `Loom { place: Claude, worked: true }` |
+  | a 529 retry, then a real message, then exit 1 | `Failed { exit_code: Some(1) }` |
+  | `invalid_request`, 1 | `Failed { exit_code: Some(1) }` |
+  | a 529 retry, then the wall-time cap | `Loom { place: Claude, .. }` |
+  | a 529 retry, then the spend cap | `Cap(Spend)` |
+
+- [ ] **Step 2:** `cargo test -p loom-core -p loom-run` → the new tests FAIL.
+- [ ] **Step 3:** implement. The watch loop keeps the last unanswered API failure (`Option<ApiFailed>`),
+  cleared by a real assistant message, and reads it only when the run ends. One function,
+  `outage(status, error) -> bool`, holds the list of spec §11.6.
+- [ ] **Step 4:** PASS. **Step 5:** commit `feat(run): an API outage is told apart from a worker's failure (P05)`.
+
+### Task D2: The runner names its faults, and a mirror is never lost (`loom-run`)
+
+**Files:** `crates/loom-run/src/runner/{run,watch,mod}.rs`, `crates/loom-run/src/workspace.rs`,
+`crates/loom-run/src/launcher/mod.rs`, `crates/loom-run/src/kit.rs`; create
+`crates/loom-run/src/fault_of.rs`; `crates/loom/src/driver/prepare.rs`. **ACs:** TU-05.4.
+
+**Consumes:** D1. **Produces:** `fault_of::{workspace(&WorkspaceError, repo: &str, component: &str), kit(&KitError, repo), launch(&LaunchError)} -> Fault`;
+`LaunchError::Fault(Fault)`, which the preparation returns and the runner passes on unchanged;
+`PrepareError { fault: Fault }`.
+
+- [ ] **Step 1: tests.** `fault_of`: `Git` and `TimedOut` of a clone or fetch → `repository`;
+  `MissingToken`, `Io` → `host`; `BadUrl`, `BadBranch`, a default branch that is not there →
+  `component`; every `LaunchError` of a launcher → `host`. Runner (`// AC: TU-05.4`): a launcher whose
+  `start` fails ends the run as `Loom { place: Host, worked: false }` and the text names the cause;
+  so do `--version` failing and an `exec` that can't start; `NoPrice` keeps its cause.
+  Preparation: a kit that can't be fetched → the kit's `repository`; a socket that can't be opened →
+  `host`; a brief that can't be built → `item`. Workspace: a fetch that fails while the remote is away
+  leaves the mirror readable (`git --git-dir <mirror> rev-parse HEAD` still answers) and returns the
+  error; a fetch that fails for a stale `*.lock` while the remote works swaps in a complete new mirror.
+- [ ] **Step 2:** FAIL. **Step 3:** implement: `refresh_mirror` clones into `.partial` first and only
+  then renames the old one to `.dead-*` and the new one into place, under the mirror's lock.
+- [ ] **Step 4:** PASS. **Step 5:** commit `feat(run): a failed start names its cause, a failed fetch keeps the mirror (P05)`.
+
+### Task D3: The records: stages, holds, the server's last pass (`loom-store`)
+
+**Files:** `crates/loom-store/migrations/0004_runs.sql` (in place, R-al),
+`crates/loom-store/src/runs/{record,decider_calls}.rs`; create `crates/loom-store/src/{holds,server_status}.rs`;
+`crates/loom-store/tests/{runs,holds}.rs`. **ACs:** TU-05.4.
+
+**Produces:** `runs` gains `captured_at`, `closed_at`, `build_log jsonb`, `worked boolean`;
+`decider_calls` gains `unanswered boolean not null default false`; tables `holds` (primary key: an id;
+one row without `ended_at` per place and kind, by a partial unique index) and `server_status (project
+primary key, started_at, last_pass_at, slots, running)`. `RunStore::{captured(run, head, build_log), close(run), unclosed() -> Vec<RunRow>}`;
+`unclosed` returns the ended, unclosed runs that are their item's latest run while the item is in
+`refining`, `implementing` or `slicing`. `HoldStore` as in the vocabulary;
+`ServerStatusStore::{passed(project, slots, running), get(project)}`.
+
+- [ ] **Step 1: tests** (throwaway PostgreSQL): a second `fail` for the same place and kind keeps `since`,
+  raises `tries` and moves `next_try` by `gap(tries)`; `end` keeps the row as history and the next
+  `fail` starts a new one with `tries = 1`; two kinds on one place are two holds;
+  `any_repository_between` sees a hold that began before and ended inside the span, and none outside
+  it; `after_restart` makes every hold due except an item's and a rate limit's `At`; `unclosed` leaves
+  out a run whose item moved on (`// AC: TU-05.4`).
+- [ ] **Step 2:** FAIL. **Step 3:** implement; times from the database's clock, as in `RunStore::start`.
+- [ ] **Step 4:** PASS. **Step 5:** commit `feat(store): a run's stages and Loom's holds are recorded (P05)`.
+
+### Task D4: The rules of the holds (`loom-core::reconcile`)
+
+**Files:** create `crates/loom-core/src/reconcile/holds.rs`; modify `reconcile/{facts,failure,step,mod}.rs`,
+`reconcile/rules/{mod,story,epic}.rs`, `reconcile/tests/*`; `crates/loom/src/facts/{mod,runs}.rs`.
+**ACs:** TU-05.4, TU-05.1.
+
+**Consumes:** D1, D3. **Builds on round 3:** `reconcile::Decision { steps, waiting }` exists already
+(`waiting`: the epics whose slicer waits for another's slicing, `rules/slicing.rs`), and steps are
+added by `Pass::push` and by `Pass::start`, which `start_slicer` goes through. **Produces:**
+`Facts { holds: Vec<Hold>, places: Places, .. }` in place of
+`auth_failed` and `rate_limited_until`; `Decision` grows to `{ steps, waiting, tried: Vec<(Place, StepKind)>, held: Vec<(Place, StepKind, String)>, over: Vec<(Place, StepKind)> }`
+(`over`: holds of whose kind no step is due any more; a `Poll` hold never is).
+
+- [ ] **Step 1: tests** (`// AC: TU-05.4` unless named):
+  - `needs`: one assertion per step kind against spec §11.2. A story's start: host, claude, its
+    repository, the kit's repository, its component, the decider; a slicer's: the planning repo in
+    place of the component's; a finish or PR step: the repository of its pull request; settle: host
+    and its repository; every step also its own item.
+  - a held place stops steps of every kind before `next_try`; at `next_try` one step of the hold's own
+    kind goes and is in `tried`; a second story and another kind still wait;
+  - with `max_runs = 1` and the first story's component held, the second component's story starts
+    (`// AC: TU-05.1`);
+  - three stories and a due `host` hold: exactly one start;
+  - a `Settle` hold on `host` that isn't due stops every start, one that is a due try too;
+  - a `Start` hold on `host` and a `Settle` hold on the repository, both due: both tries go in one
+    pass, so neither waits for the other for ever;
+  - an item whose step is gone: its hold is in `over`;
+  - `gap`: 60, 120, 240, 480, 900, 900 s for tries 1 to 6 with a 60 s poll;
+  - `row_wait`: 0, 0, 1 h, 2 h, 4 h, 8 h, 16 h, 24 h, 24 h for rows of 1 to 9; the row counts runs that
+    Loom ended after they worked, runs whose data was lost, and rate limits without a reset; a known
+    reset neither counts nor breaks it; no row blocks the item.
+- [ ] **Step 2:** FAIL. **Step 3:** implement. The rules first decide each item's step as if nothing were
+  held, then one filter that `Pass::push` and `Pass::start` both go through applies `needs`; the slot
+  check stays after it, and a slicer that is held doesn't count as `slicer_started`. `gather` reads
+  the holds; a stored rate limit or sign-in failure becomes a `claude` hold there until D6 writes them.
+- [ ] **Step 4:** PASS (`cargo test -p loom-core`, then the workspace). **Step 5:** commit
+  `feat(core): a hold stops only the steps that need its place (P05)`.
+
+### Task D5: Capture and verdict are steps of their own (`loom::driver`, `loom::step::settle`)
+
+**Files:** create `crates/loom/src/step/settle.rs`, `crates/loom/src/driver/settle.rs`; modify
+`crates/loom/src/driver/{mod,capture,judge,prepare}.rs`, `crates/loom/src/step/{mod,driver_port,start,finish,finish_*}.rs`,
+`crates/loom/src/inspect/{mod,sweep}.rs`, `crates/loom/src/reconciler/recovery.rs`,
+`crates/loom-run/src/{worker_clone,workspace}.rs`, `crates/loom-run/src/capture/{mod,podman}.rs`,
+`crates/loom-core/src/reconcile/{facts,failure,step}.rs`, `crates/loom-core/src/reconcile/rules/*`.
+**ACs:** TU-05.4, TU-05.1, TU-05.6.
+
+**Consumes:** D2–D4. **Produces:** `Driver::run` returns when the worker's end is stored;
+`Driver::settle(&RunRow, &RunPlan) -> Result<Settled, DriverError>`; `enum Settled { Judged(Report), Kept, NoCheckpoint }`;
+`Driver::captured(&RunRow, &RunPlan) -> Result<Option<Captured>, DriverError>` (reopened from the folder
+and the refs, no map in memory); `WorkerClone::ended(config, run)`; `InspectRepo::pin_start(run, mirror, base)`
+and `start_ref(run)`; `Workspace::sweep(config, keep: &HashSet<RunId>)`, `sweep_runs(data_dir, keep)`;
+the split of capture failures into Loom's and the worker's (today `Failure { what, loom }` with
+`of_capture` in `driver/capture.rs`) gives a `Fault` for Loom's, and
+`loom_run::capture::CaptureError` gains `Start(..)` for a container that never started. Removing a
+run's directory keeps round 3's rule (`remove_run_tree`: no permission is changed while the session
+may still run).
+
+- [ ] **Step 1: tests:**
+  - `outcome`: a completed or escalated run without `captured_at`, or completed without a verdict, is
+    `Unsettled`; so is an implementer that Loom ended and that isn't closed; the rules answer with
+    `Settle`, and a slicer that is `Unsettled` still holds the slicing (`slicing::is_out`).
+  - (`// AC: TU-05.4`) GitHub fails during the verdict: the run stays, the next `Settle` judges it, the
+    story is refined with one run recorded. The same with a new `Reconciler` over the same data
+    directory between the two: the sweep kept the clone or the capture.
+  - (`// AC: TU-05.4`) a capturer that is broken twice, then works: one run, no retry used, the story
+    goes on. A clone the worker left off its branch still fails the run and uses the retry.
+  - a `Settle` cut off after the capture folder was made, and one after the bundle was fetched: the
+    next one starts the capture afresh and passes.
+  - the mirror is deleted while the worker runs: the capture still works (`refs/runs/<id>/start`); the
+    inspection repository is deleted too: the base is fetched from the remote first.
+  - (`// AC: TU-05.6`) the slicer's verdict interrupted by a restart: one slicer run, one slicing PR.
+  - capture folder and clone both gone: interrupted, same attempt.
+- [ ] **Step 2:** FAIL. **Step 3:** implement. `Settle` first removes a folder and refs that a cut-off
+  capture left when `captured_at` is empty. `Finish` and `discard` end with `RunStore::close`; a run
+  the worker failed is closed by the driver at its end. Recovery ends open records as interrupted,
+  then sweeps with `keep` = `unclosed()` and closes every other unclosed run.
+- [ ] **Step 4:** PASS. **Step 5:** commit `feat(cli): a finished run is judged later, not run again (P05)`.
+
+### Task D6: Every step's fault becomes a hold (`loom::reconciler`)
+
+**Files:** create `crates/loom/src/step/fault.rs`, `crates/loom/src/reconciler/{holding,running}.rs`; modify
+`crates/loom/src/reconciler/mod.rs`, `crates/loom/src/driver/{mod,events}.rs`, `crates/loom/src/facts/*`,
+`crates/loom/src/github.rs`, `crates/loom/src/step/{start,intake,review_slicing}.rs`,
+`crates/loom-core/src/decider/mod.rs`, `crates/loom/tests/support/stand_in.rs`; delete
+`crates/loom/src/reconciler/patience.rs` with `finish_patience`. **ACs:** TU-05.4, TU-05.1, TU-05.6.
+
+**Consumes:** D2–D5. **Produces:** `step::fault::of(&StepError, &Step, &StepDeps) -> Option<Fault>` (`None`:
+the database, only logged); `Gh::reachable(repo) -> bool`, `Remote::reachable(url) -> bool`;
+`Decider::available() -> BoxFuture<Result<(), DeciderError>>`; `Driver::running() -> HashSet<RunId>`.
+
+- [ ] **Step 1: tests:**
+  - `fault::of`: one row per `StepError` variant; `gh` failing with the repository reachable → `item`,
+    unreachable → `repository`.
+  - (`// AC: TU-05.6`) GitHub refuses `merge_slicing` three times, then accepts: the epic is never
+    blocked, the hold is there with the cause and `tries = 3`, then ended, and the epic is `active`.
+  - (`// AC: TU-05.4`) a refused push of a finish: item hold, never `blocked`; the push works later and
+    the story is `refined` with one run. Content that H4 refuses still blocks at once.
+  - (`// AC: TU-05.1`) two components, the first with a bad URL, `max_runs = 1`: the second one's story
+    is `in-review`, the first has a `component` hold and no run.
+  - (`// AC: TU-05.4`) a launcher that always fails, three ready stories: after five due tries five
+    starts in all, no story blocked; the launcher works again: all three are refined at attempt 1.
+  - (`// AC: TU-05.4`) the database refuses the run's end twice, then takes it: the run settles and the
+    next story starts without a restart. An open record nobody works on is ended by the next pass and
+    takes no slot.
+  - a rate limit writes a `claude` hold until its reset, a sign-in failure and `NoPrice` one that only
+    a restart makes due; the first real assistant message ends it.
+  - `available()` fails: no run starts, a `decider` hold; it answers: the start goes on.
+  - the planning repo is away and there is an earlier poll: a queued story still starts.
+- [ ] **Step 2:** FAIL. **Step 3:** implement: one place (`holding`) wraps `execute`: it writes the tries
+  of `Decision::tried` before the step, `fail` or `end` after it, `over` and `holds_back` per pass.
+  `RunStore::{auth_failed_since, latest_rate_limit}` go with D4's bridge.
+- [ ] **Step 4:** PASS. **Step 5:** commit `feat(cli): loom pauses for its own faults and blocks nothing for them (P05)`.
+
+### Task D7: An interrupted implementer goes on (`loom::step`)
+
+**Files:** create `crates/loom/src/step/{checkpoint,decided}.rs`; modify `crates/loom/src/step/{settle,start,retry}.rs`,
+`crates/loom/src/driver/{prepare,judge,settle}.rs`, `crates/loom/src/verdict/report.rs`,
+`crates/loom/src/inspect/content.rs`, `crates/loom/src/decider_socket.rs`,
+`crates/loom-run/src/check/{mod,implementer}.rs`, `crates/loom-run/src/dispatch/*`,
+`crates/loom/tests/support/fake_worker/script.rs`. **ACs:** TU-05.4, TU-05.1, TU-05.2.
+
+**Consumes:** D5, D6. **Produces:** `PushPaths::Any` (only "descends from the base");
+`dispatch::seed(&UnstartedClone, &[Entry])`; in `loom_run::check`, `Failure.kind: FailureKind { NotPushed, NoPullRequest, Other }`;
+`decided::by_a_person(deps, item, runs) -> Result<Option<PrFacts>, StepError>`; script keys
+`limit_after_first` (a rate limit after the work, by role) and `mid_rebase_first`.
+
+- [ ] **Step 1: tests:**
+  - (`// AC: TU-05.4`, `// AC: TU-05.1`) an implementer hits a limit after its last task, unpushed: the
+    branch has its commits, the next run at the same attempt does nothing new, passes, and the
+    story is `in-review`. The same after a crash of Loom in place of the limit.
+  - (`// AC: TU-05.2`) R8 accepts that pull request: every commit names a run of the story.
+  - a run that merged `main` before the limit is checkpointed; one stopped in a rebase isn't: the next
+    starts clean at the same attempt, and the retry is still unused.
+  - a person's commit that the checkpoint would drop blocks the story; one on top of the run's own
+    push stays and the next run goes on from it.
+  - after a worker's failure the next clone has no `dispatches.jsonl`.
+  - (`// AC: TU-05.4`) a decider that fails a refiner's approval call: the failed verdict uses no retry.
+    An implementer without a pull request, with a `repository` hold during its run: no retry used;
+    without such a hold: the retry is used.
+  - the pull request of an unjudged run is merged, or closed, by Jann: the story ends `merged`, or
+    `blocked`, with no further run; one that Loom's own retry closed is not taken for Jann's.
+- [ ] **Step 2:** FAIL. **Step 3:** implement; `settle` calls `decided` before the verdict, `start` before an
+  implementer that follows a run Loom ended.
+- [ ] **Step 4:** PASS. **Step 5:** commit `feat(cli): an interrupted implementer's work is kept (P05)`.
+
+### Task D8: `loom status`
+
+**Files:** create `crates/loom/src/status_cmd.rs`, `crates/loom/tests/status.rs`; modify
+`crates/loom/src/{cli,main,lib}.rs`, `crates/loom/src/reconciler/mod.rs` (writes `ServerStatusStore::passed`
+at the end of each pass). **ACs:** TU-05.4.
+
+**Consumes:** D3, D6. **Produces:** `Command::Status(StatusArgs { config: PathBuf, json: bool })`;
+`status_cmd::{Status, gather(&PgPool, &Config, now), render(&Status) -> String}`.
+
+- [ ] **Step 1: tests:** `render` of the sample of spec §11.9, compared as a whole; nothing held prints
+  `Nothing is paused.`; a last pass older than three poll intervals prints `Loom is not running`; a
+  `next_try` of `None` prints `waits for a restart`; `--json` reads back into `Status`. The binary:
+  exit 0 with nothing held, 1 with a hold (`// AC: TU-05.4`, after a launcher that fails), 2 with a
+  database that can't be reached, whose message holds no password. It runs without a decider and
+  without the App's variables.
+- [ ] **Step 2:** FAIL. **Step 3:** implement; it isn't `cfg(unix)`. Times in the machine's own zone.
+- [ ] **Step 4:** PASS. **Step 5:** commit `feat(cli): loom status says what is paused and why (P05)`.
+
+### Task D9: Decision 0060's cases end to end, READMEs, PR
+
+**Files:** create `crates/loom/tests/steps/loom_faults.rs`; READMEs of `loom`, `loom-core`, `loom-run`,
+`loom-store`; the module docs that still name R-y, C-6, "interrupted" or `patience`. **ACs:** TU-05.1,
+TU-05.4, TU-05.6.
+
+- [ ] **Step 1: the tests,** through `Reconciler::run` and the fake loop, each once with a fault that ends
+  and once with a new `Reconciler` in the middle. Each ends with the story `in-review` (the slicing:
+  the epic `active`), the least number of runs, no closed pull request and no block:
+  1. the launch fails (`// AC: TU-05.4`);
+  2. the start fails before the record (`// AC: TU-05.1`);
+  3. the run's end can't be stored (`// AC: TU-05.4`);
+  4. GitHub is away for the implementer's verdict (`// AC: TU-05.4`);
+  5. a fetch for story B fails while story A's worker runs, `max_runs = 2` (`// AC: TU-05.4`);
+  6. GitHub refuses the slicing's merge, then takes it (`// AC: TU-05.6`).
+- [ ] **Step 2:** run them; what fails is fixed in the module that owns it.
+- [ ] **Step 3:** READMEs: the stages, the holds and `loom status`; commit
+  `test(cli): loom's faults cost time, not work (P05)`.
+- [ ] **Step 4:** the full local gate and the Linux tests, output read; push to PR #50; add Part D's
+  Rulings (spec §11.11) and "Rules replaced by decision 0060" to the PR body; watch the checks until
+  they finish and fix what fails.
+
+**Review Focus, Part D** (each has its test above): a crash between two stages (D5); two stories trying one
+broken place at once (D4, D6); a hold whose step no longer exists (D4); Jann merging while a verdict
+waits (D7); a paid run repeated without end (D4's `row_wait`).
+
+---
+
+## Rulings of the final review (rounds 1–3)
+
+Made by the review session, for Jann to check. "0060" marks the ones Part D replaces.
+
+- Ruling: the review runs with five or six parallel reviewers instead of one — the diff (25k to 48k lines) doesn't fit one context — cost if wrong: none, every round covered the whole branch.
+- Ruling: the live test leaves the `review` epic and TU-05.4's failure to the fake loop — the one would wait for Jann, the other can't be forced on real GitHub — cost if wrong: those paths aren't exercised on real GitHub.
+- Ruling (0060): five interrupted runs in a row of one step block the item — against unattended spend — cost if wrong: an item blocks after five restarts in a row.
+- Ruling (0060): a completed run without a verdict reads as interrupted — Loom's fault isn't the worker's — cost if wrong: one more run.
+- Ruling (0060): a finish that fails with the same text for an hour blocks its item — nothing may hang silently — cost if wrong: a long GitHub outage blocks items.
+- Ruling (0060): a pull request that Jann merges before the verdict counts as a failed run — a narrow window, and D7 replaces it — cost if wrong: extra runs, no lost work.
+- Ruling: Loom replaces a story branch only when every commit it would drop has a `Loom-Run` trailer naming a run of the story (narrows R-f) — a person's commit is never lost by accident — cost if wrong: a worker commit without the trailer blocks the story.
+- Ruling: the verdict fetches the default branch into `refs/runs/<id>/base` and refuses a pull request into any other branch — the mirror's branch is as old as the run — cost if wrong: one ref name.
+- Ruling: a pull request whose head isn't the judged commit fails the run after about 13 s of asking again — R4 and R8 must judge what merges — cost if wrong: one retry when GitHub lags longer.
+- Ruling: the decider socket takes 16 connections, 200 calls per run and 64 KiB for all texts of a call — a worker can't exhaust the host — cost if wrong: a number.
+- Ruling: one slicing at a time per planning repo, from the slicer's start until its pull request is merged or closed — two slicings from one tree hand out the same story keys — cost if wrong: other epics wait while a `review` slicing waits for Jann.
+- Ruling: before Loom merges a slicing it checks the merge result with the current default branch and returns a slicing that clashes, which counts towards the three slicings; the merge is pinned to the checked head — a backlog story may have taken a key meanwhile — cost if wrong: one slicing; a push in the seconds between check and merge can still clash.
+- Ruling: run clones carry no tags — a tag named like a branch stopped every run of the component — cost if wrong: a build that needs `git describe` fails in a worker.
+- Ruling: the kit is cloned with the workers' token — one identity for what a worker may read — cost if wrong: a private kit needs that access.
+- Ruling: left to other phases: inspection repositories are never `gc`ed (P19), and a very long output line of a worker is held in memory (P03 code, its own fix) — neither is P05's loop — cost if wrong: disk or memory use grows.
+- Ruling: rare cases left as they are: a dispatch log over 16 MiB is judged on its first part, a NUL in a forged model name keeps a run open until a restart, the tag scan has no overall time limit — each needs a hostile or odd worker and stalls only its own item — cost if wrong: one item stalls until a restart.
