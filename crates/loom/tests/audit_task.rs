@@ -374,7 +374,7 @@ fn task_of(
         clone_url: None,
     };
     AuditTask::new(
-        world.sync.clone(),
+        loom::poll::PlanningClone::at(world.sync.clone()),
         deps,
         components.clone(),
         states.clone(),

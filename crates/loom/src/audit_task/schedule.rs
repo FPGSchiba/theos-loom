@@ -39,7 +39,7 @@ impl AuditTask {
     /// # Errors
     /// [`AuditTaskError`] when the planning repo can't be read, or names no project, at start.
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), AuditTaskError> {
-        let plan = loom_plan::read(&self.plan)?;
+        let plan = self.plan.read().await?;
         self.project(&plan)?;
         let start = self.clock.now();
         let mut nightly = next_at(start, self.config.nightly_at);
@@ -67,7 +67,7 @@ impl AuditTask {
 
     /// The nightly audit: every component of the project.
     async fn audit_all(&self) {
-        let plan = match loom_plan::read(&self.plan) {
+        let plan = match self.plan.read().await {
             Ok(plan) => plan,
             Err(error) => {
                 tracing::error!(%error, "the nightly audit cannot read the planning repo");
@@ -83,7 +83,7 @@ impl AuditTask {
     /// The paused poll: audits each drift-paused component whose default branch has a new head.
     async fn poll_paused(&self) {
         let paused = async {
-            let plan = loom_plan::read(&self.plan)?;
+            let plan = self.plan.read().await?;
             let project = self.project(&plan)?;
             let snapshots = self.components.snapshot(&project).await?;
             Ok::<_, AuditTaskError>((plan, snapshots))

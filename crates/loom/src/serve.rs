@@ -426,13 +426,12 @@ where
     } = ports;
     let component_remote = Remote::with_token_var(config.env.github_token.as_str());
     let planning_repo = slug_of(&config.planning.url).ok_or(ServeError::PlanningUrl)?;
-    let poll_clone = clone_path(&config.data_dir);
     let poller = Arc::new(
         Poller::new(PollConfig {
             project: config.project.clone(),
             remote: config.planning.url.clone(),
             branch: config.planning.branch.clone(),
-            clone: poll_clone.clone(),
+            clone: clone_path(&config.data_dir),
         })
         .with_auth(git_auth.clone()),
     );
@@ -459,7 +458,7 @@ where
         gh,
         planning_gh,
         decider,
-        repos: Arc::new(PlanningRepos::new(poll_clone.clone())),
+        repos: Arc::new(PlanningRepos::new(poller.planning())),
         component_remote,
         planning_remote: Remote::with_token_var(config.env.planning_token.as_str()),
         settings: StepSettings {
@@ -485,7 +484,7 @@ where
     .with_auth(git_auth.clone())
     .with_components(ComponentStore::new(pool.clone()));
     let audit = AuditTask::new(
-        poll_clone,
+        poller.planning(),
         gate,
         ComponentStore::new(pool.clone()),
         StateStore::new(pool),

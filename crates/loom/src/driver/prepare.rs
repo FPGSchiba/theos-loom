@@ -7,7 +7,7 @@
 //! prepares the run and only then starts the session, with the run's mounts and variables added.
 
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use loom_core::decider::{Decider, DeciderContext};
@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::events::Recorded;
-use super::plan_copy;
+use super::plan_copy::{self, PlanCopy};
 use super::spec::{Layout, Settings, prompt};
 use super::{RunPlan, StartHook};
 use crate::decider_socket::{RunSocket, serve_run};
@@ -58,6 +58,37 @@ pub(super) struct State {
     pub serve: Option<(CancellationToken, JoinHandle<()>)>,
     /// Why the preparation failed.
     pub error: Option<String>,
+}
+
+/// What a run gets from the planning repo.
+struct FromPlanning {
+    role: Role,
+    key: String,
+    run: RunId,
+    /// The story's runs, this one included.
+    runs: Vec<RunId>,
+    /// The clone as a slicer sees it.
+    work_seen: String,
+    /// Where the planning copy goes.
+    plan_host: PathBuf,
+}
+
+impl FromPlanning {
+    /// The run's brief and, for a story's run, its planning copy, from Loom's clone at `clone`.
+    fn read(self, clone: &Path) -> Result<(Brief, Option<PlanCopy>), PrepareError> {
+        let repo = loom_plan::read(clone).map_err(at("cannot read the planning repo"))?;
+        let brief = at("cannot build the brief");
+        if self.role == Role::Slicer {
+            return loom_plan::brief::for_slicer(&repo, &self.key, &self.work_seen, self.run)
+                .map_err(brief)
+                .map(|brief| (brief, None));
+        }
+        let brief = loom_plan::brief::for_story(&repo, &self.key, self.role, self.run, self.runs)
+            .map_err(brief)?;
+        let copy = plan_copy::build(&repo, self.role, &self.key, &self.plan_host)
+            .map_err(at("cannot make the planning copy"))?;
+        Ok((brief, Some(copy)))
+    }
 }
 
 /// What a run's preparation needs, and where it leaves its results.
@@ -93,7 +124,7 @@ impl Shared {
         let dir = run_dir(&self.config, run);
         let layout = Layout::new(self.settings.placement, &dir, ctx.workspace.path());
         self.note(|s| s.run_dir = Some(dir.clone()));
-        let (brief, mut inputs) = self.assemble(&ctx, &layout)?;
+        let (brief, mut inputs) = self.assemble(&ctx, &layout).await?;
         self.note(|s| s.brief = Some(brief.clone()));
         if self.plan.role != Role::Slicer {
             install_commit_msg(&ctx.workspace, &self.plan.item.key, run)
@@ -146,32 +177,39 @@ impl Shared {
 
     /// The brief, the planning copy and, for a slicer, the provisioned clone; returns the brief
     /// and the run's inputs (the brief is filled in by the caller).
-    fn assemble(
+    async fn assemble(
         &self,
         ctx: &LaunchContext,
         layout: &Layout,
     ) -> Result<(Brief, RunInputs), PrepareError> {
         let plan = &self.plan;
         let run = ctx.run;
-        let repo = loom_plan::read(&plan.planning).map_err(at("cannot read the planning repo"))?;
-        let mut mounts = Vec::new();
-        let mut plan_files = Vec::new();
-        let mut brief = if plan.role == Role::Slicer {
+        if plan.role == Role::Slicer {
             loom_run::provision::provision(ctx.workspace.path(), &ctx.kit)
                 .map_err(at("cannot provision the kit"))?;
-            loom_plan::brief::for_slicer(&repo, &plan.item.key, &layout.work_seen, run)
-                .map_err(at("cannot build the brief"))?
-        } else {
-            let mut runs = plan.earlier_runs.clone();
-            runs.push(run);
-            let brief = loom_plan::brief::for_story(&repo, &plan.item.key, plan.role, run, runs)
-                .map_err(at("cannot build the brief"))?;
-            let copy = plan_copy::build(&repo, plan.role, &plan.item.key, &layout.plan_host)
-                .map_err(at("cannot make the planning copy"))?;
+        }
+        let mut runs = plan.earlier_runs.clone();
+        runs.push(run);
+        let wanted = FromPlanning {
+            role: plan.role,
+            key: plan.item.key.clone(),
+            run,
+            runs,
+            work_seen: layout.work_seen.clone(),
+            plan_host: layout.plan_host.clone(),
+        };
+        // Brief and copy come from one state of the planning repo.
+        let (mut brief, copy) = plan
+            .planning
+            .with(move |clone| wanted.read(clone))
+            .await
+            .map_err(at("cannot read the planning repo"))??;
+        let mut mounts = Vec::new();
+        let mut plan_files = Vec::new();
+        if let Some(copy) = copy {
             mounts.push((loom_core::kit::PLAN_ROOT.to_owned(), copy.hash));
             plan_files = copy.files;
-            brief
-        };
+        }
         brief.plan_root.clone_from(&layout.plan_seen);
         let text = serde_json::to_string_pretty(&brief).map_err(at("cannot write the brief"))?;
         std::fs::write(&layout.brief_host, text).map_err(at("cannot write the brief"))?;

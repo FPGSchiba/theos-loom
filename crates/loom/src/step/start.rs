@@ -102,7 +102,7 @@ async fn plan(
         role,
         attempt,
         earlier_runs,
-        planning: config.clone.clone(),
+        planning: deps.poller.planning(),
         repo_url,
         repo_slug,
         branch: branch_of(role, item),

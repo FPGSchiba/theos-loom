@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loom_core::component::{ComponentRef, StoryKind};
-use loom_plan::{PlanningRepo, ReadError};
+use loom_plan::PlanningRepo;
 use loom_run::git::GitError;
 use loom_store::StoreError;
 use loom_store::component::ComponentStore;
@@ -25,6 +25,7 @@ use thiserror::Error;
 use crate::audit_cmd;
 use crate::gate_deps::Deps;
 use crate::gate_target::{project_of, resolve};
+use crate::poll::{PlanningClone, PlanningError};
 use crate::state_sync::Clock;
 
 pub use schedule::next_at;
@@ -72,7 +73,7 @@ pub enum DriftOutcome {
 pub enum AuditTaskError {
     /// The planning repo can't be read.
     #[error(transparent)]
-    Plan(#[from] ReadError),
+    Plan(#[from] PlanningError),
     /// The planning repo has no readable `loom.toml`, so its project is unknown.
     #[error("the planning repo {} has no readable loom.toml", path.display())]
     NoProject {
@@ -136,7 +137,7 @@ fn paused_for(drift: &BTreeSet<String>) -> String {
 /// The nightly and after-merge audits of one project's components.
 pub struct AuditTask {
     /// The planning repo, read before every audit.
-    plan: PathBuf,
+    plan: PlanningClone,
     /// GitHub, the App's id, the clones' folder, the secret scan and the merged stories.
     deps: Deps,
     /// Pauses and compliance stories.
@@ -150,10 +151,10 @@ pub struct AuditTask {
 }
 
 impl AuditTask {
-    /// A task for the planning repo at `plan`.
+    /// A task for the planning repo `plan`.
     #[must_use]
     pub fn new(
-        plan: PathBuf,
+        plan: PlanningClone,
         deps: Deps,
         components: ComponentStore,
         states: StateStore,
@@ -179,7 +180,7 @@ impl AuditTask {
     /// [`AuditTaskError`]: the plan, the clone, GitHub or the store failed, or a rule could not
     /// judge (then only the judged failures pause; see [`AuditTaskError::Unjudged`]).
     pub async fn audit_component(&self, component: &str) -> Result<DriftOutcome, AuditTaskError> {
-        let plan = loom_plan::read(&self.plan)?;
+        let plan = self.plan.read().await?;
         let project = self.project(&plan)?;
         let failed = |source| AuditTaskError::Audit {
             component: component.to_owned(),
@@ -243,7 +244,7 @@ impl AuditTask {
     /// The project of `plan`.
     fn project(&self, plan: &PlanningRepo) -> Result<String, AuditTaskError> {
         project_of(plan).ok_or_else(|| AuditTaskError::NoProject {
-            path: self.plan.clone(),
+            path: self.plan.path().to_owned(),
         })
     }
 }

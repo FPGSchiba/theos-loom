@@ -23,7 +23,6 @@ mod prepare;
 mod spec;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -48,6 +47,7 @@ use loom_gate::repo::RepoId;
 
 use crate::git_auth::GitAuth;
 use crate::inspect::{InspectError, InspectRepo};
+use crate::poll::PlanningClone;
 use crate::verdict::{BranchPrs, Check, Finding, Report};
 use events::Recorded;
 use prepare::{PrepLauncher, Shared, State};
@@ -74,7 +74,7 @@ pub struct RunPlan {
     /// added to them in its brief. Empty for a slicer.
     pub earlier_runs: Vec<RunId>,
     /// Loom's own clone of the planning repo, which the planning copy and the brief are made from.
-    pub planning: PathBuf,
+    pub planning: PlanningClone,
     /// The repository the run's clone is made from: the component's, or the planning repo's for
     /// a slicer.
     pub repo_url: String,

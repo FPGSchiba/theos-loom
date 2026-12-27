@@ -585,7 +585,7 @@ async fn a_run_that_cannot_be_prepared_is_not_recorded_and_leaves_nothing() -> R
 async fn a_planning_repo_that_cannot_be_read_stops_the_run_before_it_starts() -> Res<()> {
     let rig = Rig::new().await?;
     let mut plan = rig.world.plan(Role::Refiner, 1, Vec::new());
-    plan.planning = rig.world.file("no-such-planning-repo");
+    plan.planning = loom::poll::PlanningClone::at(rig.world.file("no-such-planning-repo"));
 
     let error = rig.driver.run(plan).await.expect_err("no planning repo");
 

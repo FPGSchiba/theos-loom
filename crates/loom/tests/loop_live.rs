@@ -401,26 +401,25 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
         planning: GitAuth::with_token_var(PLANNING_VAR),
         components: GitAuth::with_token_var(WORKER_VAR),
     });
-    let clone = clone_path(&data);
     let poller = Arc::new(
         Poller::new(PollConfig {
             project: PROJECT.into(),
             remote: url(PLANNING_SLUG),
             branch: "main".into(),
-            clone: clone.clone(),
+            clone: clone_path(&data),
         })
         .with_auth(GitAuth::with_token_var(PLANNING_VAR)),
     );
     let deps = StepDeps {
         project: PROJECT.into(),
         planning_repo: PLANNING_SLUG.into(),
-        poller,
+        poller: Arc::clone(&poller),
         stores: Stores::new(pool),
         driver: Arc::new(driver),
         gh,
         planning_gh: Gh::new(PLANNING_VAR).with_home(tmp.join("gh")),
         decider,
-        repos: Arc::new(PlanningRepos::new(clone)),
+        repos: Arc::new(PlanningRepos::new(poller.planning())),
         component_remote: Remote::with_token_var(WORKER_VAR),
         planning_remote: Remote::with_token_var(PLANNING_VAR),
         settings: StepSettings {

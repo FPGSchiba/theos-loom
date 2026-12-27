@@ -17,6 +17,7 @@
 mod git;
 pub(crate) mod hash;
 mod items;
+mod planning;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
@@ -27,9 +28,9 @@ use thiserror::Error;
 
 use crate::git_auth::{AuthError, GitAuth};
 use crate::git_locks::remove_stale_locks;
-use tokio::sync::Mutex;
 
 pub use items::{Planned, Skipped};
+pub use planning::{PlanningClone, PlanningError};
 
 /// The directory of the poller's clone under the data directory.
 #[must_use]
@@ -98,9 +99,8 @@ pub struct Poll {
 pub struct Poller {
     config: PollConfig,
     auth: GitAuth,
-    /// Held while the clone is fetched, reset and read. Whether the last poll left the clone whole:
-    /// after a start or a failed poll a killed git may have left its locks there.
-    lock: Mutex<bool>,
+    /// The clone, whose lock is held while it is fetched, reset and read.
+    planning: PlanningClone,
     /// What the last poll that completed found.
     latest: std::sync::Mutex<Option<Arc<Poll>>>,
 }
@@ -110,9 +110,9 @@ impl Poller {
     #[must_use]
     pub fn new(config: PollConfig) -> Self {
         Self {
+            planning: PlanningClone::new(config.clone.clone(), false),
             config,
             auth: GitAuth::ambient(),
-            lock: Mutex::new(false),
             latest: std::sync::Mutex::default(),
         }
     }
@@ -129,6 +129,12 @@ impl Poller {
     #[must_use]
     pub fn config(&self) -> &PollConfig {
         &self.config
+    }
+
+    /// The clone, for everybody who reads the planning repo's files besides the polls.
+    #[must_use]
+    pub fn planning(&self) -> PlanningClone {
+        self.planning.clone()
     }
 
     /// What the last poll that completed found; `None` before the first one.
@@ -148,21 +154,28 @@ impl Poller {
     /// # Errors
     /// [`PollError`] when git fails or the clone is no planning repo at all.
     pub async fn poll(&self) -> Result<Arc<Poll>, PollError> {
-        let mut whole = self.lock.lock().await;
-        if !*whole {
+        let mut left = self.planning.lock().lock().await;
+        if !left.clean {
             remove_stale_locks(&self.config.clone).await?;
         }
-        *whole = false;
+        left.clean = false;
         let PollConfig {
             project,
             remote,
             branch,
             clone,
         } = &self.config;
-        // A clone made now is at the branch's head; one kept is fetched and reset to it.
-        if !git::ensure_clone::<PollError>(&self.auth, remote, branch, clone).await? {
-            git::fetch_and_reset(&self.auth, clone, remote, branch).await?;
+        // A clone made now is at the branch's head; one kept is fetched and reset to it. A fetch
+        // that fails changes no file: who reads the clone goes on with the commit it is at.
+        let cloned = git::ensure_clone::<PollError>(&self.auth, remote, branch, clone).await;
+        // One that did not open was removed before it was cloned again.
+        left.whole &= cloned.is_ok() || clone.exists();
+        if !cloned? {
+            git::fetch(&self.auth, clone, remote).await?;
+            left.whole = false;
+            git::reset(clone, branch).await?;
         }
+        left.whole = true;
         let head = git::head(clone).await?;
         let (items, skipped) = {
             let (clone, project) = (clone.clone(), project.clone());
@@ -182,7 +195,7 @@ impl Poller {
         });
         // Under the clone's lock, so that a later poll is never replaced by an earlier one.
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&poll));
-        *whole = true;
+        left.clean = true;
         Ok(poll)
     }
 
@@ -191,7 +204,7 @@ impl Poller {
     /// # Errors
     /// None today; the signature leaves room for git failing in other ways than "no".
     pub async fn holds(&self, head: &str, commit: &str) -> Result<bool, PollError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.planning.lock().lock().await;
         Ok(git::holds(&self.config.clone, head, commit).await)
     }
 
@@ -202,7 +215,7 @@ impl Poller {
     /// # Errors
     /// [`PollError`] when git fails or the clone does not hold `merge`.
     pub async fn merged_commits(&self, merge: &str, head: &str) -> Result<Vec<String>, PollError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.planning.lock().lock().await;
         Ok(git::merged_commits(&self.auth, &self.config.clone, merge, head).await?)
     }
 
@@ -217,7 +230,7 @@ impl Poller {
         head: &str,
         scope: &str,
     ) -> Result<Vec<String>, PollError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.planning.lock().lock().await;
         Ok(git::content_changes(&self.config.clone, from, head, scope).await?)
     }
 }

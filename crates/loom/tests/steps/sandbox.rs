@@ -187,17 +187,16 @@ impl Sandbox {
             gh.with_env("FAKE_GH_REMOTES", remotes_var.clone()),
             planning_gh.with_env("FAKE_GH_REMOTES", remotes_var),
         );
-        let clone = clone_path(&world.data);
         let poller = Arc::new(Poller::new(PollConfig {
             project: PROJECT.into(),
             remote: world.planning_remote.display().to_string(),
             branch: MAIN.into(),
-            clone: clone.clone(),
+            clone: clone_path(&world.data),
         }));
         let deps = StepDeps {
             project: PROJECT.into(),
             planning_repo: PLANNING_SLUG.into(),
-            poller,
+            poller: Arc::clone(&poller),
             stores: Stores {
                 runs: rig.runs.clone(),
                 ..Stores::new(rig.db.pool())
@@ -206,7 +205,7 @@ impl Sandbox {
             gh,
             planning_gh,
             decider,
-            repos: Arc::new(PlanningRepos::new(clone)),
+            repos: Arc::new(PlanningRepos::new(poller.planning())),
             component_remote: Remote::ambient(),
             planning_remote: Remote::ambient(),
             settings: StepSettings {

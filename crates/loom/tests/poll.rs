@@ -8,7 +8,7 @@ mod gather;
 mod planning;
 
 use common::{TestError, git};
-use loom::poll::{Poll, PollConfig, PollError, Poller, clone_path};
+use loom::poll::{PlanningError, Poll, PollConfig, PollError, Poller, clone_path};
 use loom_core::reconcile::Mark;
 use loom_core::state::ItemKind;
 use planning::{ADD, CLEAR, EPIC, EPIC_DIR, Planning, REMOVE, WISHLIST};
@@ -511,5 +511,54 @@ async fn a_tag_named_as_the_branch_does_not_change_what_is_read() -> TestResult 
     world.write(WISHLIST, &format!("{text}\nMore.\n"))?;
     let second = world.push("docs: more")?;
     assert_eq!(poller.poll().await?.head, second);
+    Ok(())
+}
+
+// Nobody sees the clone half at one commit and half at another: a poll waits for who reads it, and
+// who reads it waits for the poll.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_clone_does_not_change_under_a_reader() -> TestResult {
+    let world = Planning::new()?;
+    let poller = std::sync::Arc::new(poller(&world));
+    let before = poller.planning().read().await;
+    assert!(
+        matches!(before, Err(PlanningError::NotWhole)),
+        "nothing was polled yet: {before:?}"
+    );
+    poller.poll().await?;
+    let old = world.read(WISHLIST)?;
+    world.write(WISHLIST, &format!("{old}\nMore.\n"))?;
+    world.push("docs: more")?;
+
+    let (reading, seen) = std::sync::mpsc::channel();
+    let planning = poller.planning();
+    let reader = tokio::spawn(async move {
+        planning
+            .with(move |clone| {
+                let first = std::fs::read_to_string(clone.join(WISHLIST));
+                let told = reading.send(()).is_ok();
+                // Long enough for the poll to fetch and reset, if nothing held it.
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let second = std::fs::read_to_string(clone.join(WISHLIST));
+                (told, first.ok(), second.ok())
+            })
+            .await
+    });
+    tokio::task::spawn_blocking(move || seen.recv()).await??;
+    poller.poll().await?;
+
+    let (_, first, second) = reader.await??;
+    assert_eq!(first.as_deref(), Some(old.as_str()));
+    assert_eq!(first, second, "the poll reset the clone under its reader");
+    let now = poller
+        .planning()
+        .with(|clone| std::fs::read_to_string(clone.join(WISHLIST)))
+        .await??;
+    assert!(now.contains("More."), "{now}");
+
+    // A remote that is down keeps nobody from the commit the clone is at.
+    std::fs::remove_dir_all(world.remote())?;
+    assert!(poller.poll().await.is_err());
+    poller.planning().read().await?;
     Ok(())
 }

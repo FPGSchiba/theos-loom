@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use loom::poll::PlanningClone;
 use loom::step::{ComponentRepo, ComponentRepos, PlanningRepos, Remote, RoleCaps, StepError};
 use loom_core::kit::Role;
 use loom_core::reconcile::Step;
@@ -23,7 +24,7 @@ use crate::{Custom, failed_implementer, finished, implemented, refined, sliced, 
 async fn a_component_s_repository_is_read_from_its_component_toml() -> Res<()> {
     let l = Loop::new().await?;
     let clone = l.deps.poller.config().clone.clone();
-    let repos = PlanningRepos::new(clone.clone());
+    let repos = PlanningRepos::new(PlanningClone::at(clone.clone()));
 
     let web = repos.find("web").await?;
 
@@ -49,7 +50,9 @@ async fn a_component_s_repository_is_read_from_its_component_toml() -> Res<()> {
     fs::remove_file(&toml)?;
     let none = repos.find("web").await;
     assert!(matches!(none, Err(StepError::Component { .. })), "{none:?}");
-    let unreadable = PlanningRepos::new(clone.join("missing")).find("web").await;
+    let unreadable = PlanningRepos::new(PlanningClone::at(clone.join("missing")))
+        .find("web")
+        .await;
     assert!(
         matches!(unreadable, Err(StepError::Plan(_))),
         "{unreadable:?}"

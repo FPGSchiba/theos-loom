@@ -1,11 +1,10 @@
 //! Where a component's repository is: its URL and default branch from `component.toml`, and the
 //! `owner/name` that `gh` takes.
 
-use std::path::PathBuf;
-
 use loom_core::decider::BoxFuture;
 
 use super::StepError;
+use crate::poll::PlanningClone;
 
 /// A component's repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,13 +27,13 @@ pub trait ComponentRepos: Send + Sync {
 /// poller's clone.
 #[derive(Debug, Clone)]
 pub struct PlanningRepos {
-    clone: PathBuf,
+    clone: PlanningClone,
 }
 
 impl PlanningRepos {
-    /// Reads components from the planning clone at `clone`.
+    /// Reads components from the planning clone `clone`.
     #[must_use]
-    pub fn new(clone: PathBuf) -> Self {
+    pub fn new(clone: PlanningClone) -> Self {
         Self { clone }
     }
 }
@@ -42,9 +41,9 @@ impl PlanningRepos {
 impl ComponentRepos for PlanningRepos {
     fn find<'a>(&'a self, component: &'a str) -> BoxFuture<'a, Result<ComponentRepo, StepError>> {
         Box::pin(async move {
-            let clone = self.clone.clone();
             let id = component.to_owned();
-            tokio::task::spawn_blocking(move || read_component(&clone, &id))
+            self.clone
+                .with(move |clone| read_component(clone, &id))
                 .await
                 .map_err(|e| StepError::Plan(e.to_string()))?
         })

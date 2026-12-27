@@ -46,14 +46,8 @@ where
     whole_clone::ensure(auth, &spec).await
 }
 
-/// Points `origin` at `remote`, fetches it, and resets the work tree to `origin/<branch>`: the
-/// clone is the poller's own, so nothing is lost.
-pub(super) async fn fetch_and_reset(
-    auth: &GitAuth,
-    clone: &Path,
-    remote: &str,
-    branch: &str,
-) -> Result<(), AuthError> {
+/// Points `origin` at `remote` and fetches it; no file of the work tree changes.
+pub(super) async fn fetch(auth: &GitAuth, clone: &Path, remote: &str) -> Result<(), AuthError> {
     run(
         Some(clone),
         &pinned(&["remote", "set-url", "origin", remote]),
@@ -65,6 +59,11 @@ pub(super) async fn fetch_and_reset(
         FETCH_LIMIT,
     )
     .await?;
+    Ok(())
+}
+
+/// Resets the work tree to the fetched `branch`: the clone is the poller's own, so nothing is lost.
+pub(super) async fn reset(clone: &Path, branch: &str) -> Result<(), GitError> {
     let target = format!("refs/remotes/origin/{branch}");
     run(Some(clone), &pinned(&["reset", "--hard", &target])).await?;
     Ok(())
