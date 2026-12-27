@@ -104,6 +104,8 @@ struct Served {
     socket: RunSocket,
     seq: AtomicI32,
     cancel: CancellationToken,
+    /// Set by the first call past [`MAX_CALLS`].
+    used_up: CancellationToken,
     /// The longest line read ([`max_line`] of the socket's cap).
     max_line: usize,
 }
@@ -111,8 +113,9 @@ struct Served {
 /// Serves the calls of one run on `listener` until `cancel` fires.
 ///
 /// Each connection is served on its own task, [`MAX_CONNECTIONS`] at once. A run gets [`MAX_CALLS`]
-/// calls; a later one gets an error reply, is not recorded and ends its connection. Once `cancel` fires no new connection is accepted,
-/// and a call that still comes on an open connection gets an error reply and is recorded; such a
+/// calls; a later one gets an error reply, is not recorded and ends its connection, and the first
+/// one closes the socket: no connection is accepted any more. Once `cancel` fires no new connection
+/// is accepted either, and a call that still comes on an open connection gets an error reply and is recorded; such a
 /// connection is served until its peer closes it.
 pub async fn serve_run(listener: UnixListener, socket: RunSocket, cancel: CancellationToken) {
     let served = Arc::new(Served {
@@ -120,6 +123,7 @@ pub async fn serve_run(listener: UnixListener, socket: RunSocket, cancel: Cancel
         socket,
         seq: AtomicI32::new(1),
         cancel: cancel.clone(),
+        used_up: CancellationToken::new(),
     });
     let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let connections = async {
@@ -142,6 +146,7 @@ pub async fn serve_run(listener: UnixListener, socket: RunSocket, cancel: Cancel
     };
     tokio::select! {
         () = cancel.cancelled() => {}
+        () = served.used_up.cancelled() => {}
         () = connections => {}
     }
 }
@@ -162,7 +167,11 @@ async fn serve_connection(served: Arc<Served>, stream: UnixStream) {
         let seq = served.seq.fetch_add(1, Ordering::SeqCst);
         let over = !(1..=MAX_CALLS).contains(&seq);
         let response = if over {
-            tracing::warn!(run = %served.socket.run, "the run made more than {MAX_CALLS} decider calls");
+            // Each call has a number of its own, so one of them says it.
+            if seq == MAX_CALLS + 1 {
+                tracing::warn!(run = %served.socket.run, "the run made more than {MAX_CALLS} decider calls; its socket is closed");
+                served.used_up.cancel();
+            }
             Response::Error(format!(
                 "the run has used its {MAX_CALLS} calls: decide with what you have, or end the run"
             ))

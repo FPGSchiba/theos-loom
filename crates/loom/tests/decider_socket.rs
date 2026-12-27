@@ -918,8 +918,39 @@ async fn a_call_with_too_long_texts_is_refused_and_a_long_builder_check_is_cut()
     Ok(())
 }
 
+/// What the server logged, as text.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logged {
+    fn text(&self) -> Res<String> {
+        let bytes = self.0.lock().map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
 #[tokio::test]
 async fn a_run_has_a_bounded_number_of_calls_and_connections() -> Res<()> {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    let _log = tracing::subscriber::set_default(subscriber);
     let served = serve(Arc::new(StandIn::default()), true).await?;
     // Every place is taken by a connection that says nothing; the next is served when one leaves.
     let mut idle = Vec::new();
@@ -946,6 +977,22 @@ async fn a_run_has_a_bounded_number_of_calls_and_connections() -> Res<()> {
     let over = client.send(&ask).await?;
     assert!(error_of(&over)?.contains("calls"), "{over}");
     assert!(client.send(&ask).await.is_err(), "the connection has ended");
+    // A worker that floods Loom is told once per connection it still has, and opens no other: the
+    // socket is closed. Loom's log says it once.
+    for mut open in idle.drain(..) {
+        assert!(error_of(&open.send(&ask).await?)?.contains("calls"));
+    }
+    let mut refused = false;
+    for _ in 0..100 {
+        refused = UnixStream::connect(&served.socket).await.is_err();
+        if refused {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(refused, "the socket still takes connections");
+    let text = logged.text()?;
+    assert_eq!(text.matches("decider calls").count(), 1, "{text}");
     let calls = served.store.calls(served.run).await?;
     assert_eq!(calls.len(), usize::try_from(MAX_CALLS)?);
     served.cancel.cancel();
