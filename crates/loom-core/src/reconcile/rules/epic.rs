@@ -168,8 +168,9 @@ fn slicing_pr(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
             pr: pr.number,
         }),
         (PrState::Open, Some(SlicingVerdict::Approved)) => {
-            // With `review` Jann merges (or closes) it: poll GitHub to see which.
-            pass.push(if e.slicing == SlicingMode::Auto {
+            // With `review` Jann merges (or closes) it: poll GitHub to see which. Of an epic that he
+            // paused or dropped nothing is merged either.
+            pass.push(if e.slicing == SlicingMode::Auto && e.mark == Mark::Ready {
                 Step::MergeSlicing {
                     epic: e.item.clone(),
                     pr: pr.number,

@@ -523,3 +523,23 @@ fn a_done_epic_with_a_story_that_never_ran_goes_through_intake_again() {
     let paused = e.with(|i| i.mark = Mark::Paused);
     assert_eq!(steps(vec![paused, merged, back]), vec![]);
 }
+
+// Jann paused or dropped the epic after the decider approved its slicing: Loom merges nothing, and
+// only looks whether he merged or closed the PR himself.
+// AC: TU-05.6
+#[test]
+fn an_approved_slicing_pr_of_an_epic_that_is_not_ready_is_not_merged() {
+    for mark in [Mark::Paused, Mark::Dropped] {
+        let e = sliced()
+            .pr(5, 1, PrState::Open, Some(SlicingVerdict::Approved))
+            .with(|i| i.mark = mark);
+        assert_eq!(
+            steps(vec![e.clone()]),
+            vec![Step::PollPr {
+                item: e.item,
+                pr: 5
+            }],
+            "{mark:?}"
+        );
+    }
+}
