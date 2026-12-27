@@ -104,8 +104,9 @@ fn record(args: &[String]) {
         .append(true)
         .open(path)
     {
-        // Nothing more can be done when the log is gone.
-        let _ = writeln!(file, "{line}");
+        // One write per line: `writeln!` would write the JSON piece by piece, and two calls at the
+        // same time would mix their lines. Nothing more can be done when the log is gone.
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
 
