@@ -40,21 +40,20 @@ pub(super) async fn of(cx: &Cx<'_>, item: &ItemRef) -> Result<Vec<RunFact>, Fact
 }
 
 /// How a stored run ended. A record without an end that does not run in this server was left by
-/// a restart: it is `Interrupted` and uses no retry.
+/// a restart: it is `Interrupted` and uses no retry. An escalation wins over that too, as over every
+/// other end ([`outcome`]).
 async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError> {
+    if row.ended_at.is_none() && cx.input.running_here.contains(&row.id) {
+        return Ok(RunOutcome::Running);
+    }
+    let escalated = cx.stores.runs.escalated(row.id).await?;
+    if escalated {
+        return Ok(RunOutcome::Escalated);
+    }
     // Work lost in a restart: interrupted whatever the run's own end was; its record stays.
-    if row.interrupted_at.is_some() {
+    if row.interrupted_at.is_some() || row.ended_at.is_none() {
         return Ok(RunOutcome::NotCounted {
             why: NotCounted::Interrupted,
-        });
-    }
-    if row.ended_at.is_none() {
-        return Ok(if cx.input.running_here.contains(&row.id) {
-            RunOutcome::Running
-        } else {
-            RunOutcome::NotCounted {
-                why: NotCounted::Interrupted,
-            }
         });
     }
     let Some(cause) = &row.stop_cause else {
@@ -62,7 +61,6 @@ async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError>
             note: "the run ended without a cause".to_owned(),
         });
     };
-    let escalated = cx.stores.runs.escalated(row.id).await?;
     let findings: Option<Vec<String>> =
         Report::stored(row).map(|r| r.failures.into_iter().map(|f| f.what).collect());
     Ok(outcome(cause, findings.as_deref(), escalated))

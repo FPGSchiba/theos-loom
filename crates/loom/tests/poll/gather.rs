@@ -849,3 +849,42 @@ async fn a_run_interrupted_after_it_passed_is_uncounted_and_starts_again_with_it
     );
     env.finish().await
 }
+
+// A crash after the decider escalated: a person has to look, and a new run would only reach the same
+// escalation again (R-e). It is so before the recovery marked the record and after it.
+// AC: TU-05.4
+#[tokio::test]
+async fn an_escalated_run_that_a_restart_interrupted_stays_escalated() -> TestResult {
+    let env = Env::new().await?;
+    env.go(&epic(), Target::Epic(EpicState::Intake), "e1")
+        .await?;
+    env.go(&epic(), Target::Epic(EpicState::Active), "e2")
+        .await?;
+    env.walk(&story("SH-2"), &[StoryState::Queued, StoryState::Refining])
+        .await?;
+    let run = new_run(&story("SH-2"), Role::Refiner, 1);
+    env.stores.runs.start(&run).await?;
+    env.stores.runs.call(run.id, &escalation()).await?;
+    let poll = env.poller.poll().await?;
+
+    let running = HashSet::from([run.id]);
+    let facts = env.facts_of(&poll, &running).await?;
+    assert_eq!(item!(&facts, "SH-2").runs[0].outcome, RunOutcome::Running);
+    let left_open = env.facts_of(&poll, &HashSet::new()).await?;
+    assert_eq!(
+        item!(&left_open, "SH-2").runs[0].outcome,
+        RunOutcome::Escalated
+    );
+
+    env.stores.runs.interrupt(run.id).await?;
+    env.stores
+        .runs
+        .end(run.id, &end(StopCause::Cancelled, None))
+        .await?;
+    let recovered = env.facts_of(&poll, &HashSet::new()).await?;
+    assert_eq!(
+        item!(&recovered, "SH-2").runs[0].outcome,
+        RunOutcome::Escalated
+    );
+    env.finish().await
+}

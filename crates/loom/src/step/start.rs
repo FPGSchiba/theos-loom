@@ -59,9 +59,14 @@ pub(super) async fn run(
     Ok(())
 }
 
-/// Whether the run's work is pushed later: a passed run's, and a refiner's checkpoint.
+/// Whether a finish step pushes the run's work later: a passed run's, or, of an escalated one, which
+/// blocks its item whatever its check says, a refiner's checkpoint only.
 fn to_push(role: Role, result: &RunResult) -> bool {
-    result.passed() || (role == Role::Refiner && result.escalated)
+    if result.escalated {
+        role == Role::Refiner
+    } else {
+        result.passed()
+    }
 }
 
 /// The run's plan: where it works, from what, with which caps.
@@ -119,4 +124,55 @@ fn move_hook(deps: &StepDeps, item: &ItemRef, role: Role) -> StartHook {
                 .map_err(|e| e.to_string())
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use loom_core::kit::{BRIEF_FORMAT, Brief, DECIDER_TOOL, PLAN_ROOT};
+    use loom_core::run::StopCause;
+
+    use super::*;
+    use crate::verdict::Report;
+
+    fn ended(role: Role, passed: bool, escalated: bool) -> RunResult {
+        let run = RunId::new();
+        RunResult {
+            run,
+            cause: StopCause::Completed,
+            report: passed.then(Report::default),
+            escalated,
+            head: None,
+            brief: Brief {
+                format: BRIEF_FORMAT,
+                role,
+                run_id: run,
+                story_runs: vec![run],
+                plan_root: PLAN_ROOT.into(),
+                story: None,
+                design_path: None,
+                plan_path: None,
+                output_dir: None,
+                epic: None,
+                decider_tool: DECIDER_TOOL.into(),
+            },
+        }
+    }
+
+    // An escalated run is blocked, whatever its check says (R-e), and only a refiner's work is then
+    // pushed as its checkpoint: nobody would ever finish another's, or remove its capture.
+    // AC: TU-05.4
+    #[test]
+    fn only_what_a_finish_step_pushes_keeps_its_capture() {
+        for role in [Role::Refiner, Role::Implementer, Role::Slicer] {
+            assert!(to_push(role, &ended(role, true, false)), "{role}");
+            assert!(!to_push(role, &ended(role, false, false)), "{role}");
+            for passed in [true, false] {
+                assert_eq!(
+                    to_push(role, &ended(role, passed, true)),
+                    role == Role::Refiner,
+                    "{role} {passed}"
+                );
+            }
+        }
+    }
 }
