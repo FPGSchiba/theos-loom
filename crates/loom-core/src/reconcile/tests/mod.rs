@@ -2,6 +2,7 @@
 
 mod epic;
 mod single;
+mod slicing;
 mod story;
 
 use uuid::Uuid;

@@ -269,16 +269,30 @@ impl Gh {
             .map(drop)
     }
 
-    /// Squash-merges pull request `number` of `repo`.
+    /// Squash-merges pull request `number` of `repo`, only while its head is the commit `head`: what
+    /// was looked at is what is merged.
     ///
     /// # Errors
     ///
     /// [`GithubError`] when `gh` fails.
-    pub async fn merge_squash(&self, repo: &str, number: u64) -> Result<(), GithubError> {
+    pub async fn merge_squash(
+        &self,
+        repo: &str,
+        number: u64,
+        head: &str,
+    ) -> Result<(), GithubError> {
         let number = number.to_string();
-        self.run(&["pr", "merge", &number, "--repo", repo, "--squash"])
-            .await
-            .map(drop)
+        let args = [
+            "pr",
+            "merge",
+            &number,
+            "--repo",
+            repo,
+            "--squash",
+            "--match-head-commit",
+            head,
+        ];
+        self.run(&args).await.map(drop)
     }
 
     /// Runs `gh <args>` in Loom's folder, with a cleared environment and the token; returns its

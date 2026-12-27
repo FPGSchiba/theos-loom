@@ -16,7 +16,7 @@ mod read;
 pub mod repo;
 pub mod schema;
 
-pub use check::{Item, check, is_ready};
+pub use check::{Item, check, is_ready, new_errors};
 pub use directives::{Layer, ResolvedDirective};
 pub use finding::{Finding, Rule, Severity};
 pub use index::{StoryAt, StoryHome};

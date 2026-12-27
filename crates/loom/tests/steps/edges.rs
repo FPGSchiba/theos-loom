@@ -582,9 +582,10 @@ async fn the_head_is_loom_s_own_before_the_merge_and_a_pull_request_jann_closed_
         },
     )
     .await?;
+    let head = tip(&l.rig.world.planning_remote, "loom/slice-SH-1");
     let pr = |state: &str| {
         json!({"number": 42, "state": state, "title": "t", "body": "b",
-               "headRefName": "loom/slice-SH-1", "headRefOid": "headsha",
+               "headRefName": "loom/slice-SH-1", "headRefOid": head,
                "baseRefName": "main"})
     };
     let merge = Step::MergeSlicing {
@@ -601,7 +602,7 @@ async fn the_head_is_loom_s_own_before_the_merge_and_a_pull_request_jann_closed_
     );
     assert_eq!(
         l.deps.stores.verdicts.slicing_merges(PLANNING_SLUG).await?,
-        ["headsha"]
+        [head.as_str()]
     );
 
     // Jann closed it meanwhile: nothing is merged, the state is recorded.

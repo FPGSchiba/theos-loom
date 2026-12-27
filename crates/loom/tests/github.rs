@@ -130,7 +130,7 @@ async fn every_call_names_its_repo_runs_in_looms_folder_and_gets_a_cleared_envir
     s.gh.merge_commit("o/r", 7).await.expect("merge commit");
     s.gh.edit_body("o/r", 7, "b").await.expect("edit");
     s.gh.close("o/r", 7, "c").await.expect("close");
-    s.gh.merge_squash("o/r", 7).await.expect("merge");
+    s.gh.merge_squash("o/r", 7, "abc123").await.expect("merge");
     let home = home_of(s.dir.path());
     let calls = s.calls();
     assert_eq!(calls.len(), 7);
@@ -198,10 +198,19 @@ async fn edit_close_and_merge_issue_the_expected_commands() {
             "run R1 failed"
         ]
     );
-    s.gh.merge_squash("o/r", 7).await.expect("merge");
+    s.gh.merge_squash("o/r", 7, "abc123").await.expect("merge");
     assert_eq!(
         s.last_argv(),
-        ["pr", "merge", "7", "--repo", "o/r", "--squash"]
+        [
+            "pr",
+            "merge",
+            "7",
+            "--repo",
+            "o/r",
+            "--squash",
+            "--match-head-commit",
+            "abc123"
+        ]
     );
 }
 
@@ -228,7 +237,7 @@ async fn the_token_is_read_from_the_named_process_variable() {
     let gh = Gh::new("PATH")
         .with_program(fake_gh())
         .with_env("FAKE_GH_LOG", log.display().to_string());
-    gh.merge_squash("o/r", 1).await.expect("merge");
+    gh.merge_squash("o/r", 1, "abc123").await.expect("merge");
     let line = std::fs::read_to_string(&log).expect("log");
     let call: Value = serde_json::from_str(line.lines().next().expect("a call")).expect("json");
     assert_eq!(call["gh_token"], std::env::var("PATH").expect("PATH"));
@@ -237,7 +246,10 @@ async fn the_token_is_read_from_the_named_process_variable() {
 #[tokio::test]
 async fn a_missing_token_variable_is_its_own_error() {
     let gh = Gh::new("LOOM_TEST_GH_TOKEN_B10_UNSET").with_program(fake_gh());
-    let err = gh.merge_squash("o/r", 1).await.expect_err("no token");
+    let err = gh
+        .merge_squash("o/r", 1, "abc123")
+        .await
+        .expect_err("no token");
     assert!(
         matches!(&err, GithubError::MissingToken { var } if var == "LOOM_TEST_GH_TOKEN_B10_UNSET"),
         "{err:?}"
@@ -247,7 +259,10 @@ async fn a_missing_token_variable_is_its_own_error() {
 #[tokio::test]
 async fn a_failing_gh_is_a_typed_error_naming_the_command_without_the_token() {
     let s = Setup::new().with_env("FAKE_GH_FAIL", "1");
-    let err = s.gh.merge_squash("o/r", 7).await.expect_err("fails");
+    let err =
+        s.gh.merge_squash("o/r", 7, "abc123")
+            .await
+            .expect_err("fails");
     match &err {
         GithubError::Failed {
             command, stderr, ..
@@ -318,7 +333,10 @@ async fn a_view_of_something_that_is_no_pull_request_is_unreadable() {
 async fn a_gh_that_cannot_be_started_is_a_spawn_error() {
     let s = Setup::new();
     let gh = s.gh.clone().with_program(s.dir.path().join("no-such-gh"));
-    let err = gh.merge_squash("o/r", 1).await.expect_err("no program");
+    let err = gh
+        .merge_squash("o/r", 1, "abc123")
+        .await
+        .expect_err("no program");
     assert!(
         matches!(&err, GithubError::Spawn { command, .. } if command == "gh pr merge"),
         "{err:?}"

@@ -1433,3 +1433,52 @@ async fn the_commits_a_reset_would_drop_are_listed_with_the_runs_they_name() {
     let bad = world.repo.dropped("--all", &[]).await;
     assert!(matches!(bad, Err(InspectError::Name(_))), "{bad:?}");
 }
+
+// What a merge would make is told without making it: no ref moves, and a conflict is an answer.
+// AC: TU-05.6
+#[tokio::test]
+async fn the_tree_of_a_merge_holds_both_sides_and_a_conflict_has_none() {
+    let world = World::new().await;
+    let ours = world.commit_on(&world.base, "ours.txt");
+    let theirs = world.commit_on(&world.base, "theirs.txt");
+    // Both add `ours.txt`, each with its own bytes.
+    let blob = git_in(&world.src, &["hash-object", "-w", "--stdin"], b"other");
+    let listing = format!(
+        "{}\n100644 blob {blob}\tours.txt\n",
+        git(&world.src, &["ls-tree", &world.base])
+    );
+    let tree = git_in(&world.src, &["mktree"], listing.as_bytes());
+    let clashing = git(
+        &world.src,
+        &["commit-tree", "-p", &world.base, "-m", "clash", &tree],
+    );
+    for (name, sha) in [("ours", &ours), ("theirs", &theirs), ("clash", &clashing)] {
+        git(&world.src, &["branch", name, sha]);
+    }
+    git(&world.mirror, &["fetch", "-q", "origin"]);
+    world
+        .repo
+        .refresh_from_mirror(&world.mirror)
+        .await
+        .expect("refresh");
+    let refs = git(world.repo.path(), &["for-each-ref"]);
+
+    let merged = world.repo.merged_tree(&ours, &theirs).await.expect("tree");
+    let merged = merged.expect("no conflict");
+    let files = git(world.repo.path(), &["ls-tree", "--name-only", &merged]);
+    assert_eq!(files, "a.txt\nours.txt\ntheirs.txt");
+    assert_eq!(
+        world
+            .repo
+            .merged_tree(&ours, &clashing)
+            .await
+            .expect("told"),
+        None
+    );
+    assert_eq!(git(world.repo.path(), &["for-each-ref"]), refs);
+    let missing = "0123456789012345678901234567890123456789";
+    let unknown = world.repo.merged_tree(&ours, missing).await;
+    assert!(matches!(unknown, Err(InspectError::Git(_))), "{unknown:?}");
+    let named = world.repo.merged_tree("main", &ours).await;
+    assert!(matches!(named, Err(InspectError::Name(_))), "{named:?}");
+}

@@ -1,12 +1,12 @@
 //! `merge_slicing` (R-o): merges the approved slicing pull request (`slicing = auto`) and records
 //! its commits as Loom's own, so the poller does not take the stories it brings as a change by
-//! Jann.
+//! Jann. One that does not fit what the planning repo has now is returned instead (`slicing_fits`).
 
 use loom_core::decider::SlicingVerdict;
 use loom_core::state::ItemRef;
 use loom_store::runs::PrState;
 
-use super::{StepDeps, StepError, slicing_seen};
+use super::{StepDeps, StepError, return_slicing, slicing_fits, slicing_seen};
 
 /// Squash-merges slicing pull request `number` and records the merge. The head commit is recorded
 /// before the merge, the merge commit after it.
@@ -28,13 +28,28 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
                 .await?);
         }
         _ => {
+            let pr = deps
+                .stores
+                .runs
+                .pr_for(repo, number)
+                .await?
+                .ok_or_else(|| StepError::NoPullRequest {
+                    key: epic.key.clone(),
+                    branch: format!("#{number}"),
+                })?;
+            if let Some(why) = slicing_fits::clash(deps, &pr, &facts.head).await? {
+                tracing::info!(epic = %epic.key, pr = number, %why, "the slicing does not fit any more; it is returned");
+                return return_slicing::run(deps, number, vec![why]).await;
+            }
             // The head is Loom's own before the merge lands, so that the poller never sees the new
             // stories as a change by Jann; the merge commit follows once GitHub names it.
             let verdicts = &deps.stores.verdicts;
             verdicts
                 .record_slicing_merge(repo, number, &facts.head)
                 .await?;
-            deps.gh_for(repo).merge_squash(repo, number).await?;
+            deps.gh_for(repo)
+                .merge_squash(repo, number, &facts.head)
+                .await?;
         }
     }
     record(deps, epic, number).await

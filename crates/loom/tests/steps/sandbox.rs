@@ -60,6 +60,11 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sandbox")
 }
 
+/// The text of the file `path` of the planning fixture.
+pub fn fixture(path: &str) -> Res<String> {
+    Ok(fs::read_to_string(fixtures().join("planning").join(path))?)
+}
+
 /// Copies `from` to `to`; `@REMOTES@` in a file is `remotes`.
 fn copy_tree(from: &Path, to: &Path, remotes: &str) -> Res<()> {
     fs::create_dir_all(to)?;

@@ -20,7 +20,9 @@ pub(super) fn steps(pass: &mut Pass<'_>, s: &ItemFacts) {
             pass.start(s, start(s, Role::Refiner, 1));
         }
         StoryStatus::Refining => working(pass, s, Role::Refiner),
-        StoryStatus::Refined => pass.start(s, start(s, Role::Implementer, 1)),
+        StoryStatus::Refined => {
+            pass.start(s, start(s, Role::Implementer, 1));
+        }
         StoryStatus::Implementing => working(pass, s, Role::Implementer),
         StoryStatus::InReview => in_review(pass, s),
         StoryStatus::Queued | StoryStatus::Blocked { .. } | StoryStatus::Merged => {}
@@ -38,7 +40,9 @@ fn start(s: &ItemFacts, role: Role, attempt: u8) -> Step {
 /// A story in `refining` or `implementing`: its role's run decides.
 fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role) {
     match progress(&s.runs, role, pass.now) {
-        Progress::Start(attempt) => pass.start(s, start(s, role, attempt)),
+        Progress::Start(attempt) => {
+            pass.start(s, start(s, role, attempt));
+        }
         Progress::Wait => {}
         Progress::Passed(run) => pass.push(Step::Finish {
             item: s.item.clone(),
@@ -55,14 +59,14 @@ fn working(pass: &mut Pass<'_>, s: &ItemFacts, role: Role) {
             runs: vec![run.id],
             note: format!("the {role} escalated in run {}", run.id),
         }),
-        Progress::Retry(run) => pass.start(
-            s,
-            Step::Retry {
+        Progress::Retry(run) => {
+            let retry = Step::Retry {
                 item: s.item.clone(),
                 role,
                 failed: run.id,
-            },
-        ),
+            };
+            pass.start(s, retry);
+        }
         Progress::GivenUp { runs, note } => pass.push(Step::Block {
             item: s.item.clone(),
             runs: runs.iter().map(|r| r.id).collect(),

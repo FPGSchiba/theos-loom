@@ -6,13 +6,32 @@ use crate::kit::Role;
 use crate::reconcile::facts::{ItemFacts, Mark, PrFact, PrState, RunFact, RunOutcome, SlicingMode};
 use crate::reconcile::failure::{Progress, progress};
 use crate::reconcile::step::Step;
-use crate::state::{Cause, EpicState, EpicStatus, ItemStatus, StoryStatus, Target};
+use crate::state::{Cause, EpicState, EpicStatus, EpicWork, ItemStatus, StoryStatus, Target};
 
 /// How many times an epic is sliced before a returned slicing blocks it: once, then twice more.
 const SLICINGS: usize = 3;
 
-/// The steps of one epic.
+/// The steps of one epic. An open slicing pull request that gets no other step is polled: Jann may
+/// merge or close it whatever state its epic is in, and other slicings wait for its end.
 pub(super) fn steps(pass: &mut Pass<'_>, e: &ItemFacts) {
+    let before = pass.steps.len();
+    by_state(pass, e);
+    if pass.steps.len() == before
+        && let Some(pr) = e.pr.as_ref().filter(|pr| pr.state == PrState::Open)
+    {
+        pass.push(poll(e, pr));
+    }
+}
+
+fn poll(e: &ItemFacts, pr: &PrFact) -> Step {
+    Step::PollPr {
+        item: e.item.clone(),
+        pr: pr.number,
+    }
+}
+
+/// What the epic's state asks for.
+fn by_state(pass: &mut Pass<'_>, e: &ItemFacts) {
     let ready = e.mark == Mark::Ready;
     let status = match e.status {
         None if ready => return intake(pass, e),
@@ -26,6 +45,15 @@ pub(super) fn steps(pass: &mut Pass<'_>, e: &ItemFacts) {
             if ready && e.changed =>
         {
             intake(pass, e);
+        }
+        // Jann merged the pull request of a slicing that blocked the epic: it goes on from there.
+        EpicStatus::Blocked {
+            from: EpicWork::Slicing,
+        } => {
+            if let Some(pr) = merged_pr(e) {
+                let cause = Cause::SlicingMerged { pr };
+                pass.push(move_to(e, EpicState::Slicing, cause));
+            }
         }
         EpicStatus::Active if all_merged(pass, e) => pass.push(Step::Move {
             item: e.item.clone(),
@@ -80,15 +108,13 @@ fn taken_in(pass: &mut Pass<'_>, e: &ItemFacts) {
 
 /// An epic in `slicing`: a merged slicing PR makes it active, else its slicer's runs decide.
 fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
-    if let Some(pr) = own_pr(e)
-        && let PrState::Merged { .. } = pr.state
-    {
-        let cause = Cause::SlicingMerged { pr: pr.number };
+    if let Some(pr) = merged_pr(e) {
+        let cause = Cause::SlicingMerged { pr };
         pass.push(move_to(e, EpicState::Active, cause.clone()));
         return pass.queue_new_stories(&e.item, &cause);
     }
     match progress(&e.runs, Role::Slicer, pass.now) {
-        Progress::Start(attempt) => pass.start(
+        Progress::Start(attempt) => pass.start_slicer(
             e,
             Step::StartRun {
                 item: e.item.clone(),
@@ -119,6 +145,13 @@ fn own_pr(e: &ItemFacts) -> Option<&PrFact> {
         .filter(|pr| e.runs.iter().any(|r| r.id == pr.run))
 }
 
+/// The number of the epic's own slicing pull request, when it is merged.
+fn merged_pr(e: &ItemFacts) -> Option<u64> {
+    own_pr(e)
+        .filter(|pr| matches!(pr.state, PrState::Merged { .. }))
+        .map(|pr| pr.number)
+}
+
 /// After a slicer passed: open its PR, have it reviewed, merge it with `auto` (R-o).
 fn slicing_pr(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
     let Some(pr) = own_pr(e).filter(|pr| pr.run == run.id) else {
@@ -140,10 +173,7 @@ fn slicing_pr(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
                     pr: pr.number,
                 }
             } else {
-                Step::PollPr {
-                    item: e.item.clone(),
-                    pr: pr.number,
-                }
+                poll(e, pr)
             });
         }
         (PrState::Open, Some(SlicingVerdict::Escalated { reason })) => pass.push(Step::Block {
@@ -177,7 +207,7 @@ fn returned(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
 }
 
 fn slice_again(pass: &mut Pass<'_>, e: &ItemFacts, after: &RunFact) {
-    pass.start(
+    pass.start_slicer(
         e,
         Step::Retry {
             item: e.item.clone(),

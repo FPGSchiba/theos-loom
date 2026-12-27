@@ -17,7 +17,7 @@ mod story_without_acs;
 use context::Context;
 pub use readiness::{Item, is_ready};
 
-use crate::finding::Finding;
+use crate::finding::{Finding, Severity};
 use crate::repo::PlanningRepo;
 
 /// A check rule: every finding of its kind in the repo.
@@ -34,6 +34,22 @@ pub(crate) const RULES: &[RuleFn] = &[
     directives::check,
     bad_path_pattern::check,
 ];
+
+/// The errors [`check`] finds in `now` and not in `base`, an earlier state of the same planning repo:
+/// what the change between them did wrong. An error that was there before is told by its rule, file
+/// and message; its line may have moved.
+#[must_use]
+pub fn new_errors(base: &PlanningRepo, now: &PlanningRepo) -> Vec<Finding> {
+    let before = check(base);
+    let mut errors = check(now);
+    errors.retain(|f| {
+        f.severity == Severity::Error
+            && !before
+                .iter()
+                .any(|b| (b.rule, &b.path, &b.message) == (f.rule, &f.path, &f.message))
+    });
+    errors
+}
 
 /// Checks `repo`: what reading found plus every rule's findings, errors before notes, then by
 /// path and line.

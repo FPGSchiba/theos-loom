@@ -19,6 +19,7 @@
 //!   what it carries against the run's base and the role's paths (H4, `content`).
 //! - [`InspectRepo::commit_folder`] makes Loom's own commit of one folder of an export on top of a
 //!   run's head (H11, `commit`): the slicer's keys.
+//! - [`InspectRepo::merged_tree`] tells what a merge would make, without making it (`merge`).
 //! - [`InspectRepo::drop_run`] deletes a run's refs when its finish is done.
 //!
 //! Fetches into one inspection repository run one after the other: each holds
@@ -36,6 +37,7 @@ mod commit;
 mod content;
 mod dropped;
 mod host_git;
+mod merge;
 mod setup;
 mod sweep;
 

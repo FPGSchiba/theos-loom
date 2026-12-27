@@ -3,9 +3,8 @@
 
 use loom_core::decider::{DeciderContext, SlicingPr, SlicingVerdict};
 use loom_core::state::ItemRef;
-use loom_store::runs::PrState;
 
-use super::{StepDeps, StepError};
+use super::{StepDeps, StepError, return_slicing};
 use crate::verdict::Report;
 
 /// Asks the decider about slicing pull request `number` of `epic` and records its verdict.
@@ -46,20 +45,12 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
         brief: None,
     };
     let verdict = deps.decider.review_slicing(&slicing, &ctx).await?;
-    deps.stores
+    if let SlicingVerdict::Returned { reasons } = verdict {
+        return return_slicing::run(deps, number, reasons).await;
+    }
+    Ok(deps
+        .stores
         .verdicts
         .record_slicing(repo, number, &verdict)
-        .await?;
-    if let SlicingVerdict::Returned { reasons } = &verdict {
-        let comment = format!(
-            "Loom returned this slicing: {}. The epic is sliced again.",
-            reasons.join("; ")
-        );
-        deps.gh_for(repo).close(repo, number, &comment).await?;
-        deps.stores
-            .runs
-            .pr_state(repo, number, PrState::Closed)
-            .await?;
-    }
-    Ok(())
+        .await?)
 }

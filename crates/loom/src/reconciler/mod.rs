@@ -1,4 +1,4 @@
-//! The reconciler loop (spec P05 R-c): gathers the facts, asks `loom_core::reconcile::next_steps`
+//! The reconciler loop (spec P05 R-c): gathers the facts, asks `loom_core::reconcile::decide`
 //! what to do and executes each step (`crate::step::execute`).
 //!
 //! A pass runs on the poll timer (it polls the planning repo first) and whenever a step ends (it
@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use loom_core::reconcile::{Step, next_steps};
+use loom_core::reconcile::{Decision, Step, Waiting, decide};
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 use loom_store::PgPool;
@@ -106,8 +106,8 @@ pub struct Reconciler {
     /// When this server started, by the database's clock (`auth_failed_since` compares its times).
     server_started: OffsetDateTime,
     flights: Arc<Flights>,
-    /// Held by the pass that runs.
-    passing: tokio::sync::Mutex<()>,
+    /// Held by the pass that runs; the epics that waited for another's slicing in the last one.
+    passing: tokio::sync::Mutex<Vec<Waiting>>,
     /// The finishes that fail, and since when.
     patience: Arc<Patience>,
     /// Woken when a step ends.
@@ -225,7 +225,7 @@ impl Reconciler {
         // are read may have changed what was read before, so its item waits for the next pass,
         // which its end wakes. Whatever was not in flight here has ended, and its poll, records and
         // moves are read below.
-        let _pass = self.passing.lock().await;
+        let mut waited = self.passing.lock().await;
         let in_flight = self.flights.now();
         let poll = self.poll(source).await?;
         // A server that has recovered has no open record that is not running here.
@@ -246,8 +246,13 @@ impl Reconciler {
         // A run whose step is about to record it already takes a place.
         let recorded: HashSet<_> = open.iter().map(|r| (r.kind, r.key.clone())).collect();
         facts.running += in_flight.starting.difference(&recorded).count();
+        let Decision { steps, waiting } = decide(&facts);
+        for w in waiting.iter().filter(|w| !waited.contains(w)) {
+            tracing::info!(epic = %w.epic.key, waits_for = %w.holder.epic, pr = ?w.holder.pr, "the epic is sliced once the other slicing is merged or closed");
+        }
+        *waited = waiting;
         let mut started = Vec::new();
-        for step in next_steps(&facts) {
+        for step in steps {
             let item = item_of(&step);
             let Some(flight) = self.flights.enter(item, starts_run(&step)) else {
                 tracing::debug!(item = %item.key, "a step of the item is in progress; skipped");

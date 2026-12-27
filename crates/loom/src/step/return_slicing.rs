@@ -1,0 +1,34 @@
+//! Returns a slicing pull request (R-o): the verdict with its reasons is recorded, and the pull
+//! request is closed with them. The reconciler then slices the epic again.
+
+use loom_core::decider::SlicingVerdict;
+use loom_store::runs::PrState;
+
+use super::{StepDeps, StepError};
+
+/// Returns slicing pull request `number` for `reasons`.
+///
+/// # Errors
+/// [`StepError`] when `gh` or a store fails; the verdict stays recorded then, and the next slicer's
+/// start closes the pull request if it is still open.
+pub(super) async fn run(
+    deps: &StepDeps,
+    number: u64,
+    reasons: Vec<String>,
+) -> Result<(), StepError> {
+    let repo = &deps.planning_repo;
+    let comment = format!(
+        "Loom returned this slicing: {}. The epic is sliced again.",
+        reasons.join("; ")
+    );
+    deps.stores
+        .verdicts
+        .record_slicing(repo, number, &SlicingVerdict::Returned { reasons })
+        .await?;
+    deps.gh_for(repo).close(repo, number, &comment).await?;
+    deps.stores
+        .runs
+        .pr_state(repo, number, PrState::Closed)
+        .await?;
+    Ok(())
+}

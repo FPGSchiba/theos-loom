@@ -20,6 +20,8 @@ mod loop_world;
 mod reconciler;
 #[path = "steps/sandbox.rs"]
 mod sandbox;
+#[path = "steps/slicings.rs"]
+mod slicings;
 mod support;
 #[path = "driver/world.rs"]
 mod world;
@@ -1228,10 +1230,11 @@ async fn an_approved_slicing_is_merged_by_loom_and_its_commits_are_loom_s_own() 
         .ok_or("no verdict")?;
     assert_eq!(stored.verdict, SlicingVerdict::Approved);
     assert_eq!(l.gh_calls_of("pr close")?.len(), 0);
+    let head = tip(&l.rig.world.planning_remote, "loom/slice-SH-1");
     l.gh_pr(
         "42",
         &json!({"number": 42, "state": "OPEN", "title": "t", "body": "b",
-                "headRefName": "loom/slice-SH-1", "headRefOid": "headsha",
+                "headRefName": "loom/slice-SH-1", "headRefOid": head,
                 "baseRefName": "main", "mergeCommit": {"oid": "mergesha"}}),
     )?;
 
@@ -1248,11 +1251,20 @@ async fn an_approved_slicing_is_merged_by_loom_and_its_commits_are_loom_s_own() 
     assert_eq!(merges.len(), 1, "{merges:?}");
     assert_eq!(
         merges[0],
-        ["pr", "merge", "42", "--repo", PLANNING_SLUG, "--squash"]
+        [
+            "pr",
+            "merge",
+            "42",
+            "--repo",
+            PLANNING_SLUG,
+            "--squash",
+            "--match-head-commit",
+            &head
+        ]
     );
     assert_eq!(
         verdicts.slicing_merges(PLANNING_SLUG).await?,
-        ["headsha", "mergesha"]
+        [head.as_str(), "mergesha"]
     );
     let state = l
         .deps
@@ -1267,7 +1279,7 @@ async fn an_approved_slicing_is_merged_by_loom_and_its_commits_are_loom_s_own() 
     l.gh_pr(
         "42",
         &json!({"number": 42, "state": "MERGED", "title": "t", "body": "b",
-                "headRefName": "loom/slice-SH-1", "headRefOid": "headsha",
+                "headRefName": "loom/slice-SH-1", "headRefOid": head,
                 "baseRefName": "main", "mergeCommit": {"oid": "mergesha"}}),
     )?;
     step(
