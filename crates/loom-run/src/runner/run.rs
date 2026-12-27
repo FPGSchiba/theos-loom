@@ -20,7 +20,7 @@ use crate::prices::PriceBook;
 use crate::pump;
 use crate::usage::UsageLedger;
 
-use super::{PreludeLimits, Runner};
+use super::{Ended, PreludeLimits, Runner};
 use crate::workspace::{Workspace, WorkspaceError};
 
 /// Parsed stdout events buffered between the stdout pump and the read loop.
@@ -100,14 +100,14 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
     }
 
     /// Runs to the end: the steps until a stop cause, or a cancel; then the end path.
-    pub(super) async fn drive(mut self, cancel: CancellationToken) -> StopCause {
+    pub(super) async fn drive(mut self, cancel: CancellationToken) -> Ended {
         let cause = tokio::select! {
             biased;
             () = cancel.cancelled() => StopCause::Cancelled,
             cause = self.steps() => cause,
         };
-        self.end(&cause).await;
-        cause
+        let stopped = self.end(&cause).await;
+        Ended { cause, stopped }
     }
 
     /// Sends an event to the caller; a caller that stopped listening is not an error. The

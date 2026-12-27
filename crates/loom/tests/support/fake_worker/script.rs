@@ -27,6 +27,8 @@
 //! `commit_files` writes files (clone-relative path to text) after the role's work and commits
 //! them: a worker that changes more than its role should.
 //!
+//! `close_folder` names an untracked folder to leave in the clone that its owner may not enter.
+//!
 //! Steps a role can skip, by name: refiner `question`, `builder_check`, `design_approval`,
 //! `plan_approval`, `commit`; implementer `tests`, `dispatches`, `commit`, `push`, `pr`;
 //! slicer `stories`, `commit`.
@@ -68,6 +70,8 @@ pub struct Script {
     /// While the implementer works somebody pushes to `main`, and the worker merges it into its
     /// branch before it pushes.
     pub main_moves: bool,
+    /// The clone-relative name of a folder to leave that nobody may enter.
+    pub close_folder: Option<String>,
     /// Leave the clone hostile after the work.
     pub hostile: Option<Hostile>,
 }

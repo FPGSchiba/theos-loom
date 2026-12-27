@@ -150,6 +150,12 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         git::run(&work, &["checkout", "-q", "--detach"])?;
     }
+    if let Some(folder) = &ctx.script.close_folder {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(format!("{folder}/inner")).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000))
+            .map_err(|e| e.to_string())?;
+    }
     if let Some(traps) = &ctx.script.hostile {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         hostile::arm(&work, traps)?;

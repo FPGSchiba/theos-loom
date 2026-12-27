@@ -857,7 +857,7 @@ fn keep_run_dirs(mut config: loom_run::config::RunConfig) -> loom_run::config::R
     config
 }
 
-/// Where the run `run`'s clone is (kept only with `keep_run_dirs`).
+/// Where the run `run`'s clone is (or was).
 fn clone_of(rig: &Rig, run: loom_core::run::RunId) -> std::path::PathBuf {
     rig.world
         .data
@@ -884,5 +884,38 @@ async fn an_inspection_repository_is_opened_by_its_slug() -> Res<()> {
         matches!(bad, Err(loom::inspect::InspectError::Name(_))),
         "{bad:?}"
     );
+    rig.finish().await
+}
+
+// What a live worker may still write to is not opened up: it could put a link where Loom saw a
+// folder, and Loom would change what the link names.
+#[tokio::test]
+async fn a_run_whose_session_did_not_stop_keeps_its_permissions() -> Res<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new().await?;
+    rig.script(&json!({"close_folder": "closed"}))?;
+    let closed_after = async |stays: bool| -> Res<Option<u32>> {
+        let marker = rig.world.file("session-stays");
+        if stays {
+            std::fs::write(&marker, "")?;
+        } else if marker.exists() {
+            std::fs::remove_file(&marker)?;
+        }
+        let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+        let result = rig.driver.run(plan).await?;
+        rig.driver.discard(result.run).await;
+        let closed = clone_of(&rig, result.run).join("closed");
+        let mode = std::fs::metadata(&closed)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777);
+        if mode.is_some() {
+            // Let the tempdir clean up.
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(mode)
+    };
+
+    assert_eq!(closed_after(true).await?, Some(0o000));
+    assert_eq!(closed_after(false).await?, None, "a stopped run is removed");
     rig.finish().await
 }

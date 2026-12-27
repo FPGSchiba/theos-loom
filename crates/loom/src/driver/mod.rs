@@ -36,7 +36,7 @@ use loom_run::check::CheckError;
 use loom_run::config::{KitRef, RunConfig};
 use loom_run::launcher::Launcher;
 use loom_run::prices::PriceBook;
-use loom_run::runner::{RunError, Runner};
+use loom_run::runner::{Ended, RunError, Runner};
 use loom_run::workspace::run_dir;
 use loom_store::StoreError;
 use loom_store::runs::{DeciderCall, RunEnd, RunStore};
@@ -294,10 +294,10 @@ where
         let run = handle.id;
         let stored = tokio::spawn(events::store(self.runs.clone(), run, rx, watching));
         let cancel = handle.canceller();
-        let joined = handle.join();
+        let joined = handle.ended();
         tokio::pin!(joined);
-        let cause = tokio::select! {
-            cause = &mut joined => cause,
+        let Ended { cause, stopped } = tokio::select! {
+            ended = &mut joined => ended,
             () = self.stopping.cancelled() => {
                 cancel.cancel();
                 joined.await
@@ -315,7 +315,7 @@ where
             // By the run's id, not by what the preparation noted: a run that failed before its
             // launcher was asked (a bad spec, a failed clone) has noted nothing, and the runner
             // keeps run directories for this driver. Nothing reads the clone after the capture.
-            capture::remove_folder(&run_dir(&self.config, run), "run directory").await;
+            capture::remove_folder(&run_dir(&self.config, run), stopped, "run directory").await;
         }
         if finished.is_err() {
             self.release(run).await;
@@ -511,7 +511,7 @@ where
         if let Err(e) = captured.repo().drop_run(run).await {
             tracing::warn!(%run, "cannot drop the run's refs: {e}");
         }
-        capture::remove_folder(&captured.capture().dir, "capture folder").await;
+        capture::remove_folder(&captured.capture().dir, true, "capture folder").await;
     }
 }
 

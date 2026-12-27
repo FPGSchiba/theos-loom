@@ -127,13 +127,23 @@ where
     }
 }
 
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// Why.
+    pub cause: StopCause,
+    /// Whether nothing of its session is left running. When it could not be stopped, its worker may
+    /// still write into the run's directory ([`crate::remove_run_tree`]).
+    pub stopped: bool,
+}
+
 /// The handle of a started run.
 #[derive(Debug)]
 pub struct RunHandle {
     /// The run's id.
     pub id: RunId,
     cancel: CancellationToken,
-    task: JoinHandle<StopCause>,
+    task: JoinHandle<Ended>,
 }
 
 impl RunHandle {
@@ -150,12 +160,18 @@ impl RunHandle {
 
     /// Waits for the run to end and returns its cause.
     pub async fn join(self) -> StopCause {
-        match self.task.await {
-            Ok(cause) => cause,
-            Err(error) => {
-                tracing::error!(%error, run = %self.id, "the run's task failed");
-                StopCause::Failed { exit_code: None }
+        self.ended().await.cause
+    }
+
+    /// Waits for the run to end and returns how it did.
+    pub async fn ended(self) -> Ended {
+        self.task.await.unwrap_or_else(|error| {
+            tracing::error!(%error, run = %self.id, "the run's task failed");
+            Ended {
+                cause: StopCause::Failed { exit_code: None },
+                // Nobody stopped the session.
+                stopped: false,
             }
-        }
+        })
     }
 }

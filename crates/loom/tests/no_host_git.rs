@@ -56,6 +56,11 @@ const ALLOWED: &[(&str, &str)] = &[
         "`gh pr view` for the role checks inside the worker's container (§10.6)",
     ),
     (
+        "crates/loom-run/src/remove.rs",
+        "coreutils `rm -rf` and `chmod -R` on a run's leftovers: bounded at any depth, no link is \
+         followed",
+    ),
+    (
         "crates/loom-gate/src/secrets.rs",
         "gitleaks on a tree Loom exported into its own folder (P06)",
     ),

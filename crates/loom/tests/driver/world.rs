@@ -19,12 +19,15 @@ use loom::step::Remote;
 use loom_core::kit::Role;
 use loom_core::run::{RawStreamStore, RunId, StreamKind};
 use loom_core::state::{ItemKind, ItemRef};
+use loom_run::WorkerClone;
 use loom_run::caps::Caps;
 use loom_run::capture::{
     Capture, CaptureError, CaptureLimits, CaptureSpec, Capturer, LocalCapturer,
 };
 use loom_run::config::{KitRef, RunConfig};
-use loom_run::launcher::LocalLauncher;
+use loom_run::launcher::{
+    self, Exec, LaunchContext, LaunchError, Launcher, LocalLauncher, Session,
+};
 use loom_store::PgRawStreamStore;
 use loom_store::runs::RunStore;
 use loom_store::testing::TestDb;
@@ -251,12 +254,71 @@ impl Capturer for Unrooted {
     }
 }
 
+/// The launcher of a rig: the local one, whose sessions say that they could not be stopped while
+/// the file `stays` exists, as a container that Podman cannot kill does.
+#[derive(Clone)]
+pub struct RigLauncher {
+    inner: LocalLauncher,
+    stays: PathBuf,
+}
+
+impl Launcher for RigLauncher {
+    async fn start(&self, ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
+        let inner = self.inner.start(ctx).await?;
+        Ok(Box::new(RigSession {
+            inner,
+            stays: self.stays.clone(),
+        }))
+    }
+
+    fn abort(&self, run: RunId) -> impl Future<Output = Result<(), LaunchError>> + Send {
+        self.inner.abort(run)
+    }
+}
+
+struct RigSession {
+    inner: Box<dyn Session>,
+    stays: PathBuf,
+}
+
+impl Session for RigSession {
+    fn exec<'a>(
+        &'a mut self,
+        args: &'a [String],
+        stdin: Option<String>,
+    ) -> launcher::BoxFuture<'a, Result<Exec, LaunchError>> {
+        self.inner.exec(args, stdin)
+    }
+
+    fn stop(&mut self) -> launcher::BoxFuture<'_, Result<(), LaunchError>> {
+        Box::pin(async move {
+            self.inner.stop().await?;
+            if self.stays.exists() {
+                return Err(LaunchError::Other("it does not stop".to_owned()));
+            }
+            Ok(())
+        })
+    }
+
+    fn worker_clone(&self) -> &WorkerClone {
+        self.inner.worker_clone()
+    }
+
+    fn image_id(&self) -> Option<String> {
+        self.inner.image_id()
+    }
+
+    fn kit_dir(&self) -> String {
+        self.inner.kit_dir()
+    }
+}
+
 /// A driver on a throwaway database, with the files the fakes share.
 pub struct Rig {
     pub world: World,
     pub db: TestDb,
     pub runs: RunStore,
-    pub driver: Arc<Driver<LocalLauncher, PgRawStreamStore>>,
+    pub driver: Arc<Driver<RigLauncher, PgRawStreamStore>>,
 }
 
 impl Rig {
@@ -308,6 +370,10 @@ impl Rig {
                 "FAKE_GH_LOG",
                 world.file("gh-calls.jsonl").display().to_string(),
             );
+        let launcher = RigLauncher {
+            inner: launcher,
+            stays: world.file("session-stays"),
+        };
         let gh = gh(Gh::new(TOKEN_VAR)
             .with_program(fake_gh)
             .with_home(world.file("gh-home"))

@@ -143,7 +143,7 @@ impl Capturing {
         let out = data_dir.join(CAPTURES).join(run.to_string());
         let taken = self.fetch(data_dir, run, plan, worker, base, &out).await;
         if taken.is_err() {
-            remove_folder(&out, "capture folder").await;
+            remove_folder(&out, true, "capture folder").await;
         }
         taken
     }
@@ -185,10 +185,11 @@ impl Capturing {
     }
 }
 
-/// Removes a folder a worker could write to (`what` names it in the log), directories it closed
-/// included; one that is not there is fine.
-pub(super) async fn remove_folder(dir: &Path, what: &str) {
-    if let Err(e) = loom_run::remove_tree(dir).await
+/// Removes a folder a worker could write to (`what` names it in the log); one that is not there is
+/// fine. Directories the worker closed are opened up only when everything that could write there has
+/// `stopped`.
+pub(super) async fn remove_folder(dir: &Path, stopped: bool, what: &str) {
+    if let Err(e) = loom_run::remove_run_tree(dir, stopped).await
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(dir = %dir.display(), "cannot remove the {what}: {e}");

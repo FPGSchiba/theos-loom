@@ -33,5 +33,5 @@ pub mod usage;
 mod worker_clone;
 pub mod workspace;
 
-pub use remove::remove_tree;
+pub use remove::{remove_run_tree, remove_tree};
 pub use worker_clone::{UnstartedClone, WorkerClone};

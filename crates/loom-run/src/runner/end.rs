@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::run::Run;
 use crate::launcher::Launcher;
-use crate::remove::{remove_tree, remove_tree_plain};
+use crate::remove::remove_run_tree;
 use crate::workspace::run_dir;
 
 /// How long the output may take to end by itself after the session stopped.
@@ -25,8 +25,8 @@ const REMOVE_TRIES: u32 = 5;
 const REMOVE_PAUSE: Duration = Duration::from_millis(200);
 
 impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
-    /// Ends the run with `cause`.
-    pub(super) async fn end(&mut self, cause: &StopCause) {
+    /// Ends the run with `cause`; whether nothing of its session is left running.
+    pub(super) async fn end(&mut self, cause: &StopCause) -> bool {
         let mut stopped = true;
         if let Some(session) = self.session.as_mut()
             && let Err(error) = session.stop().await
@@ -38,6 +38,7 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             && self.launching
             && let Err(error) = self.launcher.abort(self.id).await
         {
+            stopped = false;
             tracing::warn!(%error, run = %self.id, "could not abort the half-made start");
         }
         join_pumps(std::mem::take(&mut self.pumps), &self.pump_stop).await;
@@ -52,6 +53,7 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             cause: cause.clone(),
         })
         .await;
+        stopped
     }
 
     /// A `SpendMismatch` when the CLI reported a cost and Loom can price the usage (D7).
@@ -66,20 +68,14 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         )
     }
 
-    /// Removes the run directory. When the session did not stop, its worker may still change the
-    /// tree, so no permission is granted (it could be raced through a swapped symlink): a tree
-    /// the plain removal cannot empty stays, and the next service start's sweep removes it.
+    /// Removes the run directory, with the care a session that did not stop asks for
+    /// ([`remove_run_tree`]).
     async fn remove_run_dir(&mut self, stopped: bool) {
         // By its path, not through `Workspace`: a cancel during the clone leaves no `Workspace`
         // but may leave a half-made directory.
         let dir = run_dir(&self.config, self.id);
         for attempt in 1..=REMOVE_TRIES {
-            let removed = if stopped {
-                remove_tree(&dir).await
-            } else {
-                remove_tree_plain(&dir).await
-            };
-            match removed {
+            match remove_run_tree(&dir, stopped).await {
                 Ok(()) => return,
                 Err(error) if error.kind() == ErrorKind::NotFound => return,
                 Err(error) if attempt == REMOVE_TRIES => {
