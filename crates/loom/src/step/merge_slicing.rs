@@ -39,7 +39,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
                 })?;
             if let Some(why) = slicing_fits::clash(deps, &pr, &facts.head).await? {
                 tracing::info!(epic = %epic.key, pr = number, %why, "the slicing does not fit any more; it is returned");
-                return return_slicing::run(deps, number, vec![why]).await;
+                return return_slicing::run(deps, epic, number, vec![why]).await;
             }
             // The head is Loom's own before the merge lands, so that the poller never sees the new
             // stories as a change by Jann; the merge commit follows once GitHub names it.

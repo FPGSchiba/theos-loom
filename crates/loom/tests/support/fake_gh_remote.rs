@@ -66,6 +66,13 @@ pub fn handle(args: &[String]) -> Option<Result<Option<String>, String>> {
         ("pr", "create") => create(&state, args).map(Some),
         ("pr", "merge") => change(&state, args, merge).map(|()| None),
         ("pr", "close") => change(&state, args, |_, pr| {
+            // As the real one says it.
+            if pr["state"] == "MERGED" {
+                return Err(format!(
+                    "Pull request #{} can't be closed because it was already merged",
+                    pr["number"]
+                ));
+            }
             pr["state"] = json!("CLOSED");
             Ok(())
         })

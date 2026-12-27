@@ -5,7 +5,7 @@ use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 use loom_store::runs::PrState;
 
-use super::{StepDeps, StepError, block};
+use super::{StepDeps, StepError, block, merge_slicing};
 
 /// Closes the open pull request of `branch` in `repo` with a comment naming `run`, the run it
 /// follows, when there is one.
@@ -37,15 +37,34 @@ pub(super) async fn close_open_pr(
     Ok(())
 }
 
+/// Whether a slicing pull request of `epic` that was open when Loom last looked is merged by now; it
+/// is recorded then.
+async fn merged_since(deps: &StepDeps, epic: &ItemRef) -> Result<bool, StepError> {
+    let runs = &deps.stores.runs;
+    for pr in runs.prs_of(&epic.project, epic.kind, &epic.key).await? {
+        if pr.state == PrState::Open
+            && deps.gh_for(&pr.repo).view(&pr.repo, pr.number).await?.state == "MERGED"
+        {
+            merge_slicing::record(deps, epic, pr.number).await?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Closes the slicing pull request that is still open on `branch` and deletes the branch, so that
 /// the slicer about to start works from the planning repo's branch, whatever the slicing before it
-/// left there. `false` when the item was blocked instead.
+/// left there. `false` when the slicer must not start: the item was blocked instead, or Jann merged
+/// the slicing before, which is recorded, and the epic has its stories.
 pub(super) async fn slicing(
     deps: &StepDeps,
     epic: &ItemRef,
     branch: &str,
     after: Option<RunId>,
 ) -> Result<bool, StepError> {
+    if merged_since(deps, epic).await? {
+        return Ok(false);
+    }
     close_open_pr(deps, &deps.planning_repo, branch, after).await?;
     let url = deps.poller.config().remote.clone();
     let remote = &deps.planning_remote;

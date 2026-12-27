@@ -339,19 +339,14 @@ impl Sandbox {
         Ok(state[number.to_string()].clone())
     }
 
-    /// Does what Jann does on GitHub: squash-merges pull request `number` (the fake `gh` merges
-    /// it into the remote it was opened for).
+    /// Does what Jann does on GitHub: squash-merges pull request `number`.
     pub fn jann_merges(&self, number: u64) -> Res<()> {
-        let world = &self.l.rig.world;
-        let out = Command::new(example("fake_gh"))
-            .args(["pr", "merge", &number.to_string(), "--squash"])
-            .env("FAKE_GH_STATE", world.file("gh-state.json"))
-            .output()?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(format!("merge: {}", String::from_utf8_lossy(&out.stderr)).into())
-        }
+        merge_as_jann(&self.gh_state(), number, "--squash")
+    }
+
+    /// The fake `gh`'s state file: all [`merge_as_jann`] needs.
+    pub fn gh_state(&self) -> PathBuf {
+        self.l.rig.world.file("gh-state.json")
     }
 
     /// Does what Jann does in the planning repo: commits `edit` of the file `path` on `main` and
@@ -386,6 +381,20 @@ impl Sandbox {
     /// Drops the throwaway database.
     pub async fn finish(self) -> Res<()> {
         self.l.finish().await
+    }
+}
+
+/// Merges pull request `number` on GitHub the way `how` says (`--squash`, `--merge`, `--rebase`): the
+/// fake `gh`, whose state file is `gh_state`, merges it into the remote it was opened for.
+pub fn merge_as_jann(gh_state: &Path, number: u64, how: &str) -> Res<()> {
+    let out = Command::new(example("fake_gh"))
+        .args(["pr", "merge", &number.to_string(), how])
+        .env("FAKE_GH_STATE", gh_state)
+        .output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("merge: {}", String::from_utf8_lossy(&out.stderr)).into())
     }
 }
 

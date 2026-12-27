@@ -46,7 +46,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
     };
     let verdict = deps.decider.review_slicing(&slicing, &ctx).await?;
     if let SlicingVerdict::Returned { reasons } = verdict {
-        return return_slicing::run(deps, number, reasons).await;
+        return return_slicing::run(deps, epic, number, reasons).await;
     }
     Ok(deps
         .stores

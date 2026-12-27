@@ -1121,16 +1121,20 @@ async fn sliced(l: &Loop) -> Res<RunId> {
     Ok(run)
 }
 
-/// Finishes the slicer run `run`: the slicing pull request is opened.
+/// Finishes the slicer run `run`: the slicing pull request is opened, and `gh` knows it as open.
 async fn finished(l: &Loop, run: RunId) -> Result<(), StepError> {
-    step(
-        l,
-        Step::Finish {
-            item: l.epic(),
-            run,
-        },
+    let finish = Step::Finish {
+        item: l.epic(),
+        run,
+    };
+    step(l, finish).await?;
+    let head = tip(&l.rig.world.planning_remote, "loom/slice-SH-1");
+    l.gh_pr(
+        "42",
+        &json!({"number": 42, "state": "OPEN", "title": "t", "body": "b",
+                "headRefName": "loom/slice-SH-1", "headRefOid": head, "baseRefName": "main"}),
     )
-    .await
+    .map_err(|e| StepError::Plan(e.to_string()))
 }
 
 // AC: TU-05.6

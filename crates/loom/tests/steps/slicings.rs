@@ -3,14 +3,21 @@
 //! the `steps` test binary.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
+use loom_core::decider::{
+    ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
+    SlicingVerdict,
+};
+use loom_core::kit::{AskDecider, DeciderReply};
 use loom_core::state::{ItemKind, ItemRef};
 
 use crate::sandbox::{
     BACKLOG, BACKLOG_FILE, BARE_EPIC, PROJECT, REVIEW, Sandbox, WITH_STORY, WITHOUT_STORIES,
-    fixture,
+    fixture, merge_as_jann,
 };
+use crate::support::stand_in::StandIn;
 use crate::world::Res;
 
 /// Everything but the epic without stories of the component `sandbox`.
@@ -144,5 +151,124 @@ async fn a_slicing_goes_through_a_planning_repo_that_had_an_error_before() -> Re
 
     assert_eq!(prs(&sb, &epic).await?.len(), 1);
     assert_eq!(sb.l.runs(&epic).await?.len(), 1);
+    sb.finish().await
+}
+
+/// Returns every slicing, and merges its pull request first: Jann is faster than the decider.
+struct MergedMeanwhile {
+    inner: StandIn,
+    gh_state: std::sync::OnceLock<std::path::PathBuf>,
+}
+
+impl Decider for MergedMeanwhile {
+    fn answer<'a>(
+        &'a self,
+        ask: &'a AskDecider,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        self.inner.answer(ask, ctx)
+    }
+
+    fn approve<'a>(
+        &'a self,
+        ask: &'a AskDecider,
+        ctx: &'a DeciderContext,
+        call: &'a ApprovalCall<'a>,
+    ) -> BoxFuture<'a, Result<DeciderReply, DeciderError>> {
+        self.inner.approve(ask, ctx, call)
+    }
+
+    fn review_slicing<'a>(
+        &'a self,
+        pr: &'a SlicingPr,
+        _: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<SlicingVerdict, DeciderError>> {
+        Box::pin(async move {
+            let state = self
+                .gh_state
+                .get()
+                .ok_or_else(|| DeciderError::Unavailable("not ready".into()))?;
+            merge_as_jann(state, pr.number, "--squash")
+                .map_err(|e| DeciderError::Failed(e.to_string()))?;
+            Ok(SlicingVerdict::Returned {
+                reasons: vec!["too coarse".into()],
+            })
+        })
+    }
+
+    fn intake_epic<'a>(
+        &'a self,
+        epic: &'a ItemRef,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        self.inner.intake_epic(epic, ctx)
+    }
+
+    fn intake_story<'a>(
+        &'a self,
+        story: &'a ItemRef,
+        ctx: &'a DeciderContext,
+    ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
+        self.inner.intake_story(story, ctx)
+    }
+}
+
+// The pull request is merged when the decider returns it: its stories are in the planning repo, so
+// the epic goes on with them instead of being sliced a second time.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicing_jann_merged_while_the_decider_returned_it_is_not_sliced_again() -> Res<()> {
+    let decider = Arc::new(MergedMeanwhile {
+        inner: StandIn::default(),
+        gh_state: std::sync::OnceLock::new(),
+    });
+    let sb = Sandbox::deciding(&ONLY_THE_BARE_EPIC, decider.clone()).await?;
+    decider
+        .gh_state
+        .set(sb.gh_state())
+        .map_err(|_| "set twice")?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+
+    sb.drive_until("the epic active", async |s| {
+        Ok(s.l.state(&epic).await? == "active")
+    })
+    .await?;
+
+    let all = prs(&sb, &epic).await?;
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].state, loom_store::runs::PrState::Merged);
+    assert_eq!(sb.l.runs(&epic).await?.len(), 1, "no second slicer run");
+    assert_eq!(keys_of(&sb, BARE_EPIC).await?.len(), 2);
+    sb.finish().await
+}
+
+// The same, found only when the next slicer is about to start: closing the returned pull request
+// had failed, and Jann merged it since.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicer_does_not_start_over_a_slicing_that_was_merged_since() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_BARE_EPIC).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+    sb.drive_until("the slicing PR", async |s| {
+        Ok(!prs(s, &epic).await?.is_empty())
+    })
+    .await?;
+    let number = prs(&sb, &epic).await?[0].number;
+    let returned = SlicingVerdict::Returned {
+        reasons: vec!["too coarse".into()],
+    };
+    let verdicts = &sb.l.deps.stores.verdicts;
+    verdicts
+        .record_slicing(crate::sandbox::PLANNING_SLUG, number, &returned)
+        .await?;
+    sb.jann_merges(number)?;
+
+    sb.drive_until("the epic active", async |s| {
+        Ok(s.l.state(&epic).await? == "active")
+    })
+    .await?;
+
+    assert_eq!(sb.l.runs(&epic).await?.len(), 1, "no second slicer run");
+    assert_eq!(prs(&sb, &epic).await?.len(), 1);
     sb.finish().await
 }
