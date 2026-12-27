@@ -152,7 +152,7 @@ skipped (0041).
   `origin: compliance` stories and `Other` for everything else, the slicer included. Running runs of
   a component paused meanwhile finish; the next run asks again. — P08 widens this policy; nothing
   here is thrown away. — Cost: none.
-- **R-e What a failed run is.** A run fails when it ends with any cause other than `Completed`, or
+- **R-e What a failed run is.** (Replaced by §11.4 and §11.6, decision 0060.) A run fails when it ends with any cause other than `Completed`, or
   when `loom kit check` (Loom's verdict, P04 R-j) fails. It does **not** fail, and uses no retry, when
   it ends `RateLimited` (no new run starts before `resets_at`), `AuthFailed` (no new run starts at
   all; the error is logged until the token is fixed and the server restarted), or when Loom itself
@@ -492,7 +492,7 @@ The capture is not trusted output. Loom reads it like any other file a worker ca
 
 A capture that times out, fails, or leaves a missing or invalid file makes the run **failed**, with
 the cause `capture: <what>`. Under R-e it counts as an attempt: a worker that breaks its clone
-breaks its own run.
+breaks its own run. (§11.4: only when the worker's clone caused it.)
 
 After the capture, the run directory is removed: P03's `keep_run_dirs` decides again, and the
 driver no longer forces it on. The capture folder lives until the run's finish step is done.
@@ -523,7 +523,7 @@ the verdict uses it on the inspection repository.
 | `driver/mod.rs`: `rev-parse HEAD` at the run's end | `capture.json`'s head, checked against `refs/runs/<id>/head` |
 | `decider_socket.rs`: `head_of`, live, per call | gone: an approval is bound to the document's bytes (§10.5) |
 | `verdict/approvals.rs`: `changed_since` (`log head..HEAD -- doc`) | the sha-256 of the document in the snapshot equals the approved hash |
-| `verdict/rules.rs`: `Checkout::at(work)`, plain git, unfiltered (R4, R8) | `Checkout::at(inspection repo)`, with `refs/runs/<id>/head` and `refs/remotes/origin/<base>` |
+| `verdict/rules.rs`: `Checkout::at(work)`, plain git, unfiltered (R4, R8) | `Checkout::at(inspection repo)`, with `refs/runs/<id>/head` and `refs/runs/<id>/base`: the default branch as GitHub has it, fetched into the run's own ref at verdict time (`refs/remotes/origin/*` is as old as the run's start, and another run's fetch may move it) |
 | Role checks (`check/{refiner,implementer,slicer}.rs`): `status --porcelain`, `log -1 -- <doc>`, `rev-parse @{u}` | **Clean:** head and snapshot have equal trees. **Committed:** a document's blob is the same at head and in the snapshot. **Pushed:** `Remote::tip(branch)` on GitHub equals head (`ls-remote` by Loom, not the clone's tracking ref) |
 | Slicer: new story paths (`diff --diff-filter=A`, `ls-files --others`) | the diff of base and snapshot in the inspection repository |
 | The refiner's and implementer's documents, read with `fs::read_to_string` | blobs read from the inspection repository (`cat-file`), capped |
@@ -611,7 +611,7 @@ The rule is enforced in code (directive 6):
 - **R-x The status is derived, not captured as text.** Decision 0058's "the clone's status" is the
   tree diff of head and snapshot in Loom's repository: one source, and no second parser. — Cost if
   wrong: none; a status file can be added to the capture.
-- **R-y A failed capture is the run's failure,** and uses its retry. — Only the worker's own clone
+- **R-y A failed capture is the run's failure,** and uses its retry. (Replaced by §11.4.) — Only the worker's own clone
   can make it fail. — Cost if wrong: one arm of R-e.
 - **R-z "Pushed" is asked of GitHub,** not of the clone's remote-tracking ref. — The clone's refs
   are the worker's. — Cost: one `ls-remote` per implementer verdict.
@@ -706,3 +706,243 @@ and git's own `safe.directory` check (CVE-2022-24765) refuses host git there for
 defence in depth, but it changes P03's run model (cleanup through `podman unshare`, ownership of
 every run file). The type, the guard and the hostile-clone test cover the same ground in code. —
 Cost if wrong: one more layer missing; it can be added in its own story.
+
+## 11. Addendum: Loom's faults are not the worker's (decisions 0060, 0061)
+
+Status: waits for Jann's approval (refine step of the second addendum, 27 Dec 2026). Surfaced by the
+final review's rounds 1–3. The ACs are unchanged; TU-05.4's "failed run" is one the worker failed.
+Where this section and §4, §5 or §10 disagree, this section wins.
+
+### 11.1 Intent
+
+Loom's faults cost time, never a retry, a blocked item or paid work done twice. Today Loom knows
+only "failed" and "interrupted", and capture, verdict and finish hang on the process that ran the
+worker. So whatever breaks there ends in a new paid run or a blocked item.
+
+**Not goals:** notifications and a health page (P19), a command that resumes or unblocks an item
+(P13), more scheduling (P08), converting stored data (Loom is not in use).
+
+**Approaches.** Chosen by Jann: every stage of a run is recorded, and the reconciler asks for the
+next missing one. Not chosen: the driver retries inside the run's task (a restart loses finished
+runs, the slot stays taken).
+
+**What it uses:** `sqlx`, `clap`, `gh` and `git`, as today. The holds are Loom's own code: retry crates
+wait inside one process, and these waits must outlive it and be readable from outside.
+
+### 11.2 A fault has a place
+
+`loom_core::fault::Fault { place, what }`. The place is where it happened, known from the typed error
+at that spot and never read from a message:
+
+| Place | Faults | Holds back |
+|---|---|---|
+| `host` | Podman, the worker image, the egress proxy, disk, sockets, the host's git, a token variable that is not set, `claude --version`, no price for the model | every run start and every capture |
+| `claude` | rate limit, sign-in, API outage | every run start |
+| `repository <owner/name>` | clone, fetch, push or `gh` fails while the repository can't be reached; its inspection repository is broken; the kit's repository too | the steps that use it |
+| `component <id>` | its `component.toml` is unusable: bad URL or slug, no such default branch | its items' steps |
+| `decider` | the decider is unavailable or failed | intakes, slicing reviews, run starts |
+| `item <kind> <key>` | the step of one item fails while the places it uses work: GitHub refuses the merge, a brief can't be built | that item |
+
+- **Reached or refused?** `gh` and a push fail the same way for an outage and for a refusal. After
+  such a failure Loom asks once more for something harmless of that repository (`gh api
+  repos/<slug>`, or `ls-remote`). If that works the fault is the item's, else the repository's.
+- **The database** has no place: without it no pass runs and nothing can be recorded. The loop logs
+  it and tries on the next tick, and `loom status` reports it.
+- **The decider is asked before it is needed.** `Decider` gets a cheap `available()`. Every run start
+  calls it first, so no paid worker is used to find out that the decider is away.
+- **The planning repo can't be polled:** `repository` fault. The pass goes on from the last poll when
+  there is one, so component work continues.
+- **What stays the item's content still blocks at once,** as before: a push refused by H4, a branch
+  that holds a person's commit, `loom plan check` errors, an escalation, a returned slicing.
+
+### 11.3 Holds
+
+A step that ends in a fault writes a **hold** (table `holds`: place, kind of step, what, since, tries,
+next try, the items it holds back, and when it ended; ended ones stay as history). No step that needs
+a held place starts, whatever its kind. The one exception is the try itself:
+
+- **Only the kind of step that failed tries again, and only it ends the hold.** Kinds: poll, intake,
+  start (a retry too), settle, finish, slicing PR, PR state. So while captures fail no new worker
+  starts, and a clone that works does not end a hold that a failed push wrote.
+- **A try is stopped only by holds that aren't due yet,** at any place it needs. So two kinds that
+  hold each other's places can't wait for each other for ever.
+- **Gaps:** one `poll_interval`, doubling, at most 15 minutes. A rate limit with a known reset waits
+  until then. A failed sign-in and a missing price wait for a restart, which reads them anew.
+- **One try at a time.** When the next try is due, the pass lets one step of that kind through and
+  first moves the next try on, so ten waiting stories don't all hit the same broken thing.
+- **It ends** when that try gets past the place. For a start that is: `available()` answered
+  (`decider`), the worker has started (`host`, `repository`, `component`), its first real assistant
+  message has come (`claude`). For every other kind the step is done. It also ends when no step of
+  its kind that needs the place is due any more, so nothing waits for a try that never comes.
+- **A restart** makes every hold due at once, except an item's and a rate limit with a known reset.
+- **Slots** go only to steps that aren't held, so one badly configured component no longer takes
+  the only slot.
+
+One table in `loom_core::reconcile` maps each step to the places it needs. A new step is one line
+there.
+
+### 11.4 The stages of a run
+
+```text
+started → ended → captured → judged → closed
+```
+
+Each is stored in the run's record when it is done. `ended` frees the slot. The new step
+`Settle { item, run }` does what is missing between `ended` and the verdict; `Finish` does the rest
+and closes the run. Both can be repeated from any point, also in a new process: everything they need
+is in the record, the clone, the capture folder and the inspection repository.
+
+| How the worker ended | What follows |
+|---|---|
+| completed | capture, verdict, then `Finish`, `Retry` or `Block` as before |
+| the decider escalated | capture, then `Finish` (the refiner's checkpoint) or `Block` |
+| the worker's failure: the CLI failed, a cap | closed; the retry rules of R-e and R-f |
+| Loom's fault or stop, an implementer | capture and checkpoint (§11.5), closed; the step starts again with the same attempt |
+| Loom's fault or stop, a refiner or slicer | closed; the step starts again with the same attempt |
+
+- **Data stays until `closed`.** The clone goes once the run is captured, the capture once it is
+  closed. The sweep at a start removes only what belongs to no unclosed run that its item still
+  needs; containers always go.
+- **A capture fails the run only when the worker's clone caused it:** `loom kit capture` failed or
+  ran out of time in its started container, the folder is invalid, or the bundle is refused. Anything
+  else is a fault, and the capture is tried again.
+- **The base is pinned.** Before the worker starts, its base commit is fetched into the inspection
+  repository as `refs/runs/<id>/start`. The capture no longer reads the mirror. When the ref is
+  missing (the inspection repository was made again), Loom fetches that commit from GitHub first.
+- **A verdict that can't be made is a fault,** unless what can't be read is the worker's own data (a
+  bad or oversized log, a tree over its caps): that is a finding.
+- **A failed verdict can still be Loom's fault.** Two cases turn it into one, and the run then goes on
+  like any other that Loom's fault ended:
+  - a call of the run that the decider could not answer (`decider`);
+  - an implementer whose only findings are "not pushed" or "no pull request", when a `repository`
+    hold was there at some time during the run: GitHub was away for the worker too.
+- **Jann may have been faster.** A verdict, or the next run of an interrupted implementer, can come
+  hours later. Before either, Loom looks at the branch's pull request. If it names a run of this
+  attempt and is merged or closed, there is nothing to judge or build: the finish records it, the
+  story goes to `in-review`, and `pr_state` moves it on to `merged` or `blocked` as before.
+- **A run whose data is really gone** (the disk lost it) is interrupted, as before.
+
+### 11.5 An interrupted implementer goes on
+
+A usage limit, an outage or a restart ends an implementer in the middle of paid work, and the next
+one must not be judged for work it finds already done:
+- **Checkpoint:** Loom pushes the captured head to the story branch, with the workers' token and
+  R-f's lease. When the branch already contains that head there is nothing to push. A person's
+  commit that the push would drop blocks the story, as everywhere.
+- **Build log:** the capture's dispatch log is stored with the run (`runs.build_log`) and written
+  into the next implementer's clone as `.git/loom/dispatches.jsonl` before it starts. So the stop
+  hook, `loom kit check` and Loom's verdict count the tasks of the whole attempt, with no change to
+  the checks.
+- **No checkpoint, clean start.** When the worker's own clone can't be captured (it was stopped in
+  the middle of a rebase) or its head doesn't descend from the base, the run stays Loom's and uses no
+  retry. The next one starts as after R-f: pull request closed, branch reset, no build log.
+- After a **worker's** failure nothing is carried over: R-f's clean start stays.
+
+**Unattended spend stays bounded.** An item whose runs Loom ended in a row, after their worker had
+begun to work, waits before the next: not after the first two, then 1 h, 2 h, 4 h, up to 24 h. The
+wait is the item's hold, so it survives a restart. A run whose data was lost counts too, and so does
+a rate limit without a known reset. A rate limit with a known reset neither counts nor breaks the row.
+
+### 11.6 How the worker's end is told
+
+- **Before the CLI starts, everything is Loom's.** The runner returns the typed fault instead of
+  `Failed`, and the cause is stored: `StopCause::Loom { fault, worked }`, where `worked` says whether
+  a real assistant message had come.
+- **A real assistant message is the model's.** When the CLI gives up it writes one itself, with the
+  model `<synthetic>` (our recorded sign-in failure has one). That one never counts, here, in §11.3
+  or in §11.5.
+- **After it, everything is the worker's,** except: Podman loses the container or an exec; the causes
+  Loom already knows (`RateLimited`, `AuthFailed`, `Cancelled`, `NoPrice`); an outage; and a worker
+  that failed after a call the decider could not answer (`decider` fault, §11.4).
+- **An outage** is a run that ends (error result, non-zero exit, or the wall-time cap) while its last
+  API answer was an error of these kinds, with no real assistant message after it: status 408 or 5xx, or
+  no status (no response). A `billing_error`, `account_on_hold`, `oauth_org_not_allowed` or
+  `model_not_found` is a `claude` fault as well: it is about Jann's account or Loom's configuration.
+  The facts come from the CLI's `api_retry` events and its result. Any other API error, such as
+  `invalid_request`, is the worker's. No real outage was recorded, so the fixtures are synthetic, say
+  so, and end like the recorded sign-in failure, `<synthetic>` message included.
+
+### 11.7 What runs here is known
+
+The driver keeps the set of runs it is working on. A run leaves it when its end is stored; storing is
+tried again until it works or the server stops. Slots and `Running` are counted from that set. An
+open record outside it, found by any pass, is ended as interrupted.
+
+### 11.8 The mirror
+
+A failed fetch never removes the mirror. Loom clones a new one beside it and swaps them only when the
+clone is complete; when that fails too, the old one stays and the step ends in a `repository` fault.
+
+### 11.9 `loom status`
+
+`loom status --config <path> [--json]` reads the database and nothing else. It needs no decider, no
+App and no running server, and works on every platform.
+
+```text
+Loom is running · 1 of 1 slots in use · last pass 14:32
+
+PAUSED  repository FPGSchiba/theos-editor   since 13:05
+        git fetch failed: repository not found
+        holds back: ED-12, ED-14 · next try 14:40
+
+WAITING ED-9   since 11:20
+        GitHub refuses to merge PR #31: required check missing
+        next try 14:45
+```
+
+- `PAUSED` for every place but an item's, `WAITING` for an item's; then runs that are ended and not
+  closed. With nothing held: `Nothing is paused.`
+- The server writes the time of each pass (table `server_status`). Older than three poll intervals:
+  `Loom is not running (last pass …)`.
+- Exit code 0: nothing held; 1: something is held or Loom isn't running; 2: the configuration or the
+  database can't be read, with the reason.
+- A hold's text never holds a token (the errors are scrubbed already) and is cut at 400 characters.
+
+### 11.10 How it is proven
+
+No AC changes. The tests are tagged TU-05.4 (what uses the retry and what blocks), TU-05.1 (the
+story still becomes a PR) and TU-05.6 (the slicing's merge), and drive the fake loop:
+
+- each case of decision 0060's rounds 1–3, once as a fault that ends and once across a restart;
+- a missing worker image with three ready stories: no run is counted, none is blocked, one try per
+  gap, and all three finish when the image is back;
+- a component with a bad URL first in order: the other component's story becomes a PR;
+- an implementer stopped by a limit after its last task: the next run passes with no new task.
+
+Some of P05's tests assert the replaced rules (two captures that fail on Loom's side block the story;
+a finish that keeps failing blocks its item; five interruptions block). They are rewritten to the new
+rule, not deleted, and the PR lists each one.
+
+### 11.11 Calls (Rulings, for Jann to check)
+
+- **R-af R-e is replaced** by §11.4 and §11.6; its counting per step and its `escalated` rule stay.
+- **R-ag R-y and C-6 are replaced:** a capture fails the run only when the worker's clone caused it.
+- **R-ah "An unjudged run is interrupted" is replaced:** it is judged later.
+- **R-ai "Five interruptions block the item" is replaced** by growing waits of up to a day. — Nothing
+  can unblock a story in P05. — Cost if wrong: about one paid run a day until someone looks.
+- **R-aj "A finish failing for an hour blocks" is replaced** by the item's hold, for every step, so
+  `merge_slicing` too. — Cost if wrong: an item waits, visibly, instead of being blocked.
+- **R-ak Loom pushes an interrupted implementer's commits.** Of H4 only "descends from the base"
+  applies, not the path list or the ban on merges: it is the same branch and the same token the
+  worker could push with itself. — Without it a limit costs up to a whole window of work. — Cost if
+  wrong: a checkpoint on a story branch.
+- **R-al `runs`, `holds` and `server_status` are written into `0004_runs.sql` in place.** — It has
+  never been on `main` and no real database has it. — Cost: a developer's throwaway database is made
+  again.
+- **R-am A capture that runs out of time in its container counts as the worker's,** also on a very
+  slow host: the two look the same. — Cost if wrong: one retry.
+- **R-an A run that ended while the database was down, on a server that then also stopped,** counts
+  as interrupted. — Two faults at once; an implementer's commits are carried over by §11.5. — Cost:
+  a refiner or slicer run again.
+- **R-ao `Decider` gets `available()`,** which P11 implements. — Otherwise only a paid worker finds out
+  that the decider is back. — Cost if wrong: one trait method.
+- **R-ap "GitHub was away for the worker" is told from Loom's own `repository` holds,** any of them,
+  as the planning repo is polled every minute. — The worker's word doesn't count. — Cost if wrong: an
+  outage nobody but the worker met uses a retry, or a worker that never pushed gets one run more.
+- **R-aq A pull request Jann merged or closed before the verdict is not judged.** — He decided. — Cost
+  if wrong: a worker that closes its own pull request blocks its story instead of using a retry.
+
+### 11.12 Left to the builder
+
+Names beyond those above, the split of the modules, the columns' exact types, the wording of
+`loom status` beyond the sample, and which harmless call asks whether a repository is reachable.
