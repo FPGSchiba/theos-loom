@@ -268,7 +268,7 @@ const fn default_max_runs() -> usize {
 pub struct Config {
     /// The project's id.
     pub project: String,
-    /// Where Loom keeps its clones, mirrors and run directories.
+    /// Where Loom keeps its clones, mirrors and run directories: an absolute path.
     pub data_dir: PathBuf,
     /// The planning repo.
     pub planning: Planning,
@@ -276,7 +276,7 @@ pub struct Config {
     pub poll_interval: Duration,
     /// How long a shutdown waits for steps in progress (default 30 s).
     pub shutdown_grace: Duration,
-    /// How long the state sync collects changes before it flushes (default 10 s).
+    /// How long the state sync collects changes before it flushes (default 60 s, which is also the least).
     pub state_sync_interval: Duration,
     /// How many runs may run at once (default 1).
     pub max_runs: usize,
@@ -336,6 +336,16 @@ impl Config {
                     line: None,
                 });
             }
+        }
+        // Loom starts git, `gh` and Podman in folders of their own, and mounts paths of this one.
+        if !raw.data_dir.is_absolute() {
+            return Err(ConfigError::Invalid {
+                message: format!(
+                    "data_dir must be an absolute path, not `{}`",
+                    raw.data_dir.display()
+                ),
+                line: None,
+            });
         }
         let mut run = raw.run;
         if run.contains_key("data_dir") {

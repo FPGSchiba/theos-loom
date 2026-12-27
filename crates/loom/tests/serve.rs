@@ -192,6 +192,16 @@ fn bad_values_are_errors() -> Res<()> {
             .to_string();
         assert!(message.contains("capture."), "{bad}: {message}");
     }
+    // Git, Podman and `gh` each run in a folder of their own: a relative path would be another one
+    // for each of them.
+    for bad in ["data", "./data", "../loom"] {
+        let text = fixture("no-decider.toml", Path::new(bad), "u/p")?;
+        let error = Config::from_toml(&text).err().ok_or("it parsed")?;
+        assert!(
+            matches!(&error, ConfigError::Invalid { message, .. } if message.contains("data_dir")),
+            "{error}"
+        );
+    }
     // A zero would never let a run start, or panic the loop's timer.
     for key in ["poll_interval_secs", "max_runs"] {
         let text = base.replace(
