@@ -234,6 +234,9 @@ mod harness {
         fn plan_tree(&self) -> Result<Result<check::PlanTree, String>, CheckError> {
             unreachable!("the check refuses first")
         }
+        fn base_tree(&self, _: &str) -> Result<check::PlanTree, CheckError> {
+            unreachable!("the check refuses first")
+        }
     }
 }
 

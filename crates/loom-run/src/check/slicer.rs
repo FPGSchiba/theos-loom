@@ -16,12 +16,15 @@
 //! `loom kit provision` put the kit's scripts. The brief's `output_dir` is absolute by contract and
 //! used as it is by the container's view; a relative one is taken inside `work` like any brief
 //! path.
+//!
+//! Of what `loom plan check` finds only errors that the seed did not have count: the slicer may
+//! write nothing outside its epic's stories, so it could never mend an older one.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use loom_core::kit::Brief;
-use loom_plan::{Epic, Initiative, PlanningRepo, Severity, Story};
+use loom_plan::{Epic, Finding, Initiative, PlanningRepo, Severity, Story};
 
 use super::{CheckError, Failure, RepoView, Report, safe_path};
 
@@ -60,10 +63,8 @@ pub(super) fn check(brief: &Brief, view: &dyn RepoView) -> Result<Report, CheckE
     };
     let repo = loom_plan::read(tree.path())?;
     let mut report = Report::default();
-    for finding in loom_plan::check(&repo)
-        .into_iter()
-        .filter(|f| f.severity == Severity::Error)
-    {
+    let base = view.base()?;
+    for finding in errors_of(&repo, view, base.as_deref())? {
         report.failures.push(Failure::new(format!(
             "{} in {}: {}",
             finding.rule, finding.path, finding.message
@@ -81,7 +82,7 @@ pub(super) fn check(brief: &Brief, view: &dyn RepoView) -> Result<Report, CheckE
             dirty.join(", ")
         )));
     }
-    let Some(base) = view.base()? else {
+    let Some(base) = base else {
         report.failures.push(Failure::new(format!(
             "cannot tell which stories are new: {NO_BASE}"
         )));
@@ -117,6 +118,24 @@ pub(super) fn check(brief: &Brief, view: &dyn RepoView) -> Result<Report, CheckE
         )));
     }
     Ok(report)
+}
+
+/// The errors `loom plan check` finds in `repo` that the seed at `base` did not have; all of them when
+/// the view has no base. The seed is read only when there is an error at all.
+fn errors_of(
+    repo: &PlanningRepo,
+    view: &dyn RepoView,
+    base: Option<&str>,
+) -> Result<Vec<Finding>, CheckError> {
+    let mut errors = loom_plan::check(repo);
+    errors.retain(|f| f.severity == Severity::Error);
+    match base {
+        Some(base) if !errors.is_empty() => {
+            let seed = loom_plan::read(view.base_tree(base)?.path())?;
+            Ok(loom_plan::new_errors(&seed, repo))
+        }
+        _ => Ok(errors),
+    }
 }
 
 /// Why a view without a base cannot tell which stories are new.

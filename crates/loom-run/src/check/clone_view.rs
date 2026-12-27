@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::view::{DEFAULT_MAX_DOCUMENT_BYTES, PlanTree, RepoView, Rev};
 use super::{CheckError, PrView, git, pr_view, safe_path};
@@ -197,6 +198,42 @@ impl RepoView for CloneView<'_> {
             None => Ok(PlanTree::at(&self.dir)),
         })
     }
+
+    /// A second clone that borrows this one's objects, checked out at `base`: git writes the files
+    /// and nothing of the worker's clone changes.
+    fn base_tree(&self, base: &str) -> Result<PlanTree, CheckError> {
+        let dir = tempfile::tempdir().map_err(|source| CheckError::Io {
+            what: "cannot make a folder for the planning tree".to_owned(),
+            source,
+        })?;
+        let (from, to) = (path_text(&self.dir)?, path_text(dir.path())?);
+        let clone = [
+            "clone",
+            "--quiet",
+            "--shared",
+            "--no-checkout",
+            "--",
+            from,
+            to,
+        ];
+        git::run_ok(&self.dir, &clone)?;
+        let checkout = [
+            "-c",
+            "core.autocrlf=false",
+            "checkout",
+            "--quiet",
+            "--detach",
+            base,
+        ];
+        git::run_ok(dir.path(), &checkout)?;
+        Ok(PlanTree::owning(dir.path().to_owned(), Arc::new(dir)))
+    }
+}
+
+/// `path` as an argument of git.
+fn path_text(path: &Path) -> Result<&str, CheckError> {
+    path.to_str()
+        .ok_or_else(|| CheckError::Git(format!("{} is not UTF-8", path.display())))
 }
 
 /// Why `dir` is not the root of its clone, or `None` when it is.

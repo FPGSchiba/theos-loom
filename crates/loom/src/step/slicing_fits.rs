@@ -52,7 +52,7 @@ pub(super) async fn clash(
         Ok(folder) => folder,
         Err(why) => return Ok(Some(why)),
     };
-    Ok(plan_check::judge(now, merged)
+    Ok(plan_check::judge(now.path(), merged.path())
         .await?
         .err()
         .map(|why| format!("merged into what `{branch}` has now, `loom plan check` fails: {why}")))

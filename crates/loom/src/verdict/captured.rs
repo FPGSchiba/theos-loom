@@ -74,6 +74,7 @@ pub struct CapturedView {
     pr: Asked<PrView>,
     tip: Asked<String>,
     plan: Option<Result<PlanTree, String>>,
+    base_plan: Option<PlanTree>,
 }
 
 impl CapturedView {
@@ -99,6 +100,7 @@ impl CapturedView {
             pr: Asked::No,
             tip: Asked::No,
             plan: None,
+            base_plan: None,
         }
     }
 
@@ -132,34 +134,44 @@ impl CapturedView {
         Ok(self.with_tip(remote.tip(url, branch).await?))
     }
 
-    /// The same view with the snapshot exported into a folder of Loom's (P06's `export_tree`,
-    /// which refuses paths that escape), for the slicer check to read as a planning tree. The
+    /// The same view with the snapshot, and the base it is judged against, each exported into a
+    /// folder of Loom's (P06's `export_tree`, which refuses paths that escape), for the slicer
+    /// check to read as planning trees. An
     /// export is capped (H5): at most `max_bundle_bytes` of files, and
     /// [`ExportCaps::default`]'s file count and time. A snapshot over its caps, or with two paths
     /// that are one file here, is the check's failure, not an error.
     ///
     /// # Errors
-    /// [`CheckError`] when the folder cannot be made or git cannot export the snapshot.
+    /// [`CheckError`] when a folder cannot be made or git cannot export a tree.
     pub async fn with_plan_tree(mut self) -> Result<Self, CheckError> {
+        self.plan = Some(match self.exported(&self.refs.snapshot).await? {
+            Ok(tree) => Ok(tree),
+            Err(e) => Err(format!(
+                "the snapshot cannot be read as a planning tree: {e}"
+            )),
+        });
+        let base = self.exported(&self.capture.manifest.base).await?;
+        self.base_plan = Some(base.map_err(|e| CheckError::Git(e.to_string()))?);
+        Ok(self)
+    }
+
+    /// The commit `rev` in a folder of its own. The inner error is one of the commit's content.
+    async fn exported(&self, rev: &str) -> Result<Result<PlanTree, GateError>, CheckError> {
         let dir = tempfile::tempdir().map_err(|source| CheckError::Io {
             what: "cannot make a folder for the planning tree".to_owned(),
             source,
         })?;
-        let caps = export_caps(&self.repo);
-        let exported = loom_gate::repo::Checkout::at(self.repo.path())
-            .export_tree(&self.refs.snapshot, dir.path(), caps)
+        let written = loom_gate::repo::Checkout::at(self.repo.path())
+            .export_tree(rev, dir.path(), export_caps(&self.repo))
             .await;
-        self.plan = Some(match exported {
+        match written {
             Ok(()) => {
                 let path = dir.path().to_owned();
-                Ok(PlanTree::owning(path, Arc::new(dir)))
+                Ok(Ok(PlanTree::owning(path, Arc::new(dir))))
             }
-            Err(e @ (GateError::TooLarge(_) | GateError::PathClash { .. })) => Err(format!(
-                "the snapshot cannot be read as a planning tree: {e}"
-            )),
-            Err(e) => return Err(CheckError::Git(e.to_string())),
-        });
-        Ok(self)
+            Err(e @ (GateError::TooLarge(_) | GateError::PathClash { .. })) => Ok(Err(e)),
+            Err(e) => Err(CheckError::Git(e.to_string())),
+        }
     }
 
     fn sha(&self, rev: Rev) -> &str {
@@ -305,6 +317,12 @@ impl RepoView for CapturedView {
         self.plan
             .clone()
             .ok_or(CheckError::NotLoaded("the planning tree"))
+    }
+
+    fn base_tree(&self, _base: &str) -> Result<PlanTree, CheckError> {
+        self.base_plan
+            .clone()
+            .ok_or(CheckError::NotLoaded("the base's planning tree"))
     }
 }
 

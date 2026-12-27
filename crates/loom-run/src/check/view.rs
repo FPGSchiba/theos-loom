@@ -135,6 +135,12 @@ pub trait RepoView: Send + Sync {
     /// # Errors
     /// [`CheckError`] when it cannot be made.
     fn plan_tree(&self) -> Result<Result<PlanTree, String>, CheckError>;
+
+    /// The planning tree as it was at `base` ([`RepoView::base`]), in a folder of its own.
+    ///
+    /// # Errors
+    /// [`CheckError`] when it cannot be made.
+    fn base_tree(&self, base: &str) -> Result<PlanTree, CheckError>;
 }
 
 impl dyn RepoView + '_ {

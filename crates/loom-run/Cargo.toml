@@ -26,6 +26,7 @@ ureq.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 toml.workspace = true
 url.workspace = true
 
@@ -36,7 +37,6 @@ rustix = { workspace = true, features = ["fs"] }
 [dev-dependencies]
 rmcp.workspace = true
 loom-store = { path = "../loom-store" }
-tempfile.workspace = true
 globset.workspace = true
 time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["test-util"] }

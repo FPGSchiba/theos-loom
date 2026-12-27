@@ -838,3 +838,49 @@ fn slicer_fails_for_a_new_story_outside_the_brief_epic() -> TestResult {
     );
     Ok(())
 }
+
+// The slicer may write nothing outside its epic's stories, so an error that the planning repo had
+// before is not its to fix; one that its own story brings is.
+// AC: TU-05.6
+#[test]
+fn slicer_is_judged_only_by_the_errors_it_brings() -> TestResult {
+    let dir = planning_copy()?;
+    let (new_a, new_z) = (
+        fs::read_to_string(dir.path().join(NEW_A))?,
+        fs::read_to_string(dir.path().join(NEW_Z))?,
+    );
+    fs::remove_file(dir.path().join(NEW_A))?;
+    fs::remove_file(dir.path().join(NEW_Z))?;
+    // An older backlog story that waits for a key nobody has.
+    let old = "components/app/backlog/story-old.md";
+    let broken = "---\ntype: story\ntitle: \"Old\"\nkey: ED-90\nafter: [\"ED-99\"]\n---\n\n# Old\n";
+    write(dir.path(), old, broken)?;
+    commit_all(dir.path())?;
+    git(
+        dir.path(),
+        &["update-ref", "refs/remotes/origin/seed", "HEAD"],
+    )?;
+    write(dir.path(), NEW_A, &new_a)?;
+    write(dir.path(), NEW_Z, &new_z)?;
+    loom_plan::keys::assign(dir.path(), Some(EPIC))?;
+    commit_all(dir.path())?;
+    let repo = loom_plan::read(dir.path())?;
+    let of_the_repo = loom_plan::check(&repo)
+        .iter()
+        .any(|f| f.severity == loom_plan::Severity::Error && f.path == old);
+    assert!(of_the_repo, "the seed has an error");
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert_eq!(got, Vec::<String>::new());
+
+    let own = fs::read_to_string(dir.path().join(NEW_A))?
+        .replace("covers:", "after: [\"ED-98\"]\ncovers:");
+    write(dir.path(), NEW_A, &own)?;
+    commit_all(dir.path())?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].contains("story-new-a.md") && got[0].contains("ED-98"),
+        "{got:?}"
+    );
+    Ok(())
+}

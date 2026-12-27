@@ -3,9 +3,10 @@
 //! slicing branch with the planning token and opens the pull request.
 //!
 //! Nothing of the worker's clone is read. In this order:
-//! 1. the run's snapshot is exported into a scratch folder of Loom's (P06's `export_tree`, which
-//!    refuses escaping paths and is capped, H5);
-//! 2. `keys::assign` and `loom plan check` run there; errors block the epic;
+//! 1. the run's snapshot and its base are each exported into a scratch folder of Loom's
+//!    (`plan_check`);
+//! 2. `keys::assign` and `loom plan check` run on the snapshot's; errors that the base did not have
+//!    block the epic;
 //! 3. what the keys changed in the epic's `tickets/` folder is committed in the inspection
 //!    repository on top of the run's head (H11: blobs written without filters, an index read from
 //!    head; every other entry stays head's), under Loom's identity with the `Loom-Run` trailer;
@@ -17,15 +18,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use loom_core::state::ItemRef;
-use loom_gate::GateError;
-use loom_gate::repo::Checkout;
-use loom_plan::Severity;
 use loom_store::runs::RunRow;
 
-use super::{StepDeps, StepError, block};
+use super::{StepDeps, StepError, block, plan_check};
 use crate::driver::Captured;
 use crate::inspect::{FolderCommit, InspectError, PushLimits, PushPaths};
-use crate::verdict::export_caps;
 
 /// Opens the slicing pull request for the slicer run `row` of `epic`.
 pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result<(), StepError> {
@@ -44,12 +41,17 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
             reason: "its brief names no epic".to_owned(),
         })?;
     let tickets = format!("{}/tickets", folder.trim_end_matches('/'));
-    let export = tempfile::tempdir().map_err(StepError::io("cannot make a scratch folder"))?;
-    if let Some(why) = exported(&captured, export.path()).await? {
-        let note = format!("the slicing (run {}) cannot be read: {why}", row.id);
-        return refuse(deps, epic, row, &note).await;
-    }
-    if let Err(why) = keyed_and_clean(export.path(), &folder).await? {
+    let export = match plan_check::export(captured.repo(), &captured.refs().snapshot).await? {
+        Ok(folder) => folder,
+        Err(why) => {
+            let note = format!("the slicing (run {}) cannot be read: {why}", row.id);
+            return refuse(deps, epic, row, &note).await;
+        }
+    };
+    let base = plan_check::export(captured.repo(), &row.base_commit)
+        .await?
+        .map_err(StepError::Plan)?;
+    if let Err(why) = keyed_and_clean(base.path(), export.path(), &folder).await? {
         let note = format!(
             "the slicing (run {}) leaves the planning repo with errors in `loom plan check`: {why}",
             row.id
@@ -96,35 +98,25 @@ async fn refuse(
     Ok(())
 }
 
-/// Exports the run's snapshot into `into`; `Some(why)` when the snapshot is the worker's fault
-/// (over the caps, two paths that are one file here).
-async fn exported(captured: &Captured, into: &Path) -> Result<Option<String>, StepError> {
-    let caps = export_caps(captured.repo());
-    match Checkout::at(captured.repo().path())
-        .export_tree(&captured.refs().snapshot, into, caps)
-        .await
-    {
-        Ok(()) => Ok(None),
-        Err(e @ (GateError::TooLarge(_) | GateError::PathClash { .. })) => Ok(Some(e.to_string())),
-        Err(e) => Err(StepError::Plan(format!("cannot export the slicing: {e}"))),
-    }
-}
-
-/// Gives the new stories their keys and reads the tree back. The inner `Err` is what is wrong with
-/// the slicing: it cannot be keyed or read, or `loom plan check` finds an error. The same tree gives
-/// the same answer, so it blocks the epic instead of failing the step again and again.
-async fn keyed_and_clean(export: &Path, folder: &str) -> Result<Result<(), String>, StepError> {
-    let (export, folder) = (export.to_path_buf(), folder.to_owned());
-    tokio::task::spawn_blocking(move || {
-        loom_plan::keys::assign(&export, Some(&folder)).map_err(|e| e.to_string())?;
-        let repo = loom_plan::read(&export).map_err(|e| e.to_string())?;
-        let error = loom_plan::check(&repo)
-            .into_iter()
-            .find(|f| f.severity == Severity::Error);
-        error.map_or(Ok(()), |f| Err(format!("{}: {}", f.path, f.message)))
+/// Gives the new stories in `export` their keys and judges the tree against the one in `base`. The
+/// inner `Err` is what is wrong with the slicing: it cannot be keyed or read, or it brings an error
+/// of `loom plan check`. The same tree gives the same answer, so it blocks the epic instead of
+/// failing the step again and again.
+async fn keyed_and_clean(
+    base: &Path,
+    export: &Path,
+    folder: &str,
+) -> Result<Result<(), String>, StepError> {
+    let (tree, folder) = (export.to_path_buf(), folder.to_owned());
+    let keyed = tokio::task::spawn_blocking(move || {
+        loom_plan::keys::assign(&tree, Some(&folder)).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| StepError::Plan(e.to_string()))
+    .map_err(|e| StepError::Plan(e.to_string()))?;
+    match keyed {
+        Ok(_) => plan_check::judge(base, export).await,
+        Err(why) => Ok(Err(why)),
+    }
 }
 
 /// Commits what the export's `tickets/` folder has that the run's head has not: a Conventional

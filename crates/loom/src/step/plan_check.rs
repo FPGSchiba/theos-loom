@@ -34,8 +34,9 @@ pub(super) async fn export(
 
 /// Judges the planning tree in `now` against the one in `base`. The inner `Err` is the first error
 /// that is new, or why `now` does not read at all.
-pub(super) async fn judge(base: TempDir, now: TempDir) -> Result<Result<(), String>, StepError> {
-    tokio::task::spawn_blocking(move || compare(base.path(), now.path()))
+pub(super) async fn judge(base: &Path, now: &Path) -> Result<Result<(), String>, StepError> {
+    let (base, now) = (base.to_path_buf(), now.to_path_buf());
+    tokio::task::spawn_blocking(move || compare(&base, &now))
         .await
         .map_err(|e| StepError::Plan(e.to_string()))
 }

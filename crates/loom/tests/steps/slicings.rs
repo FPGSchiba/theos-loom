@@ -126,3 +126,23 @@ async fn a_slicing_whose_key_a_backlog_story_took_is_returned_and_sliced_again()
     assert_ne!(sb.l.state(&Sandbox::story(BACKLOG, None)).await?, "none");
     sb.finish().await
 }
+
+// An error the planning repo had before the slicing is nobody's to fix in it: it neither fails the
+// slicer nor blocks the epic, and it is still there after the merge.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicing_goes_through_a_planning_repo_that_had_an_error_before() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_BARE_EPIC).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+    let broken = fixture(BACKLOG_FILE)?.replace("key: SB-4", "key: SB-90\nafter: [\"SB-99\"]");
+    sb.l.commit_to_planning(&[(BACKLOG_FILE, &broken)])?;
+
+    sb.drive_until("the epic active", async |s| {
+        Ok(s.l.state(&epic).await? == "active")
+    })
+    .await?;
+
+    assert_eq!(prs(&sb, &epic).await?.len(), 1);
+    assert_eq!(sb.l.runs(&epic).await?.len(), 1);
+    sb.finish().await
+}
