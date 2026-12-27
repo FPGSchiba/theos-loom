@@ -156,7 +156,7 @@ path you give it, and never prints or logs it.
 From the root of the theos-loom checkout, in the same window:
 
 ```sh
-cargo nextest run -p loom-gate --run-ignored only app_live
+cargo nextest run -p loom-gate --test app_live --run-ignored only
 ```
 
 It runs two tests, ignored in normal runs and in CI because they need your App:

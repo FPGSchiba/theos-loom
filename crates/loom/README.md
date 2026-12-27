@@ -170,7 +170,7 @@ it needs a Claude login, Podman, the network and the sandbox repos, and it spend
 hand on Linux:
 
 ```sh
-cargo nextest run -p loom --run-ignored only loop_live
+cargo nextest run -p loom --test loop_live --run-ignored only
 ```
 
 The sandbox repos are private: `FPGSchiba/loom-sandbox-planning`
@@ -197,7 +197,9 @@ builds the worker image; runs the server's reconciler in this process with the t
 decider and the pinned kit, one run at a time, until the story `SB-2` has its pull request and the
 `auto` epic `SB-3` is `active`; then asserts TU-05.1, 05.2, 05.3 and 05.6 on GitHub. The restore marks the backlog story `SB-4` and the review epic `SR-1` as `loom: paused` in the
 restored planning tree (the fixture itself is unchanged), so only `SB-2` and `SB-3` start worker
-runs; `SB-2`'s epic `SB-1` gets its intake first, a decider call that spends no Claude usage.
+runs; `SB-2`'s epic `SB-1` gets its intake first, a decider call that spends no Claude usage. Once
+`SB-3` is `active` the test marks it `loom: paused` on `main`, so no refiner of its new stories is
+paid for.
 
 ## `loom plan check <path>`
 

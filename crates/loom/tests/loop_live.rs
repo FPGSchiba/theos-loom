@@ -8,8 +8,9 @@
 //! It first restores both repos to the fixtures in `tests/fixtures/sandbox/` with a new commit on
 //! `main` (never a force push), closes leftover pull requests and deletes leftover `story/*` and
 //! `loom/slice-*` branches. Then it drives the reconciler pass by pass until the story's pull
-//! request exists and the `auto` epic is `active`, and asserts TU-05.1, 05.2, 05.3 and 05.6 on
-//! GitHub. Tokens are read from named environment variables and never appear in an argument (T8).
+//! request exists and the `auto` epic is `active` (which it then pauses, so that no run of its
+//! stories is paid for), and asserts TU-05.1, 05.2, 05.3 and 05.6 on GitHub. Tokens are read from
+//! named environment variables and never appear in an argument (T8).
 //!
 //! The file is self-contained on purpose (as `loom-run/tests/kit_live.rs` is): it includes only the
 //! stand-in and the image builder, because a module a binary uses only in part is dead code.
@@ -79,6 +80,9 @@ const STORY_EPIC: &str = "SB-1";
 const STORY: &str = "SB-2";
 /// The `auto` epic without stories.
 const AUTO_EPIC: &str = "SB-3";
+/// Its file in the planning repo.
+const AUTO_EPIC_FILE: &str =
+    "components/sandbox/initiative-sandbox/tickets/epic-farewell/epic-farewell.md";
 /// The most passes of the reconciler: each starts at most one run (`max_runs` is 1).
 const PASSES: usize = 30;
 /// The whole test must end within this, a stuck run included.
@@ -184,6 +188,28 @@ const PAUSED: [&str; 2] = [
     "components/sandbox/backlog/story-shout.md",
     "components/sandbox-review/initiative-review/tickets/epic-welcome/epic-welcome.md",
 ];
+
+/// Marks the epic whose file is `file` as paused on the planning repo's `main`, as Jann would: its
+/// stories, which have no mark of their own, start no run then.
+async fn pause(file: &str, tmp: &Path) -> Res<()> {
+    let dir = tmp.join("pause");
+    clone(PLANNING_VAR, PLANNING_SLUG, "main", &dir).await?;
+    let text = fs::read_to_string(dir.join(file))?;
+    assert!(text.contains("loom: ready"), "{file} is not ready");
+    fs::write(dir.join(file), text.replace("loom: ready", "loom: paused"))?;
+    git(
+        &dir,
+        &["commit", "-q", "-am", "chore: pause the sliced epic"],
+    )?;
+    network(
+        PLANNING_VAR,
+        Some(&dir),
+        &["push", "--quiet", "origin", "HEAD:main"],
+        FETCH_LIMIT,
+    )
+    .await?;
+    Ok(())
+}
 
 /// Copies `from` to `to`, resolving the fixtures' `@REMOTES@` repository addresses to the
 /// component sandbox repo (the component `sandbox-review` shares it, ruling 14).
@@ -448,8 +474,10 @@ async fn live() -> Res<()> {
     let auto = item(ItemKind::Epic, AUTO_EPIC, "sandbox", None);
 
     // The loop runs by itself; the test only watches: until the story's PR is recorded and the
-    // auto epic is active.
+    // auto epic is active. That epic's stories prove nothing more: once they are there it is paused,
+    // so that no refiner of them is paid for.
     let mut done = false;
+    let mut paused = false;
     for _ in 0..PASSES {
         rec.pass(PollSource::Fresh).await?;
         rec.idle().await;
@@ -458,9 +486,15 @@ async fn live() -> Res<()> {
             .prs_of(PROJECT, ItemKind::Story, STORY)
             .await?
             .is_empty();
-        if has_pr && state(stores, &auto).await? == "active" {
-            done = true;
-            break;
+        if state(stores, &auto).await? == "active" {
+            if has_pr {
+                done = true;
+                break;
+            }
+            if !paused {
+                pause(AUTO_EPIC_FILE, tmp.path()).await?;
+                paused = true;
+            }
         }
     }
     if !done {
@@ -662,22 +696,25 @@ async fn assert_decider(stores: &Stores, work: &Path) -> Res<()> {
 /// merged by Loom; the plan is clean and the slicer's stories are in the store.
 async fn assert_slicing(stores: &Stores, tmp: &Path) -> Res<()> {
     let auto = item(ItemKind::Epic, AUTO_EPIC, "sandbox", None);
-    let found = gh_json(&[
+    // From this run's records: GitHub still has the pull requests of earlier runs of the test.
+    let prs = stores
+        .runs
+        .prs_of(PROJECT, ItemKind::Epic, AUTO_EPIC)
+        .await?;
+    assert_eq!(prs.len(), 1, "{prs:?}");
+    assert_eq!(prs[0].repo, PLANNING_SLUG);
+    let number = prs[0].number;
+    let pr = gh_json(&[
         "pr",
-        "list",
+        "view",
+        &number.to_string(),
         "--repo",
         PLANNING_SLUG,
-        "--state",
-        "all",
-        "--head",
-        &format!("loom/slice-{AUTO_EPIC}"),
         "--json",
-        "number,state",
+        "state,headRefName",
     ])?;
-    let found = found.as_array().ok_or("not a list")?;
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0]["state"], "MERGED");
-    let number = found[0]["number"].as_u64().ok_or("no number")?;
+    assert_eq!(pr["state"], "MERGED");
+    assert_eq!(pr["headRefName"], format!("loom/slice-{AUTO_EPIC}"));
     let slicing = stores
         .verdicts
         .slicing(PLANNING_SLUG, number)
