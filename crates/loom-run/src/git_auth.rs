@@ -126,6 +126,30 @@ impl GitAuth {
             .map_err(|e| AuthError::Git(scrub(e, token.as_deref())))
     }
 
+    /// The commit the branch `branch` of `remote` (a URL, or a remote of the repository at `cwd`)
+    /// points at; `None` when it has no such branch.
+    ///
+    /// Git lists every ref whose name *ends* in the one it is asked for, such as the branch
+    /// `a/refs/heads/<branch>`, so only the line with the exact ref counts.
+    ///
+    /// # Errors
+    /// As [`GitAuth::network`].
+    pub async fn tip(
+        &self,
+        cwd: Option<&Path>,
+        remote: &str,
+        branch: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let reference = format!("refs/heads/{branch}");
+        let args = ["ls-remote", "--", remote, &reference].map(OsStr::new);
+        let listed = self.network(cwd, &args, git::FETCH_LIMIT).await?;
+        Ok(listed.lines().find_map(|line| {
+            line.split_once('\t')
+                .filter(|(_, name)| *name == reference)
+                .map(|(sha, _)| sha.to_owned())
+        }))
+    }
+
     /// The environment git would get, for tests that check what authenticates.
     #[cfg(test)]
     fn env_for_test(&self) -> Result<Credentials, AuthError> {

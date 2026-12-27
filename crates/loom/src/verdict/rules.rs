@@ -114,6 +114,17 @@ pub(super) async fn findings(
         GateError::TooLarge(why) => CheckError::TooLarge(why),
         other => CheckError::Git(other.to_string()),
     })?;
+    // The run is judged by its own head; what is reviewed and merged is the pull request's.
+    if pr.head != head {
+        found.push(Finding::new(
+            Check::Role,
+            format!(
+                "the head of pull request #{} is {}, not the branch's commit {head}: push the \
+                 branch the pull request is from",
+                pr.number, pr.head
+            ),
+        ));
+    }
     let results = judge_local(LocalPr {
         number: pr.number,
         title: pr.title.clone(),

@@ -58,10 +58,7 @@ impl Remote {
         self.auth
             .network(None, args, FETCH_LIMIT)
             .await
-            .map_err(|e| match e {
-                AuthError::MissingToken { var } => StepError::MissingToken { var },
-                AuthError::Git(e) => StepError::Git(e),
-            })
+            .map_err(of_auth)
     }
 
     /// Runs `git --git-dir <repo> <args>` against a remote with this remote's credentials.
@@ -102,17 +99,7 @@ impl Remote {
     /// [`StepError`] when git fails.
     pub async fn tip(&self, url: &str, branch: &str) -> Result<Option<String>, StepError> {
         guard(url)?;
-        let reference = format!("refs/heads/{branch}");
-        let args = [
-            OsStr::new("ls-remote"),
-            OsStr::new(url),
-            OsStr::new(&reference),
-        ];
-        let out = self.git(&args).await?;
-        Ok(out
-            .lines()
-            .find_map(|l| l.split_whitespace().next())
-            .map(str::to_owned))
+        self.auth.tip(None, url, branch).await.map_err(of_auth)
     }
 
     /// Fetches the branch `branch` of `url` and the commit `wanted` into the inspection repository
@@ -220,6 +207,14 @@ impl Remote {
                 StepError::Git(e) => stale_or(e, branch),
                 other => other,
             })
+    }
+}
+
+/// An error of a git that signs in as a step's.
+fn of_auth(error: AuthError) -> StepError {
+    match error {
+        AuthError::MissingToken { var } => StepError::MissingToken { var },
+        AuthError::Git(e) => StepError::Git(e),
     }
 }
 

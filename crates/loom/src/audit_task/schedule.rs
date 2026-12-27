@@ -6,12 +6,11 @@
 //! own: after a restart it compares against git (T6). The clone's branches are no measure:
 //! `loom audit`, `loom contract` and a failed audit fetch them too.
 
-use std::ffi::OsStr;
 use std::time::{Duration, SystemTime};
 
 use loom_core::component::{ComponentStatus, PauseKind};
 use loom_plan::PlanningRepo;
-use loom_run::git;
+use loom_run::git_auth::GitAuth;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
@@ -131,19 +130,13 @@ impl AuditTask {
         let target = resolve(component, Some(plan)).map_err(failed)?;
         let checkout = clone_of(&target, &self.deps).await.map_err(failed)?;
         let branch = default_branch(&target, &checkout).await.map_err(failed)?;
-        let head_ref = format!("refs/heads/{branch}");
-        let args: [&OsStr; 4] = [
-            "ls-remote".as_ref(),
-            "origin".as_ref(),
-            "--".as_ref(),
-            head_ref.as_ref(),
-        ];
-        let listed = git::run_network(Some(checkout.path()), &args, git::FETCH_LIMIT).await?;
-        let Some(remote) = listed.split_whitespace().next() else {
+        let auth = GitAuth::ambient();
+        let tip = auth.tip(Some(checkout.path()), "origin", &branch).await;
+        let Some(remote) = tip.map_err(|e| failed(e.into()))? else {
             return Ok(false);
         };
         for mark in [Mark::Audited, Mark::Unjudged] {
-            if audited::read(&checkout, mark, &branch).await?.as_deref() == Some(remote) {
+            if audited::read(&checkout, mark, &branch).await?.as_ref() == Some(&remote) {
                 return Ok(false);
             }
         }

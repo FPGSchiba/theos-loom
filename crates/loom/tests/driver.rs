@@ -919,3 +919,25 @@ async fn a_run_whose_session_did_not_stop_keeps_its_permissions() -> Res<()> {
     assert_eq!(closed_after(false).await?, None, "a stopped run is removed");
     rig.finish().await
 }
+
+// What is reviewed and merged is the pull request's head, so that is what the verdict must be about.
+// AC: TU-05.2
+#[tokio::test]
+async fn an_implementer_whose_pull_request_has_another_head_fails_its_check() -> Res<()> {
+    let rig = Rig::new().await?;
+    let refiner = refined(&rig).await?;
+    push_refined(&rig, refiner.run)?;
+    rig.script(&json!({"pr_head": "0123456789012345678901234567890123456789"}))?;
+
+    let plan = rig.world.plan(Role::Implementer, 1, vec![refiner.run]);
+    let result = rig.driver.run(plan).await?;
+
+    let report = result.report.ok_or("no verdict")?;
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert_eq!(report.failures[0].check, Check::Role);
+    assert!(
+        report.failures[0].what.contains("the head of pull request"),
+        "{report:?}"
+    );
+    rig.finish().await
+}

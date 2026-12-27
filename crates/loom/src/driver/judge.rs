@@ -11,7 +11,9 @@ use loom_run::check::CheckError;
 use loom_store::runs::DeciderCall;
 
 use super::{Captured, Capturing, RunPlan};
-use crate::verdict::{self, BranchPrs, CapturedView, Evidence, Report, RulesRepo, ViewCaps};
+use crate::verdict::{
+    self, BranchPrs, CapturedView, Evidence, PrFacts, Report, RulesRepo, ViewCaps,
+};
 
 /// The verdict on the work of the run of `plan` that `captured` holds, from the run's recorded
 /// decider calls; its pull request is the one of the plan's branch of the plan's repository.
@@ -39,13 +41,8 @@ pub(super) async fn verdict(
     );
     match plan.role {
         Role::Implementer => {
-            let pr = capturing
-                .backoff()
-                .read("the pull request of the run's branch", || {
-                    prs.of_branch(&plan.repo_slug, &plan.branch)
-                })
-                .await?;
             let tip = capturing.tip(&plan.repo_url, &plan.branch).await?;
+            let pr = pull_request(capturing, plan, tip.as_deref(), prs).await?;
             view = view.with_pr(pr).with_tip(tip);
             capturing.fetch_base(captured, plan, run).await?;
         }
@@ -60,4 +57,43 @@ pub(super) async fn verdict(
         Evidence::from_calls(&plan.item.key, calls),
     )
     .await
+}
+
+/// Why a read of a pull request is tried again.
+#[derive(Debug, thiserror::Error)]
+enum Again {
+    /// GitHub did not answer.
+    #[error(transparent)]
+    Check(#[from] CheckError),
+    /// GitHub knows the push but has not taken it into the pull request yet, or never will: the
+    /// pull request is from another branch, or the branch is not where it was.
+    #[error("pull request #{} does not have the branch's head yet", .0.number)]
+    Behind(Box<PrFacts>),
+}
+
+/// The pull request of the run's branch, read again for a moment while its head is not the branch's
+/// `tip`: GitHub takes a push into a pull request a little later. The verdict judges what it is then.
+async fn pull_request(
+    capturing: &Capturing,
+    plan: &RunPlan,
+    tip: Option<&str>,
+    prs: &dyn BranchPrs,
+) -> Result<Option<PrFacts>, CheckError> {
+    let read = capturing
+        .backoff()
+        .read("the pull request of the run's branch", || async {
+            let pr = prs.of_branch(&plan.repo_slug, &plan.branch).await?;
+            match pr {
+                Some(pr) if pr.state == "OPEN" && tip.is_some_and(|tip| tip != pr.head) => {
+                    Err(Again::Behind(Box::new(pr)))
+                }
+                other => Ok(other),
+            }
+        })
+        .await;
+    match read {
+        Ok(pr) => Ok(pr),
+        Err(Again::Behind(pr)) => Ok(Some(*pr)),
+        Err(Again::Check(error)) => Err(error),
+    }
 }

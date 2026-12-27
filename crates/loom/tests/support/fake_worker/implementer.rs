@@ -72,8 +72,13 @@ fn criterion_{n}() {{}}
     }
     if ctx.script.does("pr") {
         let base = ctx.script.base.clone().unwrap_or_else(|| "main".to_owned());
+        let head = match &ctx.script.pr_head {
+            Some(head) => head.clone(),
+            None => git::run(&work, &["rev-parse", "HEAD"])?,
+        };
         let number = open_pr(
             &work,
+            &head,
             &base,
             &branch,
             &story.key,
@@ -92,7 +97,14 @@ fn criterion_{n}() {{}}
 
 /// Opens the pull request with `gh pr create` and leaves its facts where the fake `gh` reads them
 /// (`FAKE_GH_STATE`, under its number, its branch and `current`); returns its number.
-fn open_pr(work: &Path, base: &str, branch: &str, key: &str, run: &str) -> Result<u64, String> {
+fn open_pr(
+    work: &Path,
+    head: &str,
+    base: &str,
+    branch: &str,
+    key: &str,
+    run: &str,
+) -> Result<u64, String> {
     let title = format!("feat: build {key}");
     let body = format!("Builds {key}.\n\nLoom-Story: {key}\nLoom-Run: {run}\n");
     let program = std::env::var("FAKE_CLAUDE_GH").unwrap_or_else(|_| "gh".to_owned());
@@ -134,7 +146,7 @@ fn open_pr(work: &Path, base: &str, branch: &str, key: &str, run: &str) -> Resul
         ("title", json!(title)),
         ("body", json!(body)),
         ("headRefName", json!(branch)),
-        ("headRefOid", json!(git::run(work, &["rev-parse", "HEAD"])?)),
+        ("headRefOid", json!(head)),
         ("baseRefName", json!(base)),
     ] {
         pr[name] = value;

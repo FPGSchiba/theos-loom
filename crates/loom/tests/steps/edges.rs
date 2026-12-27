@@ -692,3 +692,26 @@ async fn a_push_reads_nothing_of_the_clone() -> Res<()> {
     assert_eq!(l.state(&l.story()).await?, "refined");
     l.finish().await
 }
+
+// `ls-remote` matches a name by its last parts, so a branch `a/refs/heads/<branch>` is listed with
+// `<branch>`, and before it: only the exact ref is the branch.
+// AC: TU-05.1
+#[tokio::test]
+async fn the_tip_of_a_branch_is_not_that_of_one_whose_name_ends_like_it() -> Res<()> {
+    let l = Loop::new().await?;
+    refined(&l).await?;
+    let component = l.rig.world.component.clone();
+    let url = component.display().to_string();
+    let (main, story) = (tip(&component, MAIN), tip(&component, "story/SH-2"));
+    assert_ne!(main, story);
+    let decoy = "refs/heads/a/refs/heads/story/SH-2";
+    git(&component, &["update-ref", decoy, &main])?;
+    let other = "refs/heads/a/refs/heads/story/SH-9";
+    git(&component, &["update-ref", other, &main])?;
+
+    let remote = &l.deps.component_remote;
+
+    assert_eq!(remote.tip(&url, "story/SH-2").await?, Some(story));
+    assert_eq!(remote.tip(&url, "story/SH-9").await?, None);
+    l.finish().await
+}
