@@ -55,6 +55,8 @@ fn by_state(pass: &mut Pass<'_>, e: &ItemFacts) {
                 pass.push(move_to(e, EpicState::Slicing, cause));
             }
         }
+        // A story that never ran came back (it is not dropped any more): there is work again.
+        EpicStatus::Done if ready && !pass.new_stories(&e.item).is_empty() => intake(pass, e),
         EpicStatus::Active if all_merged(pass, e) => pass.push(Step::Move {
             item: e.item.clone(),
             to: Target::Epic(EpicState::Done),

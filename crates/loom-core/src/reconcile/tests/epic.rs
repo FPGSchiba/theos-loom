@@ -505,3 +505,21 @@ fn with_review_a_slicing_pr_jann_closed_is_sliced_again_and_one_not_yet_reviewed
         [Step::ReviewSlicing { .. }]
     ));
 }
+
+// A story that comes back after its epic was done (no longer dropped) is work again: the epic is
+// taken in once more, which queues it.
+// AC: TU-05.1
+#[test]
+fn a_done_epic_with_a_story_that_never_ran_goes_through_intake_again() {
+    let e = epic("E").epic_at(EpicStatus::Done);
+    let merged = story("S1", "E").story_at(StoryStatus::Merged);
+    let back = story("S2", "E");
+    assert_eq!(
+        steps(vec![e.clone(), merged.clone(), back.clone()]),
+        vec![intake("E")]
+    );
+    let dropped = back.clone().with(|i| i.mark = Mark::Dropped);
+    assert_eq!(steps(vec![e.clone(), merged.clone(), dropped]), vec![]);
+    let paused = e.with(|i| i.mark = Mark::Paused);
+    assert_eq!(steps(vec![paused, merged, back]), vec![]);
+}
