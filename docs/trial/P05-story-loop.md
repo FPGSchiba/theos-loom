@@ -54,9 +54,9 @@ Fork PRs: #2 (kit 1.1.0), #3 (kit 1.2.0), both merged by Jann; gate PR #48 merge
 
 | | |
 |---|---|
-| Tokens (in / out) | Process 1 (23 Dec 2026, round 1 and its fix wave, decision 0058): Opus 5.5 934 in / 308.8k out (92.7M cache read, 1.4M cache write); Haiku 5.5 199.0k in / 19.4k out |
-| Cost (API-equivalent) | Process 1: $32.20 (Opus $32.17, Haiku $0.03) |
-| Wall time | Process 1: 1 h 18 min (API 49 min), 23 Dec 2026 |
+| Tokens (in / out) | Process 1 (23 Dec 2026, round 1 and its fix wave, decision 0058): Opus 5.5 934 in / 308.8k out (92.7M cache read, 1.4M cache write); Haiku 5.5 199.0k in / 19.4k out. Process 2 (26 and 27 Dec 2026, rounds 2 and 3 with their fix waves, decision 0060, Part D into the plan): Opus 5.6 1.0k in / 776.0k out (194.0M cache read, 9.1M cache write); Haiku 5.5 634.0k in / 59.9k out |
+| Cost (API-equivalent) | Process 1: $32.20 (Opus $32.17, Haiku $0.03). Process 2: $102.99 (Opus $102.89, Haiku $0.10) |
+| Wall time | Process 1: 1 h 18 min (API 49 min), 23 Dec 2026. Process 2: 20 h 39 min (API 1 h 53 min), mostly waiting and a night; it includes side work for Jann (cleaning up a full drive) |
 | CI green on first push | no: after round 1's fixes, `coverage` failed (the instrumented fake `gh` saw its own `__LLVM_PROFILE_RT_*` variable; fixed in the fake's recorder) and `commit-msg` failed on three fix commits whose summary started upper-case. The fix subagent had reported `commit-msg` as passing; it was not. With Jann's approval (23 Dec 2026) the three messages were reworded (`filter-branch --msg-filter`, trees identical) and pushed with `--force-with-lease` |
 
 ### Addendum (decision 0058): refine, 23 Dec 2026
@@ -126,6 +126,13 @@ finished runs, a missing price counted as the worker's failure.
 Usage of this refine step (one process, `/cost`, 27 Dec 2026, 25 min 5 s wall, 12 min 58 s API): $6.58
 API-equivalent; claude-opus-5-6 78 in, 78.0k out, 6.9M cache read, 504.9k cache write ($6.50);
 claude-haiku-5-5 279.9k in, 23.0k out, 254.1k cache read, 106.7k cache write ($0.0796).
+
+### Addendum 2 (decision 0060): implement
+
+Usage, process 1 (`/cost`, 27 Dec 2026, 1 h 22 min 42 s wall, 41 s API): $1.65 API-equivalent;
+claude-opus-5-6 26 in, 4.6k out, 839.7k cache read, 173.8k cache write ($1.65);
+claude-haiku-5-5 1.2k in, 15 out ($0.0001). No task started: the process waited for round 3's fixes
+and read the plan.
 
 ## Verdict
 
