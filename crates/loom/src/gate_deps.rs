@@ -50,7 +50,8 @@ pub struct Deps {
 
 impl Deps {
     /// The production dependencies: the App client from `config`, the machine's own credentials
-    /// for git (`loom serve` sets the components' token, [`Deps::git_auth`]), no approvals until P07 (said once in the log), and the state store and run records when
+    /// for git (`loom serve` sets the components' token, [`Deps::git_auth`]), no approvals until P07
+    /// (said once in the log), and the state store and run records when
     /// [`DATABASE_URL_VAR`] is set; without it, R4's merged stories and the run lookup fail with
     /// an error that names the variable, never pass.
     ///

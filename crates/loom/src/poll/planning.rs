@@ -75,8 +75,8 @@ impl PlanningClone {
     /// Runs `read` on the clone's folder on a blocking thread, while nothing changes it.
     ///
     /// # Errors
-    /// [`PlanningError::NotWhole`] before the first poll and after one that was cut short; [`PlanningError::Task`] when `read`
-    /// panics.
+    /// [`PlanningError::NotWhole`] before the first poll and after one that was cut short;
+    /// [`PlanningError::Task`] when `read` panics.
     pub async fn with<T: Send + 'static>(
         &self,
         read: impl FnOnce(&Path) -> T + Send + 'static,

@@ -78,7 +78,7 @@ pub(super) async fn slicing(
         Err(StepError::StaleBranch { branch, detail }) => {
             let note = format!(
                 "the slicing branch `{branch}` moved while Loom removed it; Loom did not \
-         overwrite it: {detail}"
+                 overwrite it: {detail}"
             );
             block::block(deps, epic, after, &note).await?;
             Ok(false)

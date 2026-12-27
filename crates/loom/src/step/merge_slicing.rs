@@ -56,9 +56,9 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
 }
 
 /// Records that slicing pull request `number` of `epic` is merged: its head, every commit its merge
-/// brought to the branch and its merge commit as slicing merges (Ruling 11), the epic's new content as seen when only the merge changed
-/// it (`slicing_seen`), then its state. A pull request nobody reviewed counts as approved by
-/// whoever merged it.
+/// brought to the branch and its merge commit as slicing merges (Ruling 11), the epic's new content
+/// as seen when only the merge changed it (`slicing_seen`), then its state. A pull request nobody
+/// reviewed counts as approved by whoever merged it.
 ///
 /// # Errors
 /// [`StepError::NotMerged`] when GitHub names no merge commit; other [`StepError`]s from `gh` and

@@ -115,8 +115,8 @@ struct Served {
 /// Each connection is served on its own task, [`MAX_CONNECTIONS`] at once. A run gets [`MAX_CALLS`]
 /// calls; a later one gets an error reply, is not recorded and ends its connection, and the first
 /// one closes the socket: no connection is accepted any more. Once `cancel` fires no new connection
-/// is accepted either, and a call that still comes on an open connection gets an error reply and is recorded; such a
-/// connection is served until its peer closes it.
+/// is accepted either, and a call that still comes on an open connection gets an error reply and is
+/// recorded; such a connection is served until its peer closes it.
 pub async fn serve_run(listener: UnixListener, socket: RunSocket, cancel: CancellationToken) {
     let served = Arc::new(Served {
         max_line: max_line(socket.max_document_bytes),

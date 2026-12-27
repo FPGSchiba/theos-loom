@@ -52,7 +52,8 @@ pub(crate) const INHERITED: &[&str] = &[
 ];
 
 /// Clears `command`'s environment down to [`INHERITED`] and turns credential prompts off, so a
-/// missing credential fails instead of waiting.
+/// missing credential fails instead of waiting: git's own on the terminal, and the window of the Git
+/// Credential Manager, which Git for Windows sets up and a Linux host may have.
 pub(crate) fn isolate(command: &mut Command) {
     command.env_clear();
     for name in INHERITED {
@@ -61,11 +62,25 @@ pub(crate) fn isolate(command: &mut Command) {
         }
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
+    command.env("GCM_INTERACTIVE", "never");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::INHERITED;
+    use std::ffi::OsStr;
+    use std::process::Command;
+
+    use super::{INHERITED, isolate};
+
+    #[test]
+    fn nobody_is_asked_for_a_credential() {
+        let mut command = Command::new("git");
+        isolate(&mut command);
+        for (name, value) in [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")] {
+            let set = command.get_envs().find(|(n, _)| *n == name);
+            assert_eq!(set, Some((OsStr::new(name), Some(OsStr::new(value)))));
+        }
+    }
 
     #[test]
     fn nothing_that_steers_git_is_inherited() {
