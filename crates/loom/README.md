@@ -32,9 +32,10 @@ The nightly audit and the re-audit after a merge (P06 §5.8, decision 0034). P05
 it; there is no config file (R-v): `AuditConfig { nightly_at, paused_poll }`, default 03:00 UTC
 and 5 minutes.
 
-- `AuditTask::new(plan, deps, components, states, clock, config)`: the planning repo's path (read
-  before every audit), a `gate_deps::Deps` (GitHub, the App's id, the clones' folder, the secret
-  scan, the merged stories), the `ComponentStore`, P02's `StateStore` and a `state_sync::Clock`.
+- `AuditTask::new(plan, deps, components, states, clock, config)`: the planning repo as a
+  `poll::PlanningClone` (read before every audit, never while a poll resets it), a `gate_deps::Deps`
+  (GitHub, the App's id, how git signs in to the components, the clones' folder, the secret scan, the
+  merged stories), the `ComponentStore`, P02's `StateStore` and a `state_sync::Clock`.
 - `AuditTask::run(cancel)` audits every component of the plan at `nightly_at`, and every
   `paused_poll` runs `git ls-remote` on the default branch of each drift-paused component; a head
   other than the audited one is a merge, and that component is audited. The audited head is the
@@ -60,7 +61,7 @@ cancellation token (`serve.rs`); when one ends, all end. The start is ordered so
 touched before the server can work: the configuration is read, a decider is required, the GitHub
 App is checked, and only then the database, the network and the containers are reached. Unix only.
 
-- **The config** (`config.rs`, one TOML file, unknown keys are errors): `project`, `data_dir`,
+- **The config** (`config.rs`, one TOML file, unknown keys are errors): `project`, `data_dir` (absolute),
   `[planning]` (`url`, `branch`), `poll_interval_secs` (60), `shutdown_grace_secs` (30; after it
   the runs still going are cancelled, uncounted, and get up to 30 more seconds to end),
   `state_sync_interval_secs` (60, and never less: TU-02.3), `max_runs` (1), `[kit]`, `model`, `[identity]`, the caps per role, P03's `[run]`, `[audit]`,
@@ -101,9 +102,14 @@ App is checked, and only then the database, the network and the containers are r
   step in its own module (intake, review and merge of the slicing PR, start, finish of slicer,
   refiner and implementer, PR state, block). An epic's content is its file, its `tickets.toml`
   and the set of its stories; when Loom's slicing merge is recorded, `step/slicing_seen.rs` marks
-  the new content seen unless Jann changed the epic meanwhile.
-- **GitHub**: `github.rs` runs `gh` with `--repo` on every call, in `<data_dir>/gh` (never a
-  clone), with a cleared environment (`PATH`, `HOME`, `GH_CONFIG_DIR`, `GH_TOKEN`). The planning
+  the new content seen unless Jann changed the epic meanwhile. At most one slicing is out per
+  planning repo, from its slicer's start until its pull request is merged or closed
+  (`loom_core::reconcile`, `rules/slicing.rs`): two would hand out the same keys. The epic that waits
+  is logged with the one it waits for. Before Loom merges a slicing, `step/slicing_fits.rs` runs
+  `loom plan check` on what the merge would make of the branch as it is now; a clash returns it.
+- **GitHub**: `github.rs` runs `gh` with the repository named on every call, in `<data_dir>/gh`
+  (never a clone), with a cleared environment (`PATH`, `HOME`, `GH_CONFIG_DIR`, `GH_TOKEN`), for two
+  minutes at most, and with bodies and comments on stdin. It works with `gh` 2.46 (Debian trixie). The planning
   repo's calls use the planning token (`StepDeps::gh_for`), the component repositories' the
   workers' token.
   `driver/` runs one worker: it prepares the clone and the planning copy (its files and their

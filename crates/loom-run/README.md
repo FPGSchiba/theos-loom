@@ -9,7 +9,7 @@ Loom's library for containers, worktrees and Claude Code runs (phase P03).
 
 1. **Check.** Podman must run rootless; otherwise the run is refused.
 2. **Clone.** The story's repository is fetched into a shared mirror under `data_dir`, then
-   cloned with `git clone --local --no-hardlinks` (a run cannot change the mirror) into the run's own directory, `<data_dir>/runs/<run id>/work`.
+   cloned with `git clone --local --no-hardlinks` (a run cannot change the mirror) and without tags (a worker can push one named as a branch) into the run's own directory, `<data_dir>/runs/<run id>/work`.
    The story branch is checked out, or created from the default branch. No two runs share a
    clone. Every git call that reaches a remote ends when it stays below 1 KiB/s for 60 s, and
    is killed when it runs longer than its limit: 5 minutes for a fetch, 30 minutes for a first
