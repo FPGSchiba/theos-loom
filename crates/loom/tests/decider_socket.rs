@@ -1000,3 +1000,84 @@ async fn a_run_has_a_bounded_number_of_calls_and_connections() -> Res<()> {
     served.db.drop_db().await?;
     Ok(())
 }
+
+// A worker that hangs up before its answer has still asked: the call is on record, and the next
+// connection is served.
+// AC: TU-05.3
+#[tokio::test]
+async fn a_worker_that_hangs_up_before_the_reply_is_recorded_and_stops_nothing() -> Res<()> {
+    let served = serve(Arc::new(StandIn::default()), true).await?;
+    let mut gone = Client::connect(&served.socket).await?;
+    let line = format!("{}\n", json!({ "ask": question() }));
+    gone.write.write_all(line.as_bytes()).await?;
+    drop(gone);
+    let mut calls = Vec::new();
+    for _ in 0..200 {
+        calls = served.store.calls(served.run).await?;
+        if !calls.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].reply.is_some(), "{calls:?}");
+
+    let mut next = Client::connect(&served.socket).await?;
+    assert_eq!(reply_of(&next.ask(&question()).await?)?.answer, ANSWER);
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+// AC: TU-05.3
+#[tokio::test]
+async fn the_shim_passes_the_decider_s_failure_on_to_the_worker() -> Res<()> {
+    let served = serve(Arc::new(Failing), true).await?;
+    let work = clone()?;
+    let log = work.path().join(".git/loom/ask-decider.jsonl");
+
+    let (_, result) = call_shim(&served.socket, &log, &question()).await?;
+
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let said = serde_json::to_string(&result.content)?;
+    assert!(said.contains("out of ideas"), "{said}");
+    let logged = decider_log::read(work.path())?;
+    assert!(
+        logged[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("out of ideas")),
+        "{logged:?}"
+    );
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}
+
+// The logs are notes beside the call: ones that can be neither read nor written do not keep the
+// document from its decider, who is told of no builder check.
+// AC: TU-05.3
+#[tokio::test]
+async fn logs_that_cannot_be_used_do_not_keep_an_approval_from_the_decider() -> Res<()> {
+    let recording = Arc::new(Recording::default());
+    let served = serve(recording.clone(), true).await?;
+    let work = clone()?;
+    std::fs::create_dir_all(work.path().join("docs"))?;
+    std::fs::write(work.path().join("docs/plan.md"), "# the plan\n")?;
+    let log = work.path().join(".git/loom/ask-decider.jsonl");
+    // A folder where each file is expected.
+    std::fs::create_dir_all(&log)?;
+    std::fs::create_dir_all(log.with_file_name("dispatches.jsonl"))?;
+
+    let (_, result) = call_shim(&served.socket, &log, &plan_approval()).await?;
+
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    assert_eq!(recording.seen(), vec![(b"# the plan\n".to_vec(), None)]);
+    assert_eq!(served.store.calls(served.run).await?.len(), 1);
+    served.cancel.cancel();
+    served.server.await?;
+    served.db.drop_db().await?;
+    Ok(())
+}

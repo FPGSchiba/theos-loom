@@ -1482,3 +1482,35 @@ async fn the_tree_of_a_merge_holds_both_sides_and_a_conflict_has_none() {
     let named = world.repo.merged_tree("main", &ours).await;
     assert!(matches!(named, Err(InspectError::Name(_))), "{named:?}");
 }
+
+// The manifest is the worker's word: what is no sha never reaches git, and a base that Loom's
+// repository does not have is no base.
+// AC: TU-05.2
+#[tokio::test]
+async fn a_manifest_with_no_sha_or_an_unknown_base_is_refused() {
+    let world = World::new().await;
+    for what in ["base", "head", "snapshot"] {
+        let run = RunId::new();
+        let (mut capture, _, _) = world.honest(run);
+        let bad = "--upload-pack=x".to_owned();
+        match what {
+            "base" => capture.manifest.base = bad,
+            "head" => capture.manifest.head = bad,
+            _ => capture.manifest.snapshot = bad,
+        }
+        let why = refused(world.repo.fetch_bundle(&capture).await);
+        assert!(
+            why.contains(&format!("the manifest's {what}")) && why.contains("is not a sha"),
+            "{why}"
+        );
+    }
+    // A run that says it committed nothing: its head is the base it names.
+    let run = RunId::new();
+    let (mut capture, _, _) = world.honest(run);
+    let unknown = "0123456789012345678901234567890123456789".to_owned();
+    capture.manifest.base.clone_from(&unknown);
+    capture.manifest.head = unknown;
+    let why = refused(world.repo.fetch_bundle(&capture).await);
+    assert!(why.contains("the base is not in the repository"), "{why}");
+    assert_eq!(world.refs("refs/runs/"), NONE);
+}

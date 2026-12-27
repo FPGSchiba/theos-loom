@@ -1775,3 +1775,150 @@ async fn a_slicing_that_ended_before_a_restart_is_finished_like_any_other() -> R
     assert_eq!(prs.len(), 1);
     l.finish().await
 }
+
+// Loom merges its own slicings and nothing else.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_pull_request_loom_did_not_open_is_not_merged() -> Res<()> {
+    let l = Loop::new().await?;
+    l.slicing().await?;
+    l.gh_pr(
+        "5",
+        &json!({"number": 5, "state": "OPEN", "title": "t", "body": "b",
+                "headRefName": "loom/slice-SH-1", "headRefOid": "h", "baseRefName": "main"}),
+    )?;
+
+    let refused = step(
+        &l,
+        Step::MergeSlicing {
+            epic: l.epic(),
+            pr: 5,
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(&refused, Err(StepError::NoPullRequest { branch, .. }) if branch == "#5"),
+        "{refused:?}"
+    );
+    assert_eq!(l.gh_calls_of("pr merge")?.len(), 0);
+    l.finish().await
+}
+
+// A story that says it was not sliced gets no key: Loom cannot tell what it is, and says so.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicing_with_a_story_that_cannot_be_keyed_blocks_the_epic() -> Res<()> {
+    let l = Loop::new().await?;
+    l.slicing().await?;
+    let story = "---\ntype: story\ntitle: \"By hand\"\nparent: epic-cart\ncovers: [\"R1\"]\n\
+                 origin: manual\n---\n\n# By hand\n";
+    let path = format!("{EPIC_FOLDER}/tickets/story-by-hand.md");
+    l.rig.script(&json!({"commit_files": {path: story}}))?;
+    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
+    // The slicer's own check sees it too: the finish is what this is about.
+    l.deps
+        .stores
+        .runs
+        .set_verdict(result.run, &json!({"failures": [], "notes": []}))
+        .await?;
+
+    finished(&l, result.run).await?;
+
+    assert_eq!(l.state(&l.epic()).await?, "blocked");
+    let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {
+        return Err("not a block".into());
+    };
+    assert!(
+        note.contains("story-by-hand.md") && note.contains("origin: manual"),
+        "{note}"
+    );
+    assert!(!has_branch(&l.rig.world.planning_remote, "loom/slice-SH-1"));
+    l.finish().await
+}
+
+// The section must fit GitHub's limit beside the worker's own text: the run records have the rest.
+// AC: TU-05.3
+#[tokio::test]
+async fn the_section_lists_forty_decisions_and_says_how_many_more_there_are() -> Res<()> {
+    let l = Loop::new().await?;
+    let refiner = refined(&l).await?;
+    let runs = &l.deps.stores.runs;
+    let asked = runs.calls(refiner).await?;
+    let answered = asked
+        .iter()
+        .find(|c| {
+            c.reply
+                .as_ref()
+                .is_some_and(|r| r.outcome == Outcome::Answered)
+        })
+        .ok_or("no question was answered")?
+        .clone();
+    for n in 0..44 {
+        let mut call = answered.clone();
+        call.seq = 100 + n;
+        call.ask.question = format!("Question {n}?");
+        runs.call(refiner, &call).await?;
+    }
+    let run = implemented(&l).await?;
+
+    step(
+        &l,
+        Step::Finish {
+            item: l.story(),
+            run,
+        },
+    )
+    .await?;
+
+    let bodies = l.bodies()?;
+    let body = bodies.first().ok_or("no body")?;
+    assert_eq!(body.matches(ANSWER).count(), 40, "{body}");
+    assert!(body.contains("  - and 5 more\n"), "{body}");
+    l.finish().await
+}
+
+// More commits than Loom looks through: it cannot tell whose they are, so it replaces nothing.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_story_branch_too_long_to_look_through_is_not_overwritten() -> Res<()> {
+    let l = Loop::new().await?;
+    let (_, failed) = failed_implementer(&l).await?;
+    let component = l.rig.world.component.clone();
+    let mut stream = format!(
+        "reset refs/heads/story/SH-2\nfrom {}\n\n",
+        tip(&component, "story/SH-2")
+    );
+    for _ in 0..=loom::inspect::MAX_RANGE_COMMITS {
+        stream.push_str("commit refs/heads/story/SH-2\ncommitter T <t@x> 0 +0000\ndata 1\nc\n\n");
+    }
+    let mut import = std::process::Command::new("git")
+        .current_dir(&component)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    std::io::Write::write_all(import.stdin.as_mut().ok_or("no stdin")?, stream.as_bytes())?;
+    drop(import.stdin.take());
+    assert!(import.wait()?.success());
+    let long = tip(&component, "story/SH-2");
+
+    step(
+        &l,
+        Step::Retry {
+            item: l.story(),
+            role: Role::Implementer,
+            failed,
+        },
+    )
+    .await?;
+
+    assert_eq!(tip(&component, "story/SH-2"), long, "not overwritten");
+    assert_eq!(l.state(&l.story()).await?, "blocked");
+    let Cause::Blocked { run, note } = l.cause(&l.story()).await? else {
+        return Err("not a block".into());
+    };
+    assert_eq!(run, Some(failed));
+    assert!(note.contains("cannot tell what replacing"), "{note}");
+    assert_eq!(l.runs(&l.story()).await?.len(), 2, "no new run started");
+    l.finish().await
+}

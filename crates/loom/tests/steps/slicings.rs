@@ -357,3 +357,63 @@ async fn an_edit_that_the_intake_judged_does_not_count_against_the_slicing_merge
     assert_eq!(sb.l.state(&epic).await?, "active");
     sb.finish().await
 }
+
+// Jann wrote a story himself while the epic was sliced, in the file the slicer took: GitHub could not
+// merge the two, so the slicing is returned instead of being tried again and again.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicing_that_conflicts_with_the_branch_is_returned() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_BARE_EPIC).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+    sb.drive_until("the slicing PR", async |s| {
+        Ok(!prs(s, &epic).await?.is_empty())
+    })
+    .await?;
+    let first = prs(&sb, &epic).await?[0].number;
+    let own = fixture(BACKLOG_FILE)?.replace("key: SB-4", "key: SB-70\nparent: epic-farewell");
+    let path = format!("{WITHOUT_STORIES}/tickets/story-first.md");
+    sb.l.commit_to_planning(&[(&path, &own)])?;
+
+    sb.drive_until("the slicing returned", async |s| {
+        Ok(s.gh_pr(first)?["state"] == "CLOSED")
+    })
+    .await?;
+
+    let comments = sb.l.comments()?;
+    let comment = comments.first().ok_or("no comment")?;
+    assert!(comment.contains("it conflicts with"), "{comment}");
+    assert_eq!(sb.l.gh_calls_of("pr merge")?.len(), 0);
+    let remote = &sb.l.rig.world.planning_remote;
+    let kept = Sandbox::show(remote, "main", &path)?;
+    assert!(kept.contains("key: SB-70"), "{kept}");
+    sb.finish().await
+}
+
+// A verdict from before Loom kept the commit it judged: what changed since cannot be told, so the
+// epic is taken in once more rather than have a change of Jann's lost behind the merge.
+// AC: TU-05.6
+#[tokio::test]
+async fn an_intake_that_names_no_commit_costs_another_intake_and_loses_nothing() -> Res<()> {
+    let sb = Sandbox::new(&[WITH_STORY, WITHOUT_STORIES, BACKLOG_FILE]).await?;
+    let epic = Sandbox::epic(REVIEW_EPIC, "sandbox-review");
+    sb.drive_until("the slicing PR", async |s| {
+        Ok(!prs(s, &epic).await?.is_empty())
+    })
+    .await?;
+    sqlx::query("update intake_verdicts set commit_sha = null")
+        .execute(sb.l.rig.db.pool())
+        .await?;
+    sb.jann_merges(prs(&sb, &epic).await?[0].number)?;
+
+    sb.drive_until("a second intake", async |s| {
+        Ok(intakes(s, &epic).await? == 2)
+    })
+    .await?;
+    sb.drive_until("the epic active again", async |s| {
+        Ok(s.l.state(&epic).await? == "active")
+    })
+    .await?;
+    assert_eq!(sb.l.runs(&epic).await?.len(), 0, "it is not sliced again");
+    assert_eq!(keys_of(&sb, REVIEW_EPIC).await?.len(), 2);
+    sb.finish().await
+}

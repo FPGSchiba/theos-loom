@@ -662,3 +662,35 @@ fn a_snapshot_that_is_a_tree_bomb_is_too_large_to_check() -> TestResult {
     );
     Ok(())
 }
+
+// A folder is no document, and a log that is over its cap is an error that names it: the check never
+// takes the part it could read for the whole.
+// AC: TU-05.1
+#[test]
+fn a_folder_is_no_document_and_a_log_over_its_cap_is_an_error() -> TestResult {
+    let dir = cases::refined("docs/d.md", "docs/p.md")?;
+    let entry = loom_run::dispatch::Entry::now(
+        Role::Implementer,
+        loom_run::dispatch::Template::TaskReviewer,
+        true,
+    )?;
+    loom_run::dispatch::append(dir.path(), &entry)?;
+    let name = "dispatches.jsonl";
+    let whole = capture(dir.path(), CAPS);
+    assert_eq!(whole.view.blob_at(Rev::Head, "docs")?, None);
+    let text = whole.view.log_bytes(name)?;
+    assert!(text.ends_with(b"\n"), "{text:?}");
+
+    // `loom kit capture` cuts what it copies, but it ran in the worker's sandbox.
+    let strict = ViewCaps {
+        max_log_bytes: 8,
+        ..CAPS
+    };
+    let (repo, refs) = (whole.repo.clone(), whole.refs.clone());
+    let over = CapturedView::new(repo, refs, whole.capture.clone(), strict).log_bytes(name);
+    assert!(
+        matches!(&over, Err(CheckError::Log { name: of, .. }) if of == name),
+        "{over:?}"
+    );
+    Ok(())
+}

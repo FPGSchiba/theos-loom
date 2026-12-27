@@ -562,3 +562,144 @@ async fn the_clone_does_not_change_under_a_reader() -> TestResult {
     poller.planning().read().await?;
     Ok(())
 }
+
+/// The initiative's folder in the planning fixture.
+const INITIATIVE: &str = "components/web/initiative-shop";
+
+// An epic is Loom's to run wherever its initiative stands in the tree.
+#[tokio::test]
+async fn the_epics_of_a_child_initiative_are_items_too() -> TestResult {
+    let world = Planning::new()?;
+    let table = format!("{INITIATIVE}/tickets/tickets.toml");
+    let row = "\n[[initiative]]\nid = 9\nslug = \"initiative-gifts\"\ntitle = \"Gifts\"\n";
+    world.write(&table, &format!("{}{row}", world.read(&table)?))?;
+    let child = "components/web/initiative-gifts";
+    let text = world
+        .read(&format!("{INITIATIVE}/initiative-shop.md"))?
+        .replace(
+            "title: \"Shop\"",
+            "title: \"Gifts\"\nparent: initiative-shop",
+        );
+    world.write(&format!("{child}/initiative-gifts.md"), &text)?;
+    let epic = world
+        .read(EPIC)?
+        .replace("key: SH-1", "key: SH-20")
+        .replace("parent: initiative-shop", "parent: initiative-gifts")
+        .replace("\"Cart\"", "\"Wrapping\"");
+    world.write(
+        &format!("{child}/tickets/epic-wrapping/epic-wrapping.md"),
+        &epic,
+    )?;
+    world.write(
+        &format!("{child}/tickets/tickets.toml"),
+        "[[epic]]\nid = 1\nslug = \"epic-wrapping\"\ntitle = \"Wrapping\"\ncovers = [\"R1\"]\n",
+    )?;
+    world.push("docs: a child initiative")?;
+
+    let poll = poller(&world).poll().await?;
+
+    assert_eq!(
+        keys(&poll),
+        ["SH-1", "SH-2", "SH-20", "SH-3", "SH-4", "SH-5"],
+        "{:#?}",
+        poll.skipped
+    );
+    assert_eq!(find!(&poll, "SH-20").mark, Mark::Ready);
+    Ok(())
+}
+
+// A story that `tickets.toml` lists as not ready and nobody has written yet is told, and is no
+// error: its epic is not held back for it. An error in the table itself leaves out the epic with all
+// its stories.
+#[tokio::test]
+async fn a_listed_story_without_a_file_is_told_and_a_broken_table_leaves_out_its_epic() -> TestResult
+{
+    let world = Planning::new()?;
+    let poller = poller(&world);
+    let table = format!("{EPIC_DIR}/tickets/tickets.toml");
+    let entry = "\n[[entry]]\nid = 9\ntype = \"story\"\ntitle = \"Later\"\ncovers = [\"R1\"]\n\
+                 key = \"SH-9\"\nloom = \"paused\"\n";
+    world.write(&table, &format!("{ENTRY}{entry}"))?;
+    world.push("docs: a story to write")?;
+
+    let poll = poller.poll().await?;
+
+    let later = poll
+        .skipped
+        .iter()
+        .find(|s| s.key.as_deref() == Some("SH-9"))
+        .ok_or("the story is not told")?;
+    assert_eq!(
+        later.reason, "it has no story file yet",
+        "{:#?}",
+        poll.skipped
+    );
+    assert!(!later.error);
+    assert!(!find!(&poll, "SH-1").stories_left_out);
+
+    world.write(&table, &format!("{ENTRY}{entry}{entry}"))?;
+    world.push("docs: the entry twice")?;
+    let poll = poller.poll().await?;
+    assert_eq!(keys(&poll), ["SH-5"], "{:#?}", poll.items);
+    let epic = poll
+        .skipped
+        .iter()
+        .find(|s| s.key.as_deref() == Some("SH-1"))
+        .ok_or("the epic is not told")?;
+    assert!(epic.reason.contains("duplicate-id"), "{}", epic.reason);
+    assert!(epic.error);
+    Ok(())
+}
+
+// A rebase copies the commits of a pull request: they are found by their patches, also when the
+// pull request's branch is gone and only its head is left on the remote, as GitHub keeps it. A head
+// that nobody has any more brings nothing, and no error: one intake too many, no lost change.
+// AC: TU-05.6
+#[tokio::test]
+async fn the_commits_of_a_rebased_pull_request_are_found_without_its_branch() -> TestResult {
+    let world = Planning::new()?;
+    let poller = poller(&world);
+    let base = poller.poll().await?.head.clone();
+    let mut copies = Vec::new();
+    for name in ["one", "two"] {
+        let path = format!("{EPIC_DIR}/tickets/story-{name}.md");
+        world.write(
+            &path,
+            &format!("---\ntype: story\ntitle: \"{name}\"\n---\n"),
+        )?;
+        copies.push(world.push(&format!("docs: {name}"))?);
+    }
+    let remote = std::path::PathBuf::from(world.remote());
+    let mut head = base;
+    for copy in &copies {
+        let tree = format!("{copy}^{{tree}}");
+        head = git(
+            &remote,
+            &[
+                "-c",
+                "user.name=slicer",
+                "-c",
+                "user.email=slicer@example.test",
+                "commit-tree",
+                &tree,
+                "-p",
+                &head,
+                "-m",
+                "as it was",
+            ],
+        )?;
+    }
+    git(&remote, &["update-ref", "refs/pull/7/head", &head])?;
+    git(
+        &remote,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    )?;
+    poller.poll().await?;
+
+    let (first, merge) = (&copies[0], &copies[1]);
+    assert_eq!(poller.merged_commits(merge, &head).await?, [first.as_str()]);
+    let nowhere = "0123456789012345678901234567890123456789";
+    let none = poller.merged_commits(merge, nowhere).await?;
+    assert_eq!(none, Vec::<String>::new());
+    Ok(())
+}

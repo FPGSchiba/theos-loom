@@ -6,6 +6,9 @@
 #![cfg(test)]
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "../../loom-run/tests/support/private_remote.rs"]
+mod private_remote;
 mod support;
 
 use std::fs;
@@ -29,8 +32,14 @@ use loom::serve::{
     NO_DECIDER, Ports, ServeError, assemble, cancel_on_signals, decider_of, gate_config,
 };
 use loom::state_sync::{StateSync, SyncConfig, SyncError, SystemClock};
+#[cfg(target_os = "linux")]
+use loom_core::component::{ComponentRef, PauseCause};
+#[cfg(target_os = "linux")]
+use loom_core::state::Actor;
 use loom_run::capture::LocalCapturer;
 use loom_run::launcher::LocalLauncher;
+#[cfg(target_os = "linux")]
+use loom_store::component::{ComponentStore, PauseChange, PauseRequest};
 use loom_store::state::StateStore;
 use loom_store::testing::TestDb;
 use support::stand_in::{ANSWER, StandIn};
@@ -572,6 +581,31 @@ async fn refuses(
     Ok(())
 }
 
+/// The variables of `full.toml` and of the App, for a production server on the database `db`.
+#[cfg(target_os = "linux")]
+fn variables(
+    db: &TestDb,
+    key: &Path,
+    worker_token: &'static str,
+) -> Res<impl Fn(&str) -> Option<String> + Sync + use<>> {
+    let base = std::env::var("LOOM_TEST_DATABASE_URL")?;
+    let url = format!(
+        "{}/{}",
+        base.rsplit_once('/').ok_or("no database")?.0,
+        db.name()
+    );
+    let key = key.to_string_lossy().into_owned();
+    Ok(move |name: &str| match name {
+        "SHOP_DATABASE_URL" => Some(url.clone()),
+        "SHOP_CLAUDE_TOKEN" => Some("claude-token".to_owned()),
+        "SHOP_WORKER_GITHUB_TOKEN" => Some(worker_token.to_owned()),
+        "SHOP_PLANNING_TOKEN" => Some("planning-token".to_owned()),
+        "LOOM_GITHUB_APP_ID" => Some(APP_ID.to_owned()),
+        "LOOM_GITHUB_APP_KEY_FILE" => Some(key.clone()),
+        _ => None,
+    })
+}
+
 /// The production path on a throwaway database, a planning remote on disk, and a `podman` that
 /// does nothing: it migrates, builds the gate and the launcher, sweeps, runs and stops on cancel.
 #[cfg(target_os = "linux")]
@@ -592,23 +626,8 @@ prices = { url = \"http://127.0.0.1:1/prices.json\" }",
         );
     let config = Config::from_toml(&text)?;
     let db = TestDb::create().await?;
-    let base = std::env::var("LOOM_TEST_DATABASE_URL")?;
-    let url = format!(
-        "{}/{}",
-        base.rsplit_once('/').ok_or("no database")?.0,
-        db.name()
-    );
     let (_key_dir, key) = key_file()?;
-    let key = key.to_string_lossy().into_owned();
-    let lookup = move |name: &str| match name {
-        "SHOP_DATABASE_URL" => Some(url.clone()),
-        "SHOP_CLAUDE_TOKEN" => Some("claude-token".to_owned()),
-        "SHOP_WORKER_GITHUB_TOKEN" => Some("worker-token".to_owned()),
-        "SHOP_PLANNING_TOKEN" => Some("planning-token".to_owned()),
-        "LOOM_GITHUB_APP_ID" => Some(APP_ID.to_owned()),
-        "LOOM_GITHUB_APP_KEY_FILE" => Some(key.clone()),
-        _ => None,
-    };
+    let lookup = variables(&db, &key, "worker-token")?;
     let gate = gate_config(&config, &lookup)?;
     // A missing variable is named, and only its name; a token is read at the start, so a missing
     // one stops the server there.
@@ -654,6 +673,97 @@ prices = { url = \"http://127.0.0.1:1/prices.json\" }",
     );
     ran?;
     taken?;
+    db.drop_db().await?;
+    Ok(())
+}
+
+// The audit of a private component signs in with the workers' token that production was given: with
+// the machine's own credentials, which a server does not have, it would never get a clone.
+// AC: TU-06.4
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn production_audits_a_private_component_with_the_workers_token() -> Res<()> {
+    let tmp = tempfile::tempdir()?;
+    // The component's repository, behind a server that wants the token.
+    let served = tmp.path().join("served");
+    let component = served.join("shop/web.git");
+    fs::create_dir_all(&component)?;
+    git(&component, &["init", "-q", "--bare", "-b", BRANCH])?;
+    let remote = planning_remote(tmp.path())?;
+    git(
+        &remote,
+        &[
+            "push",
+            "-q",
+            &posix(&component),
+            &format!("{BRANCH}:{BRANCH}"),
+        ],
+    )?;
+    let url = format!("{}/shop/web.git", private_remote::serve(served)?);
+    assert!(
+        GitAuth::ambient().tip(None, &url, BRANCH).await.is_err(),
+        "the repository is not private"
+    );
+    let tip = private_remote::token().tip(None, &url, BRANCH).await?;
+    assert!(tip.is_some());
+    let seed = tmp.path().join("seed");
+    let toml = seed.join("components/web/component.toml");
+    let text = fs::read_to_string(&toml)?;
+    let named = text.replace("git@example.com:shop/web.git", &url);
+    assert_ne!(named, text);
+    fs::write(&toml, named)?;
+    git(
+        &seed,
+        &["commit", "-q", "-am", "chore: a private repository"],
+    )?;
+    git(
+        &seed,
+        &["push", "-q", &posix(&remote), &format!("HEAD:{BRANCH}")],
+    )?;
+
+    let data = tmp.path().join("data");
+    let text = fixture("full.toml", &data, &posix(&remote))?
+        .replace("branch = \"trunk\"", "branch = \"main\"")
+        .replace("shutdown_grace_secs = 45", "shutdown_grace_secs = 2")
+        .replace("paused_poll_secs = 90", "paused_poll_secs = 1")
+        .replace("/usr/bin/podman", "/usr/bin/true")
+        .replace(
+            "[run]",
+            "[run]\nprices = { url = \"http://127.0.0.1:1/prices.json\" }",
+        );
+    let config = Config::from_toml(&text)?;
+    let db = TestDb::create().await?;
+    // Paused for drift: no worker starts, and the audit asks for the component's head at once.
+    ComponentStore::new(db.pool().clone())
+        .change(&PauseRequest {
+            component: ComponentRef {
+                project: "shop".into(),
+                component: "web".into(),
+            },
+            change: PauseChange::Pause(PauseCause::Drift {
+                rules: ["R2".to_owned()].into(),
+            }),
+            actor: Actor::Loom,
+            idempotency_key: "drift".into(),
+        })
+        .await?;
+    let (_key_dir, key) = key_file()?;
+    let lookup = variables(&db, &key, private_remote::TOKEN)?;
+    let gate = gate_config(&config, &lookup)?;
+    let cancel = CancellationToken::new();
+    let clone = data.join("clones/web/HEAD");
+    let stopper = async {
+        let cloned = until("the audit's clone", async || clone.is_file()).await;
+        cancel.cancel();
+        cloned
+    };
+    let decider = Arc::new(StandIn::default());
+    let (ran, cloned) = tokio::join!(
+        production(&config, &gate, decider, &lookup, cancel.clone()),
+        stopper
+    );
+    ran?;
+    cloned?;
     db.drop_db().await?;
     Ok(())
 }
