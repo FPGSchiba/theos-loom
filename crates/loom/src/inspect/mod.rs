@@ -595,7 +595,7 @@ impl InspectRepo {
             .map_err(|_| InspectError::Name(format!("rev {rev:?}: not a commit here")))?;
         let changed = self.check_push(&sha, limits).await?;
         let spec = format!("{sha}:{target}");
-        let lease = lease.map(|at| format!("--force-with-lease={branch}:{at}"));
+        let lease = lease.map(|at| format!("--force-with-lease={target}:{at}"));
         let mut args = vec![
             "--git-dir".as_ref(),
             self.path.as_os_str(),

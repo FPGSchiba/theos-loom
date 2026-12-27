@@ -496,3 +496,20 @@ async fn a_component_that_does_not_read_leaves_out_its_items_and_a_story_without
     );
     Ok(())
 }
+
+// The poll reads the branch, whatever tag is named as git names the branch's copy.
+#[tokio::test]
+async fn a_tag_named_as_the_branch_does_not_change_what_is_read() -> TestResult {
+    let world = Planning::new()?;
+    let poller = poller(&world);
+    let first = poller.poll().await?.head.clone();
+    git(
+        std::path::Path::new(&world.remote()),
+        &["tag", "origin/main", &first],
+    )?;
+    let text = world.read(WISHLIST)?;
+    world.write(WISHLIST, &format!("{text}\nMore.\n"))?;
+    let second = world.push("docs: more")?;
+    assert_eq!(poller.poll().await?.head, second);
+    Ok(())
+}

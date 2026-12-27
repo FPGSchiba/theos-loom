@@ -65,7 +65,7 @@ pub(super) async fn fetch_and_reset(
         FETCH_LIMIT,
     )
     .await?;
-    let target = format!("origin/{branch}");
+    let target = format!("refs/remotes/origin/{branch}");
     run(Some(clone), &pinned(&["reset", "--hard", &target])).await?;
     Ok(())
 }

@@ -138,7 +138,10 @@ impl RepoView for CloneView<'_> {
     }
 
     fn base(&self) -> Result<Option<String>, CheckError> {
-        let found = git::run(&self.dir, &["merge-base", "HEAD", "origin/HEAD"])?;
+        let found = git::run(
+            &self.dir,
+            &["merge-base", "HEAD", "refs/remotes/origin/HEAD"],
+        )?;
         let base = found.stdout.trim().to_owned();
         Ok((found.ok && !base.is_empty()).then_some(base))
     }

@@ -1024,3 +1024,36 @@ async fn a_listener_that_cannot_reconnect_is_retried_after_the_interval() -> Tes
     f.db.drop_db().await?;
     Ok(())
 }
+
+// AC: TU-02.3
+#[tokio::test]
+async fn tags_named_as_the_branch_do_not_disturb_the_sync() -> TestResult {
+    let f = fixture().await?;
+    let old = f.world.head()?;
+    for tag in [BRANCH.to_owned(), format!("origin/{BRANCH}")] {
+        git(&f.world.jann, &["tag", &tag, &old])?;
+        let whole = format!("refs/tags/{tag}");
+        git(&f.world.jann, &["push", "-q", "origin", &whole])?;
+    }
+    let later = "docs/later.md";
+    git(&f.world.jann, &["checkout", "-q", "--detach"])?;
+    std::fs::create_dir_all(f.world.jann.join("docs"))?;
+    std::fs::write(f.world.jann.join(later), "later\n")?;
+    git(&f.world.jann, &["add", "-A"])?;
+    git(&f.world.jann, &["commit", "-q", "-m", "docs: later"])?;
+    let to = format!("HEAD:refs/heads/{BRANCH}");
+    git(&f.world.jann, &["push", "-q", "origin", &to])?;
+    two_moves(&f.store).await?;
+
+    let flushed = f.sync.flush().await?;
+
+    assert!(
+        matches!(flushed, FlushOutcome::Committed { .. }),
+        "{flushed:?}"
+    );
+    let branch = format!("refs/heads/{BRANCH}");
+    let shown = git(&f.world.remote, &["show", &format!("{branch}:{later}")])?;
+    assert_eq!(shown, "later");
+    f.db.drop_db().await?;
+    Ok(())
+}

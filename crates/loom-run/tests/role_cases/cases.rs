@@ -884,3 +884,19 @@ fn slicer_is_judged_only_by_the_errors_it_brings() -> TestResult {
     );
     Ok(())
 }
+
+// A tag named as the seed's ref is no seed: what the slicer added would not count as new.
+// AC: TU-04.2
+#[test]
+fn slicer_s_new_stories_are_told_from_the_seed_and_not_from_a_tag_of_its_name() -> TestResult {
+    let dir = planning_copy()?;
+    commit_all(dir.path())?;
+    git(dir.path(), &["tag", "origin/HEAD"])?;
+    let got = failures(&slicer_brief(dir.path()), Path::new("."))?;
+    assert!(
+        got.iter()
+            .any(|f| f.contains("story-new-a.md") && f.contains("no key")),
+        "{got:?}"
+    );
+    Ok(())
+}

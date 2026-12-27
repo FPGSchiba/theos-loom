@@ -100,7 +100,8 @@ pub async fn build_audit_input<'a>(
     plan: Option<PlanContext<'a>>,
     secret_scan: SecretScan,
 ) -> Result<AuditInput<'a>, GateError> {
-    let commit = checkout.resolve(branch).await?;
+    // The branch, never a tag of its name.
+    let commit = checkout.resolve(&format!("refs/heads/{branch}")).await?;
     let files = checkout.files(&commit).await?;
     let loom = read_loom_files(checkout, &commit).await?;
     let github = github.repo_facts(repo, branch, &commit).await?;

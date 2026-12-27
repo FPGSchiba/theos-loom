@@ -76,8 +76,9 @@ fn git(clone: &Path, envs: &[(&str, &Path)], args: &[&str]) -> Result<String> {
 
 /// Makes the capture of the clone at `clone`.
 fn capture(args: &CaptureArgs, clone: &Path) -> Result<Manifest> {
-    let branch =
-        git(clone, &[], &["symbolic-ref", "--short", "HEAD"]).context("HEAD is not on a branch")?;
+    // The whole name: git shortens it to `heads/<name>` when a tag has the branch's.
+    let branch = git(clone, &[], &["symbolic-ref", "HEAD"]).context("HEAD is not on a branch")?;
+    let branch = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
     if branch != args.branch {
         bail!("HEAD is on `{branch}`, not on `{}`", args.branch);
     }

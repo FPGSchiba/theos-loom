@@ -53,7 +53,7 @@ pub(super) async fn fetch(auth: &GitAuth, clone: &Path, remote: &str) -> Result<
 
 /// `git reset --hard <remote>/<branch>`: the clone is Loom's own, so nothing is lost.
 pub(super) async fn reset_hard(clone: &Path, remote: &str, branch: &str) -> Result<(), GitError> {
-    let target = format!("{remote}/{branch}");
+    let target = format!("refs/remotes/{remote}/{branch}");
     run_str(Some(clone), &["reset", "--hard", &target]).await?;
     Ok(())
 }
@@ -179,7 +179,7 @@ pub(super) async fn last_state_commit(
     remote: &str,
     branch: &str,
 ) -> Result<Option<SystemTime>, GitError> {
-    let target = format!("{remote}/{branch}");
+    let target = format!("refs/remotes/{remote}/{branch}");
     let out = run_str(
         Some(clone),
         &["log", "-1", "--format=%at", &target, "--", STATE_DIR],
@@ -229,7 +229,7 @@ pub(super) async fn push(
     remote: &str,
     branch: &str,
 ) -> Result<(), AuthError> {
-    let refspec = format!("HEAD:{branch}");
+    let refspec = format!("HEAD:refs/heads/{branch}");
     auth.network(
         Some(clone),
         &pinned(&["push", remote, &refspec]),

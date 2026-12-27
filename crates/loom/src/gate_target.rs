@@ -109,9 +109,11 @@ pub async fn default_branch(target: &Target, checkout: &Checkout) -> Result<Stri
     if let Some(branch) = &target.branch {
         return Ok(branch.clone());
     }
-    loom_run::git::run_str(Some(checkout.path()), &["symbolic-ref", "--short", "HEAD"])
+    // The whole name: git shortens it to `heads/<name>` when a tag has the branch's.
+    let head = loom_run::git::run_str(Some(checkout.path()), &["symbolic-ref", "HEAD"])
         .await
-        .context("cannot tell the default branch from the clone's HEAD")
+        .context("cannot tell the default branch from the clone's HEAD")?;
+    Ok(head.strip_prefix("refs/heads/").unwrap_or(&head).to_owned())
 }
 
 /// The project id of `plan`, from its `loom.toml`; `None` when that is not readable.

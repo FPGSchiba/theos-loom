@@ -64,6 +64,10 @@ impl UnstartedClone {
     /// Makes the clone `work` inside the run directory `run_dir`: a `git clone --local
     /// --no-hardlinks` of `mirror`, past the guard. The caller holds the mirror's lock.
     ///
+    /// Without tags, now and in the clone's later fetches: a worker can push one, and a tag named
+    /// `origin/main` or as a story's branch would make the names of the setup, and the worker's own,
+    /// ambiguous in every later run.
+    ///
     /// # Errors
     /// [`GitError`] when git cannot start or fails.
     pub(crate) async fn clone_from(
@@ -76,6 +80,7 @@ impl UnstartedClone {
             "--local".as_ref(),
             // Copy the objects: hard links would let a run rewrite the shared mirror (decision 0026).
             "--no-hardlinks".as_ref(),
+            "--no-tags".as_ref(),
             "--quiet".as_ref(),
             "--".as_ref(),
             mirror.as_os_str(),

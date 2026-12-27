@@ -211,7 +211,7 @@ impl Remote {
         expected: &str,
     ) -> Result<(), StepError> {
         guard(url)?;
-        let lease = format!("--force-with-lease={branch}:{expected}");
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{expected}");
         let spec = format!("{}:refs/heads/{branch}", to.unwrap_or_default());
         self.git_in(repo, &["push", "-q", &lease, url, &spec])
             .await

@@ -246,16 +246,15 @@ async fn clone_for_run(
         .git(&["rev-parse", "--verify", "--quiet", &origin_branch])
         .await
         .is_ok();
-    if exists {
-        clone
-            .git(&["switch", "--quiet", &spec.story_branch])
-            .await?;
+    // By whole names: a branch may be named like another's short name.
+    let start = if exists {
+        origin_branch
     } else {
-        let start = format!("origin/{}", spec.default_branch);
-        clone
-            .git(&["switch", "--quiet", "-c", &spec.story_branch, &start])
-            .await?;
-    }
+        format!("refs/remotes/origin/{}", spec.default_branch)
+    };
+    clone
+        .git(&["switch", "--quiet", "-C", &spec.story_branch, &start])
+        .await?;
     clone
         .git(&["remote", "set-url", "origin", &spec.repo_url])
         .await?;

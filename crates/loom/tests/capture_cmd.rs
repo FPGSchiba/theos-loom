@@ -309,3 +309,14 @@ fn a_base_that_looks_like_an_option_is_a_rev_that_is_not_there() -> TestResult {
     assert!(err.contains("the base commit is not in the clone"), "{err}");
     Ok(())
 }
+
+// Git shortens a branch's name to `heads/<name>` when a tag has the same: the branch is told by its
+// whole name.
+// AC: TU-05.1
+#[test]
+fn a_tag_named_as_the_branch_does_not_hide_that_head_is_on_it() -> TestResult {
+    let f = fixture()?;
+    git_in(&f.clone, &["tag", "story", &f.base])?;
+    succeeded(&capture(&f, &[])?);
+    Ok(())
+}

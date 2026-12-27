@@ -549,3 +549,43 @@ async fn the_mirror_refuses_a_corrupt_object() {
         "{why}"
     );
 }
+
+// Whoever may push to the repository may push tags too, a worker among them. A tag that is named as
+// a branch is for git must not keep every later run from starting.
+// AC: TU-03.1
+#[tokio::test]
+async fn tags_named_as_loom_s_branches_do_not_keep_a_run_from_starting() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, &[("a.txt", "a")]);
+    let old = git(&repo, &["rev-parse", "HEAD"]);
+    commit_files(&repo, &[("b.txt", "b")], "later");
+    git(&repo, &["branch", "story/ED-1"]);
+    for tag in [
+        "origin/main",
+        "main",
+        "origin/story/ED-1",
+        "story/ED-1",
+        "story/ED-2",
+    ] {
+        git(&repo, &["tag", tag, &old]);
+    }
+    let config = config(&tmp.path().join("data"));
+
+    for branch in ["story/ED-1", "story/ED-2"] {
+        let spec = spec(&repo, branch, kit_ref(&repo, "v1"));
+        let ws = Workspace::prepare(&config, RunId::new(), &spec, &GitAuth::ambient())
+            .await
+            .expect("prepare");
+        assert_eq!(
+            git(ws.path(), &["symbolic-ref", "HEAD"]),
+            format!("refs/heads/{branch}")
+        );
+        assert_eq!(
+            git(ws.path(), &["rev-parse", "HEAD"]),
+            git(&repo, &["rev-parse", "refs/heads/main"]),
+            "{branch}"
+        );
+        assert_eq!(git(ws.path(), &["tag"]), "", "a run gets no tags");
+    }
+}

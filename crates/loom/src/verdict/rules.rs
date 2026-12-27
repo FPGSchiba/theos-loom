@@ -96,7 +96,7 @@ pub(super) async fn findings(
         .ok_or(CheckError::MissingField { field: "story" })?;
     let mut found = Vec::new();
     let base = match &repo.base {
-        Base::OfThePullRequest => format!("origin/{}", pr.base),
+        Base::OfThePullRequest => format!("refs/remotes/origin/{}", pr.base),
         Base::Fixed { branch, reference } => {
             if pr.base != *branch {
                 found.push(Finding::new(

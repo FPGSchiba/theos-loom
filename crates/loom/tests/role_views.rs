@@ -73,7 +73,7 @@ struct Captured {
 /// The base is the clone's seed (`merge-base HEAD origin/HEAD`) or else its first commit.
 fn capture(dir: &Path, caps: ViewCaps) -> Captured {
     let branch = git(dir, &["symbolic-ref", "--short", "HEAD"]);
-    let base = git_try(dir, &["merge-base", "HEAD", "origin/HEAD"])
+    let base = git_try(dir, &["merge-base", "HEAD", "refs/remotes/origin/HEAD"])
         .or_else(|| git_try(dir, &["rev-list", "--max-parents=0", "HEAD"]))
         .and_then(|shas| shas.lines().next().map(str::to_owned))
         .expect("a base commit");
