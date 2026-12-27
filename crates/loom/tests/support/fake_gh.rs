@@ -29,6 +29,7 @@
 //!   the command ran in (the worker's own `gh` in its clone).
 //! - When the file `<FAKE_GH_STATE>.fail-views` holds a number `n` > 0, `pr view` counts it down
 //!   and fails, as GitHub does for a while.
+//! - `FAKE_GH_HANG=1` makes every command wait for ten minutes, as behind a host that never answers.
 //! - `FAKE_GH_FAIL=1` makes every command exit 1 after printing `fake gh failure` and the value of
 //!   `GH_TOKEN` to stderr (to prove the caller scrubs it).
 
@@ -44,6 +45,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stdin = given(&args);
     record(&args, stdin.as_deref());
+    if std::env::var("FAKE_GH_HANG").is_ok_and(|v| v == "1") {
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    }
     if std::env::var("FAKE_GH_FAIL").is_ok_and(|v| v == "1") {
         let token = std::env::var("GH_TOKEN").unwrap_or_default();
         return fail(&format!("fake gh failure {token}"));

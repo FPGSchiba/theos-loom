@@ -22,6 +22,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use loom_core::decider::BoxFuture;
 use loom_run::check::{CheckError, PR_JSON_FIELDS, PrView as PrFacts};
@@ -58,6 +59,14 @@ pub enum GithubError {
         /// What it said on stderr, without the token.
         stderr: String,
     },
+    /// `gh` did not end within its time limit and was killed.
+    #[error("`{command}` did not end within {limit:?}")]
+    TimedOut {
+        /// The command, such as `gh pr view`.
+        command: String,
+        /// The limit it ran into.
+        limit: Duration,
+    },
     /// `gh` succeeded but printed something else than was asked for.
     #[error("`{command}` printed something unreadable: {reason}")]
     Unreadable {
@@ -67,6 +76,9 @@ pub enum GithubError {
         reason: String,
     },
 }
+
+/// How long one `gh` call may take: a few requests of its own to GitHub, none of them big.
+const LIMIT: Duration = Duration::from_secs(120);
 
 type EnvSource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
@@ -78,6 +90,7 @@ pub struct Gh {
     env: BTreeMap<String, String>,
     source: EnvSource,
     home: PathBuf,
+    limit: Duration,
 }
 
 impl std::fmt::Debug for Gh {
@@ -101,6 +114,7 @@ impl Gh {
             env: BTreeMap::new(),
             source: Arc::new(|name| std::env::var(name).ok()),
             home: std::env::temp_dir().join("loom-gh"),
+            limit: LIMIT,
         }
     }
 
@@ -109,6 +123,13 @@ impl Gh {
     #[must_use]
     pub fn with_home(mut self, home: impl Into<PathBuf>) -> Self {
         self.home = home.into();
+        self
+    }
+
+    /// Lets one `gh` call take at most `limit` instead of two minutes.
+    #[must_use]
+    pub fn with_limit(mut self, limit: Duration) -> Self {
+        self.limit = limit;
         self
     }
 
@@ -361,7 +382,14 @@ impl Gh {
             cmd.env("SYSTEMROOT", root);
         }
         tracing::debug!(%command, "running gh");
-        let out = output(&mut cmd, text).await.map_err(spawn)?;
+        // On a time-out the call's future goes, and its process with it (`kill_on_drop`).
+        let Ok(out) = tokio::time::timeout(self.limit, output(&mut cmd, text)).await else {
+            return Err(GithubError::TimedOut {
+                command,
+                limit: self.limit,
+            });
+        };
+        let out = out.map_err(spawn)?;
         if !out.status.success() {
             return Err(GithubError::Failed {
                 command,

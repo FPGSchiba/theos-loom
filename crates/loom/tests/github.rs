@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use loom::github::{Gh, GithubError};
 use loom::verdict::BranchPrs;
@@ -387,4 +388,21 @@ async fn a_body_or_comment_longer_than_an_argument_may_be_arrives_whole() {
     assert_eq!(sent["body"], long);
     s.gh.close("o/r", 7, &long).await.expect("close");
     assert_eq!(s.calls()[2]["stdin"], long);
+}
+
+// A GitHub that never answers must not hold a step, and with it its item, for ever.
+#[tokio::test]
+async fn a_gh_that_does_not_end_is_killed_and_is_a_timeout() {
+    let s = Setup::new().with_env("FAKE_GH_HANG", "1");
+    let gh = s.gh.clone().with_limit(Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let err = tokio::time::timeout(Duration::from_secs(60), gh.view("o/r", 7))
+        .await
+        .expect("the call ends by its own limit")
+        .expect_err("no answer");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(
+        matches!(&err, GithubError::TimedOut { command, .. } if command == "gh pr view"),
+        "{err:?}"
+    );
 }
