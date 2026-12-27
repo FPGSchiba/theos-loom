@@ -353,19 +353,17 @@ impl Sandbox {
     /// pushes it. Returns the commit.
     pub fn jann_edits(&self, path: &str, edit: impl FnOnce(String) -> String) -> Res<String> {
         let remote = &self.l.rig.world.planning_remote;
-        let tmp = tempfile::tempdir()?;
-        let work = tmp.path().join("work");
-        let remote_text = remote.display().to_string();
-        let work_text = work.display().to_string();
-        git(
-            tmp.path(),
-            &["clone", "-q", "--branch", MAIN, &remote_text, &work_text],
-        )?;
-        let text = fs::read_to_string(work.join(path))?;
-        fs::write(work.join(path), edit(text))?;
-        git(&work, &["commit", "-q", "-am", "docs: Jann's edit"])?;
-        git(&work, &["push", "-q", "origin", MAIN])?;
-        git(&work, &["rev-parse", "HEAD"])
+        let text = Self::show(remote, MAIN, path)?;
+        commit_as_jann(remote, MAIN, &[(path, &edit(text))])
+    }
+
+    /// The head of pull request `number` is `head` now, as `gh` tells it after a push.
+    pub fn move_head(&self, number: u64, head: &str) -> Res<()> {
+        let path = self.gh_state();
+        let mut state: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        state[number.to_string()]["headRefOid"] = json!(head);
+        fs::write(path, state.to_string())?;
+        Ok(())
     }
 
     /// The text of `path` on `branch` of the bare repository `remote`.
@@ -382,6 +380,22 @@ impl Sandbox {
     pub async fn finish(self) -> Res<()> {
         self.l.finish().await
     }
+}
+
+/// Commits `files` (path, text) on `branch` of the bare repository `remote`, as Jann's push would;
+/// returns the commit.
+pub fn commit_as_jann(remote: &Path, branch: &str, files: &[(&str, &str)]) -> Res<String> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("work");
+    let (from, to) = (remote.display().to_string(), work.display().to_string());
+    git(tmp.path(), &["clone", "-q", "--branch", branch, &from, &to])?;
+    for (path, text) in files {
+        fs::write(work.join(path), text)?;
+    }
+    git(&work, &["add", "-A"])?;
+    git(&work, &["commit", "-q", "-m", "docs: Jann's edit"])?;
+    git(&work, &["push", "-q", "origin", branch])?;
+    git(&work, &["rev-parse", "HEAD"])
 }
 
 /// Merges pull request `number` on GitHub the way `how` says (`--squash`, `--merge`, `--rebase`): the

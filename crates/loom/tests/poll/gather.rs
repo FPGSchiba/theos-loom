@@ -677,6 +677,7 @@ async fn the_intake_verdict_counts_for_the_content_it_judged() -> TestResult {
             ItemKind::Story,
             "SH-5",
             &hash_of(&poll, "SH-5"),
+            &poll.head,
             &accepted,
         )
         .await?;
@@ -687,6 +688,7 @@ async fn the_intake_verdict_counts_for_the_content_it_judged() -> TestResult {
             ItemKind::Story,
             "SH-2",
             &hash_of(&poll, "SH-2"),
+            &poll.head,
             &accepted,
         )
         .await?;
@@ -697,6 +699,7 @@ async fn the_intake_verdict_counts_for_the_content_it_judged() -> TestResult {
             ItemKind::Epic,
             "SH-1",
             &hash_of(&poll, "SH-1"),
+            &poll.head,
             &IntakeVerdict::Accepted,
         )
         .await?;
@@ -714,6 +717,7 @@ async fn the_intake_verdict_counts_for_the_content_it_judged() -> TestResult {
             ItemKind::Epic,
             "SH-1",
             &hash_of(&poll, "SH-1"),
+            &poll.head,
             &IntakeVerdict::Accepted,
         )
         .await?;

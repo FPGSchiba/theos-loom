@@ -2,8 +2,9 @@
 //!
 //! It is on when a file named `<FAKE_GH_STATE>.remote` exists (any content). Then `pr create`,
 //! `pr merge`, `pr close` and `pr edit` keep their facts in the state file, in the form
-//! `pr view` prints, and `pr merge --squash` squashes the head branch onto the base branch of the
-//! pull request's remote and pushes it, as GitHub does. The remote is the one `--repo` names under
+//! `pr view` prints, and `pr merge` brings the head branch to the base branch of the pull
+//! request's remote and pushes it, as GitHub does: as one commit (`--squash`), with a merge commit
+//! (`--merge`) or as a copy of each commit (`--rebase`). The remote is the one `--repo` names under
 //! `FAKE_GH_REMOTES`, else the `origin` of the directory `pr create` ran in. Without the file the
 //! fake only records and serves (see `fake_gh.rs`).
 
@@ -141,8 +142,8 @@ fn change(
     save(state_file, &state)
 }
 
-/// Squashes the head branch onto the base branch of the pull request's remote.
-fn merge(_: &[String], pr: &mut Value) -> Result<(), String> {
+/// Brings the head branch to the base branch of the pull request's remote, the way `args` say.
+fn merge(args: &[String], pr: &mut Value) -> Result<(), String> {
     let remote = pr["remote"].as_str().ok_or("no remote")?.to_owned();
     let (head, base) = (
         pr["headRefName"].as_str().ok_or("no head")?.to_owned(),
@@ -154,13 +155,27 @@ fn merge(_: &[String], pr: &mut Value) -> Result<(), String> {
     let done = (|| {
         git(&tmp, &["clone", "-q", "--branch", &base, &remote, "."])?;
         git(&tmp, &["fetch", "-q", "origin", &head])?;
-        git(&tmp, &["merge", "--squash", "FETCH_HEAD"])?;
         let message = format!(
             "{} (#{})",
             pr["title"].as_str().unwrap_or_default(),
             pr["number"]
         );
-        git(&tmp, &["commit", "-q", "-m", &message])?;
+        if args.iter().any(|a| a == "--rebase") {
+            // GitHub makes a new commit of each, also when the base has not moved.
+            git(&tmp, &["checkout", "-q", "--detach", "FETCH_HEAD"])?;
+            git(
+                &tmp,
+                &["rebase", "-q", "--force-rebase", &format!("origin/{base}")],
+            )?;
+        } else if args.iter().any(|a| a == "--merge") {
+            git(
+                &tmp,
+                &["merge", "-q", "--no-ff", "-m", &message, "FETCH_HEAD"],
+            )?;
+        } else {
+            git(&tmp, &["merge", "--squash", "FETCH_HEAD"])?;
+            git(&tmp, &["commit", "-q", "-m", &message])?;
+        }
         git(&tmp, &["push", "-q", "origin", &format!("HEAD:{base}")])?;
         git(&tmp, &["rev-parse", "HEAD"])
     })();

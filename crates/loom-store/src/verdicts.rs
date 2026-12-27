@@ -14,6 +14,9 @@ use crate::StoreError;
 pub struct StoredIntake {
     /// The verdict.
     pub verdict: IntakeVerdict,
+    /// The planning repo's commit whose content it judged; `None` for a verdict stored before Loom
+    /// kept it.
+    pub commit: Option<String>,
     /// When it was recorded.
     pub at: OffsetDateTime,
 }
@@ -24,7 +27,7 @@ pub struct StoredSlicing {
     /// The verdict.
     pub verdict: SlicingVerdict,
     /// The commits recorded for the pull request's merge, in the order they were recorded: Loom
-    /// records the head first and the merge commit after (see
+    /// records the pull request's own first and the merge commit last (see
     /// [`VerdictStore::record_slicing_merge`]).
     pub commits: Vec<String>,
     /// When the verdict was recorded.
@@ -53,8 +56,8 @@ impl VerdictStore {
         Self { pool }
     }
 
-    /// Records the intake verdict on the content `content_hash` of an item, replacing an earlier
-    /// verdict on the same content.
+    /// Records the intake verdict on the content `content_hash` of an item, as the planning repo had
+    /// it at `commit`, replacing an earlier verdict on the same content.
     ///
     /// # Errors
     /// Database errors.
@@ -64,18 +67,21 @@ impl VerdictStore {
         kind: ItemKind,
         key: &str,
         content_hash: &str,
+        commit: &str,
         verdict: &IntakeVerdict,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "insert into intake_verdicts (project, kind, key, content_hash, verdict) \
-             values ($1, $2, $3, $4, $5) \
+            "insert into intake_verdicts (project, kind, key, content_hash, commit_sha, verdict) \
+             values ($1, $2, $3, $4, $5, $6) \
              on conflict (project, kind, key, content_hash) \
-             do update set verdict = excluded.verdict, at = now()",
+             do update set verdict = excluded.verdict, commit_sha = excluded.commit_sha, \
+             at = now()",
         )
         .bind(project)
         .bind(kind.to_string())
         .bind(key)
         .bind(content_hash)
+        .bind(commit)
         .bind(Json(verdict))
         .execute(&self.pool)
         .await?;
@@ -93,8 +99,8 @@ impl VerdictStore {
         key: &str,
         content_hash: &str,
     ) -> Result<Option<StoredIntake>, StoreError> {
-        let row: Option<(Json<IntakeVerdict>, OffsetDateTime)> = sqlx::query_as(
-            "select verdict, at from intake_verdicts \
+        let row: Option<(Json<IntakeVerdict>, Option<String>, OffsetDateTime)> = sqlx::query_as(
+            "select verdict, commit_sha, at from intake_verdicts \
              where project = $1 and kind = $2 and key = $3 and content_hash = $4",
         )
         .bind(project)
@@ -103,8 +109,9 @@ impl VerdictStore {
         .bind(content_hash)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(verdict, at)| StoredIntake {
+        Ok(row.map(|(verdict, commit, at)| StoredIntake {
             verdict: verdict.0,
+            commit,
             at,
         }))
     }
@@ -157,8 +164,8 @@ impl VerdictStore {
     }
 
     /// Records a commit of the merge of slicing pull request `number` of `repo`: the poller does
-    /// not take the stories it brings as a change by Jann (R-q). A merge can leave more than one
-    /// such commit (its merge commit and its head, Ruling 11): each call adds one, in order.
+    /// not take the stories it brings as a change by Jann (R-q). A merge leaves more than one
+    /// such commit (the pull request's own and what the merge made, Ruling 11): each call adds one, in order.
     ///
     /// # Errors
     /// [`StoreError::Corrupt`] when the pull request has no verdict (Loom merges only after its

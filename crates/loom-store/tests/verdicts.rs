@@ -22,7 +22,7 @@ async fn an_intake_verdict_belongs_to_the_content_it_judged() {
         questions: vec!["which currency?".into()],
     };
     store
-        .record_intake(PROJECT, ItemKind::Epic, "E-1", "h1", &questions)
+        .record_intake(PROJECT, ItemKind::Epic, "E-1", "h1", "c1", &questions)
         .await
         .unwrap();
     let got = store
@@ -31,6 +31,7 @@ async fn an_intake_verdict_belongs_to_the_content_it_judged() {
         .unwrap()
         .unwrap();
     assert_eq!(got.verdict, questions);
+    assert_eq!(got.commit.as_deref(), Some("c1"));
     // Other content, other kind, other key, other project: no verdict.
     for (kind, key, hash) in [
         (ItemKind::Epic, "E-1", "h2"),
@@ -59,6 +60,7 @@ async fn recording_again_replaces_the_verdict_and_renews_its_time() {
             ItemKind::Story,
             "S-1",
             "h",
+            "c1",
             &IntakeVerdict::Escalated {
                 reason: "unclear".into(),
             },
@@ -76,6 +78,7 @@ async fn recording_again_replaces_the_verdict_and_renews_its_time() {
             ItemKind::Story,
             "S-1",
             "h",
+            "c2",
             &IntakeVerdict::AcceptedWithNotes {
                 notes: "mind the cart".into(),
             },
@@ -93,6 +96,7 @@ async fn recording_again_replaces_the_verdict_and_renews_its_time() {
             notes: "mind the cart".into()
         }
     );
+    assert_eq!(second.commit.as_deref(), Some("c2"));
     assert!(second.at >= first.at);
     db.drop_db().await.unwrap();
 }

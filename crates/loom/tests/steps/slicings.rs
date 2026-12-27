@@ -3,7 +3,7 @@
 //! the `steps` test binary.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use loom_core::decider::{
@@ -14,8 +14,8 @@ use loom_core::kit::{AskDecider, DeciderReply};
 use loom_core::state::{ItemKind, ItemRef};
 
 use crate::sandbox::{
-    BACKLOG, BACKLOG_FILE, BARE_EPIC, PROJECT, REVIEW, Sandbox, WITH_STORY, WITHOUT_STORIES,
-    fixture, merge_as_jann,
+    BACKLOG, BACKLOG_FILE, BARE_EPIC, PROJECT, REVIEW, REVIEW_EPIC, Sandbox, WITH_STORY,
+    WITHOUT_STORIES, commit_as_jann, fixture, merge_as_jann,
 };
 use crate::support::stand_in::StandIn;
 use crate::world::Res;
@@ -154,13 +154,27 @@ async fn a_slicing_goes_through_a_planning_repo_that_had_an_error_before() -> Re
     sb.finish().await
 }
 
-/// Returns every slicing, and merges its pull request first: Jann is faster than the decider.
-struct MergedMeanwhile {
-    inner: StandIn,
-    gh_state: std::sync::OnceLock<std::path::PathBuf>,
+/// What happens in the planning repo while the decider decides; it happens once.
+type Meanwhile = Mutex<Option<Box<dyn FnOnce() -> Result<(), String> + Send>>>;
+
+fn now(meanwhile: &Meanwhile) -> Result<(), DeciderError> {
+    let what = meanwhile
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    what.map_or(Ok(()), |f| f()).map_err(DeciderError::Failed)
 }
 
-impl Decider for MergedMeanwhile {
+/// The stand-in, with somebody at work while it decides, and with the verdict on a slicing given.
+#[derive(Default)]
+struct Busy {
+    inner: StandIn,
+    during_intake: Meanwhile,
+    during_review: Meanwhile,
+    slicing: Option<SlicingVerdict>,
+}
+
+impl Decider for Busy {
     fn answer<'a>(
         &'a self,
         ask: &'a AskDecider,
@@ -181,18 +195,14 @@ impl Decider for MergedMeanwhile {
     fn review_slicing<'a>(
         &'a self,
         pr: &'a SlicingPr,
-        _: &'a DeciderContext,
+        ctx: &'a DeciderContext,
     ) -> BoxFuture<'a, Result<SlicingVerdict, DeciderError>> {
         Box::pin(async move {
-            let state = self
-                .gh_state
-                .get()
-                .ok_or_else(|| DeciderError::Unavailable("not ready".into()))?;
-            merge_as_jann(state, pr.number, "--squash")
-                .map_err(|e| DeciderError::Failed(e.to_string()))?;
-            Ok(SlicingVerdict::Returned {
-                reasons: vec!["too coarse".into()],
-            })
+            now(&self.during_review)?;
+            match &self.slicing {
+                Some(verdict) => Ok(verdict.clone()),
+                None => self.inner.review_slicing(pr, ctx).await,
+            }
         })
     }
 
@@ -201,7 +211,10 @@ impl Decider for MergedMeanwhile {
         epic: &'a ItemRef,
         ctx: &'a DeciderContext,
     ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
-        self.inner.intake_epic(epic, ctx)
+        Box::pin(async move {
+            now(&self.during_intake)?;
+            self.inner.intake_epic(epic, ctx).await
+        })
     }
 
     fn intake_story<'a>(
@@ -213,20 +226,30 @@ impl Decider for MergedMeanwhile {
     }
 }
 
+/// How many times the epic was taken in.
+async fn intakes(sb: &Sandbox, epic: &ItemRef) -> Res<usize> {
+    let state = &sb.l.deps.stores.state;
+    let events = state.events(PROJECT, epic.kind, &epic.key).await?;
+    Ok(events.iter().filter(|e| e.to.name() == "intake").count())
+}
+
 // The pull request is merged when the decider returns it: its stories are in the planning repo, so
 // the epic goes on with them instead of being sliced a second time.
 // AC: TU-05.6
 #[tokio::test]
 async fn a_slicing_jann_merged_while_the_decider_returned_it_is_not_sliced_again() -> Res<()> {
-    let decider = Arc::new(MergedMeanwhile {
-        inner: StandIn::default(),
-        gh_state: std::sync::OnceLock::new(),
+    let decider = Arc::new(Busy {
+        slicing: Some(SlicingVerdict::Returned {
+            reasons: vec!["too coarse".into()],
+        }),
+        ..Busy::default()
     });
     let sb = Sandbox::deciding(&ONLY_THE_BARE_EPIC, decider.clone()).await?;
-    decider
-        .gh_state
-        .set(sb.gh_state())
-        .map_err(|_| "set twice")?;
+    let gh_state = sb.gh_state();
+    // The first pull request of a sandbox has the number 1.
+    *decider.during_review.lock().map_err(|e| e.to_string())? = Some(Box::new(move || {
+        merge_as_jann(&gh_state, 1, "--squash").map_err(|e| e.to_string())
+    }));
     let epic = Sandbox::epic(BARE_EPIC, "sandbox");
 
     sb.drive_until("the epic active", async |s| {
@@ -270,5 +293,70 @@ async fn a_slicer_does_not_start_over_a_slicing_that_was_merged_since() -> Res<(
 
     assert_eq!(sb.l.runs(&epic).await?.len(), 1, "no second slicer run");
     assert_eq!(prs(&sb, &epic).await?.len(), 1);
+    sb.finish().await
+}
+
+// Whichever way Jann merges a slicing, every commit it leaves on the branch is the slicing's.
+// AC: TU-05.6
+#[tokio::test]
+async fn a_slicing_of_several_commits_is_no_change_by_jann_however_it_is_merged() -> Res<()> {
+    for how in ["--squash", "--merge", "--rebase"] {
+        let sb = Sandbox::new(&[WITH_STORY, WITHOUT_STORIES, BACKLOG_FILE]).await?;
+        let epic = Sandbox::epic(REVIEW_EPIC, "sandbox-review");
+        sb.drive_until("the slicing PR", async |s| {
+            Ok(!prs(s, &epic).await?.is_empty())
+        })
+        .await?;
+        let number = prs(&sb, &epic).await?[0].number;
+        // A second commit on the pull request, which brings the epic a story more.
+        let tickets = format!("{REVIEW}/initiative-review/tickets/epic-welcome/tickets");
+        let branch = format!("loom/slice-{REVIEW_EPIC}");
+        let remote = &sb.l.rig.world.planning_remote;
+        let story = Sandbox::show(remote, &branch, &format!("{tickets}/story-first.md"))?;
+        let third = story.replace("key: SR-2", "key: SR-9");
+        assert_ne!(third, story);
+        let path = format!("{tickets}/story-third.md");
+        let head = commit_as_jann(remote, &branch, &[(&path, &third)])?;
+        sb.move_head(number, &head)?;
+        merge_as_jann(&sb.gh_state(), number, how)?;
+
+        sb.drive_until("the epic active", async |s| {
+            Ok(s.l.state(&epic).await? == "active")
+        })
+        .await?;
+        sb.drive(3).await?;
+
+        assert_eq!(intakes(&sb, &epic).await?, 1, "{how}");
+        assert_eq!(keys_of(&sb, REVIEW_EPIC).await?.len(), 3, "{how}");
+        sb.finish().await?;
+    }
+    Ok(())
+}
+
+// Jann edits the epic while its intake is under way: the intake is asked again for the edit, which
+// is then no news any more when the slicing is merged.
+// AC: TU-05.6
+#[tokio::test]
+async fn an_edit_that_the_intake_judged_does_not_count_against_the_slicing_merge() -> Res<()> {
+    let decider = Arc::new(Busy::default());
+    let sb = Sandbox::deciding(&ONLY_THE_BARE_EPIC, decider.clone()).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+    let remote = sb.l.rig.world.planning_remote.clone();
+    let file = format!("{WITHOUT_STORIES}/epic-farewell.md");
+    let edited = format!("{}\nA clearer requirement.\n", fixture(&file)?);
+    *decider.during_intake.lock().map_err(|e| e.to_string())? = Some(Box::new(move || {
+        commit_as_jann(&remote, "main", &[(&file, &edited)])
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }));
+
+    sb.drive_until("the epic active", async |s| {
+        Ok(s.l.state(&epic).await? == "active")
+    })
+    .await?;
+    sb.drive(3).await?;
+
+    assert_eq!(intakes(&sb, &epic).await?, 1);
+    assert_eq!(sb.l.state(&epic).await?, "active");
     sb.finish().await
 }

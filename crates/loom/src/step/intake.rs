@@ -32,16 +32,18 @@ async fn content(deps: &StepDeps, item: &ItemRef) -> Result<(String, String), St
     Ok((poll.head.clone(), planned.hash.clone()))
 }
 
-/// Stores the verdict on the content `hash` and marks the content as seen.
+/// Stores the verdict on the content `hash`, read at the commit `head`, and marks the content as
+/// seen.
 async fn record(
     deps: &StepDeps,
     item: &ItemRef,
+    head: &str,
     hash: &str,
     verdict: &IntakeVerdict,
 ) -> Result<(), StepError> {
     deps.stores
         .verdicts
-        .record_intake(&item.project, item.kind, &item.key, hash, verdict)
+        .record_intake(&item.project, item.kind, &item.key, hash, head, verdict)
         .await?;
     deps.stores.seen.set(&item.project, &item.key, hash).await?;
     Ok(())
@@ -60,7 +62,7 @@ pub(super) async fn epic(deps: &StepDeps, epic: &ItemRef) -> Result<(), StepErro
         .state
         .current(&epic.project, epic.kind, &epic.key)
         .await?;
-    let commit = Some(head);
+    let commit = Some(head.clone());
     let cause = if seen.is_some() {
         Cause::EpicChanged { commit }
     } else {
@@ -68,7 +70,7 @@ pub(super) async fn epic(deps: &StepDeps, epic: &ItemRef) -> Result<(), StepErro
     };
     transition::apply(deps, epic, Target::Epic(EpicState::Intake), cause).await?;
     let verdict = deps.decider.intake_epic(epic, &context(deps, epic)).await?;
-    record(deps, epic, &hash, &verdict).await
+    record(deps, epic, &head, &hash, &verdict).await
 }
 
 /// Takes in a backlog story: asks the decider and records the verdict; the story has no state
@@ -77,10 +79,10 @@ pub(super) async fn epic(deps: &StepDeps, epic: &ItemRef) -> Result<(), StepErro
 /// # Errors
 /// [`StepError`] when the planning repo, the decider or a store fails; nothing is recorded then.
 pub(super) async fn story(deps: &StepDeps, story: &ItemRef) -> Result<(), StepError> {
-    let (_, hash) = content(deps, story).await?;
+    let (head, hash) = content(deps, story).await?;
     let verdict = deps
         .decider
         .intake_story(story, &context(deps, story))
         .await?;
-    record(deps, story, &hash, &verdict).await
+    record(deps, story, &head, &hash, &verdict).await
 }

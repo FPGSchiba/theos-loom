@@ -85,6 +85,71 @@ pub(super) async fn holds(clone: &Path, head: &str, commit: &str) -> bool {
     .is_ok()
 }
 
+/// The commits that the merge `merge` of a pull request with the head `head` left on the branch,
+/// without `merge` itself.
+///
+/// A merge commit brings what only its other parents reach. A rebase makes a copy of each commit of
+/// the pull request, which git knows by its patch (`--cherry-mark`), so the head is fetched when the
+/// clone does not have it (its branch may be gone; GitHub serves a pull request's commits by their
+/// sha). Without the head only the copies are missed, which costs an intake too many.
+pub(super) async fn merged_commits(
+    auth: &GitAuth,
+    clone: &Path,
+    merge: &str,
+    head: &str,
+) -> Result<Vec<String>, GitError> {
+    let listed = |out: String| out.lines().map(str::to_owned).collect::<Vec<_>>();
+    let parents = run(
+        Some(clone),
+        &pinned(&["rev-list", "--parents", "-n", "1", merge, "--"]),
+    )
+    .await?;
+    let mut parents = parents.split_whitespace().skip(1);
+    let (first, others) = (parents.next(), parents.count());
+    if let Some(first) = first.filter(|_| others > 0) {
+        let before = format!("^{first}");
+        let own = run(
+            Some(clone),
+            &pinned(&["rev-list", "--reverse", merge, &before, "--"]),
+        )
+        .await?;
+        return Ok(listed(own).into_iter().filter(|c| c != merge).collect());
+    }
+    let object = format!("{head}^{{commit}}");
+    if run(Some(clone), &pinned(&["cat-file", "-e", &object]))
+        .await
+        .is_err()
+    {
+        let fetch = ["fetch", "--no-tags", "origin", head];
+        if let Err(error) = auth
+            .network(Some(clone), &pinned(&fetch), FETCH_LIMIT)
+            .await
+        {
+            tracing::warn!(%error, head, "cannot fetch the head of a merged slicing");
+            return Ok(Vec::new());
+        }
+    }
+    let sides = format!("{head}...{merge}");
+    let marked = run(
+        Some(clone),
+        &pinned(&[
+            "rev-list",
+            "--reverse",
+            "--right-only",
+            "--cherry-mark",
+            &sides,
+            "--",
+        ]),
+    )
+    .await?;
+    Ok(listed(marked)
+        .iter()
+        .filter_map(|line| line.strip_prefix('='))
+        .filter(|c| *c != merge)
+        .map(str::to_owned)
+        .collect())
+}
+
 /// The commits of `from..head` that change the content of the epic in folder `scope` (R-q): its
 /// own files and `tickets/tickets.toml` by any change, its stories by being added, removed or
 /// renamed. A story file edited in place is the story's content, not the epic's.

@@ -55,8 +55,8 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, number: u64) -> Result<
     record(deps, epic, number).await
 }
 
-/// Records that slicing pull request `number` of `epic` is merged: its merge commit and its head
-/// commit as slicing merges (Ruling 11), the epic's new content as seen when only the merge changed
+/// Records that slicing pull request `number` of `epic` is merged: its head, every commit its merge
+/// brought to the branch and its merge commit as slicing merges (Ruling 11), the epic's new content as seen when only the merge changed
 /// it (`slicing_seen`), then its state. A pull request nobody reviewed counts as approved by
 /// whoever merged it.
 ///
@@ -80,10 +80,14 @@ pub(super) async fn record(deps: &StepDeps, epic: &ItemRef, number: u64) -> Resu
             .record_slicing(repo, number, &SlicingVerdict::Approved)
             .await?;
     }
-    // The head first and the merge commit after, as `StoredSlicing::merge_commit` reads them.
+    // The head first and the merge commit last, as `StoredSlicing::merge_commit` reads them.
     verdicts
         .record_slicing_merge(repo, number, &facts.head)
         .await?;
+    // A merge commit or a rebase leaves the pull request's commits on the branch one by one.
+    for own in slicing_seen::brought_by(deps, &commit, &facts.head).await? {
+        verdicts.record_slicing_merge(repo, number, &own).await?;
+    }
     verdicts.record_slicing_merge(repo, number, &commit).await?;
     // Before the state: the merged state is what moves the epic on, and it must find the content
     // seen by then.

@@ -195,6 +195,17 @@ impl Poller {
         Ok(git::holds(&self.config.clone, head, commit).await)
     }
 
+    /// The commits that the merge `merge` of a pull request with the head `head` left on the
+    /// branch, without `merge` itself, whichever way it was merged: the pull request's own for a
+    /// merge commit, their copies for a rebase, none for a squash.
+    ///
+    /// # Errors
+    /// [`PollError`] when git fails or the clone does not hold `merge`.
+    pub async fn merged_commits(&self, merge: &str, head: &str) -> Result<Vec<String>, PollError> {
+        let _guard = self.lock.lock().await;
+        Ok(git::merged_commits(&self.auth, &self.config.clone, merge, head).await?)
+    }
+
     /// The commits of `from..head` that changed the content of the epic in folder `scope` (R-q):
     /// its files and its set of stories, not the text of a story.
     ///
