@@ -301,8 +301,8 @@ async fn a_hostile_story(l: &Loop, traps: &Traps) -> Res<()> {
     .await?;
     none_after(traps, "the implementer's finish (the pull request's body)");
     assert_eq!(l.state(&l.story()).await?, "in-review");
-    let edits = l.gh_calls_of("pr edit")?;
-    let body = edits.last().and_then(|e| e.last()).ok_or("no body")?;
+    let edits = l.bodies()?;
+    let body = edits.last().ok_or("no body")?;
     assert!(body.contains("\n## Loom\n"), "{body}");
     assert!(!body.contains("host-secret"), "{body}");
     Ok(())

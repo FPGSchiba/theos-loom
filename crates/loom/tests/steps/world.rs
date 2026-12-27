@@ -330,6 +330,37 @@ impl Loop {
             .collect())
     }
 
+    /// The bodies Loom gave pull requests, in order (`gh api --method PATCH .../pulls/<n>`).
+    pub fn bodies(&self) -> Res<Vec<String>> {
+        let mut bodies = Vec::new();
+        for text in self.gh_stdin_of("api")? {
+            let fields: Value = serde_json::from_str(&text)?;
+            bodies.push(fields["body"].as_str().ok_or("no body")?.to_owned());
+        }
+        Ok(bodies)
+    }
+
+    /// The comments Loom made on pull requests, in order.
+    pub fn comments(&self) -> Res<Vec<String>> {
+        self.gh_stdin_of("pr comment")
+    }
+
+    /// What the calls of `command` got on their stdin.
+    fn gh_stdin_of(&self, command: &str) -> Res<Vec<String>> {
+        let log = fs::read_to_string(self.rig.world.file("gh-calls.jsonl")).unwrap_or_default();
+        let mut given = Vec::new();
+        for line in log.lines() {
+            let call: Value = serde_json::from_str(line)?;
+            let argv: Vec<String> = serde_json::from_value(call["argv"].clone())?;
+            if let Some(text) = call["stdin"].as_str()
+                && argv.join(" ").starts_with(command)
+            {
+                given.push(text.to_owned());
+            }
+        }
+        Ok(given)
+    }
+
     /// Drops the throwaway database.
     pub async fn finish(self) -> Res<()> {
         self.rig.finish().await

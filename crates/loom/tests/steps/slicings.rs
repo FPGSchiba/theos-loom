@@ -113,11 +113,8 @@ async fn a_slicing_whose_key_a_backlog_story_took_is_returned_and_sliced_again()
     .await?;
 
     assert_eq!(sb.gh_pr(first)?["state"], "CLOSED");
-    let closes = sb.l.gh_calls_of("pr close")?;
-    let comment = closes
-        .first()
-        .and_then(|call| call.last())
-        .ok_or("no comment")?;
+    let comments = sb.l.comments()?;
+    let comment = comments.first().ok_or("no comment")?;
     assert!(
         comment.contains(BACKLOG) && comment.contains("sliced again"),
         "{comment}"

@@ -398,8 +398,8 @@ async fn the_loom_section_says_when_there_were_no_decisions_and_no_clone_to_read
     )
     .await?;
 
-    let edits = l.gh_calls_of("pr edit")?;
-    let body = edits[0].last().ok_or("no body")?;
+    let edits = l.bodies()?;
+    let body = edits.first().ok_or("no body")?;
     assert!(
         body.contains(
             "- Subagent dispatches (reported by the worker, not checked by Loom): not available"
@@ -480,8 +480,8 @@ async fn a_worker_s_own_loom_heading_does_not_keep_loom_s_section_out() -> Res<(
     )
     .await?;
 
-    let edits = l.gh_calls_of("pr edit")?;
-    let body = edits.last().and_then(|e| e.last()).ok_or("no body")?;
+    let edits = l.bodies()?;
+    let body = edits.last().ok_or("no body")?;
     assert!(body.contains("- Story: `SH-2`"), "{body}");
     assert!(body.contains(&format!("run={run}")), "{body}");
     l.finish().await
@@ -516,8 +516,8 @@ async fn the_loom_section_counts_the_dispatches_that_were_denied() -> Res<()> {
     )
     .await?;
 
-    let edits = l.gh_calls_of("pr edit")?;
-    let body = edits[0].last().ok_or("no body")?;
+    let edits = l.bodies()?;
+    let body = edits.first().ok_or("no body")?;
     assert!(body.contains("task-reviewer 1 allowed, 1 denied"), "{body}");
     l.finish().await
 }

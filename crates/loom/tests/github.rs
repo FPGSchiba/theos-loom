@@ -74,6 +74,13 @@ impl Setup {
             .collect()
     }
 
+    /// What the last call got on its stdin.
+    fn last_stdin(&self) -> String {
+        let calls = self.calls();
+        let last = calls.last().expect("a recorded call");
+        last["stdin"].as_str().expect("stdin").to_owned()
+    }
+
     fn last_argv(&self) -> Vec<String> {
         let calls = self.calls();
         let last = calls.last().expect("a recorded call");
@@ -107,10 +114,11 @@ async fn create_returns_the_number() {
             "loom/slice-E1",
             "--title",
             "feat: slice",
-            "--body",
-            "body"
+            "--body-file",
+            "-"
         ]
     );
+    assert_eq!(s.last_stdin(), "body");
     let cwd = s.calls()[0]["cwd"].as_str().expect("cwd").to_owned();
     assert!(same_dir(&cwd, &home_of(s.dir.path())));
 }
@@ -133,11 +141,16 @@ async fn every_call_names_its_repo_runs_in_looms_folder_and_gets_a_cleared_envir
     s.gh.merge_squash("o/r", 7, "abc123").await.expect("merge");
     let home = home_of(s.dir.path());
     let calls = s.calls();
-    assert_eq!(calls.len(), 7);
+    // Closing says why first, in a call of its own.
+    assert_eq!(calls.len(), 8);
     for call in calls {
         let argv: Vec<String> = serde_json::from_value(call["argv"].clone()).expect("argv");
-        let repo = argv.iter().position(|a| a == "--repo").expect("--repo");
-        assert_eq!(argv[repo + 1], "o/r", "{argv:?}");
+        if argv[0] == "api" {
+            assert_eq!(argv[3], "repos/o/r/pulls/7", "{argv:?}");
+        } else {
+            let repo = argv.iter().position(|a| a == "--repo").expect("--repo");
+            assert_eq!(argv[repo + 1], "o/r", "{argv:?}");
+        }
         if argv[1] == "create" {
             assert!(argv.contains(&"--head".to_owned()), "{argv:?}");
         } else {
@@ -183,21 +196,29 @@ async fn edit_close_and_merge_issue_the_expected_commands() {
     s.gh.edit_body("o/r", 7, "new body").await.expect("edit");
     assert_eq!(
         s.last_argv(),
-        ["pr", "edit", "7", "--repo", "o/r", "--body", "new body"]
-    );
-    s.gh.close("o/r", 7, "run R1 failed").await.expect("close");
-    assert_eq!(
-        s.last_argv(),
         [
-            "pr",
-            "close",
-            "7",
-            "--repo",
-            "o/r",
-            "--comment",
-            "run R1 failed"
+            "api",
+            "--method",
+            "PATCH",
+            "repos/o/r/pulls/7",
+            "--silent",
+            "--input",
+            "-"
         ]
     );
+    let sent = s.last_stdin();
+    assert_eq!(
+        serde_json::from_str::<Value>(&sent).expect("JSON"),
+        json!({"body": "new body"})
+    );
+    s.gh.close("o/r", 7, "run R1 failed").await.expect("close");
+    let calls = s.calls();
+    assert_eq!(
+        calls[1]["argv"],
+        json!(["pr", "comment", "7", "--repo", "o/r", "--body-file", "-"])
+    );
+    assert_eq!(calls[1]["stdin"], "run R1 failed");
+    assert_eq!(s.last_argv(), ["pr", "close", "7", "--repo", "o/r"]);
     s.gh.merge_squash("o/r", 7, "abc123").await.expect("merge");
     assert_eq!(
         s.last_argv(),
@@ -348,4 +369,22 @@ async fn the_verdict_client_reports_a_failing_gh_as_an_error() {
     let s = Setup::new().with_env("FAKE_GH_FAIL", "1");
     let err = s.gh.of_branch("o/r", "loom/x").await.expect_err("gh fails");
     assert!(err.to_string().contains("gh pr view"), "{err}");
+}
+
+// Linux takes at most 128 KiB in one argument, and GitHub 65,536 characters in a body, which are
+// more bytes than that: a text never travels as an argument.
+#[tokio::test]
+async fn a_body_or_comment_longer_than_an_argument_may_be_arrives_whole() {
+    let s = Setup::new();
+    let long = "\u{1f9f5}".repeat(60_000);
+    assert!(long.len() > 128 * 1024);
+    s.gh.create("o/r", "main", "loom/x", "t", &long)
+        .await
+        .expect("create");
+    assert_eq!(s.last_stdin(), long);
+    s.gh.edit_body("o/r", 7, &long).await.expect("edit");
+    let sent: Value = serde_json::from_str(&s.last_stdin()).expect("JSON");
+    assert_eq!(sent["body"], long);
+    s.gh.close("o/r", 7, &long).await.expect("close");
+    assert_eq!(s.calls()[2]["stdin"], long);
 }

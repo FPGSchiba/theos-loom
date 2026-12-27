@@ -11,15 +11,21 @@
 //! owner/name`) and its pull request by number or branch, runs in a folder Loom owns
 //! ([`Gh::with_home`]), and gets a cleared environment: `PATH`, that folder as `HOME` and
 //! `GH_CONFIG_DIR`, and `GH_TOKEN`, nothing else of Loom's.
+//!
+//! Bodies and comments go in on stdin, never as an argument: Linux takes at most 128 KiB in one, and a
+//! body may be longer. The commands work with `gh` 2.46, which Debian trixie has: its `gh pr edit`
+//! asks GitHub for the retired classic projects and fails (cli/cli#11983), so a body is edited through
+//! the REST API.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::sync::Arc;
 
 use loom_core::decider::BoxFuture;
 use loom_run::check::{CheckError, PR_JSON_FIELDS, PrView as PrFacts};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::verdict::BranchPrs;
@@ -152,10 +158,20 @@ impl Gh {
         body: &str,
     ) -> Result<u64, GithubError> {
         let args = [
-            "pr", "create", "--repo", repo, "--base", base, "--head", head, "--title", title,
-            "--body", body,
+            "pr",
+            "create",
+            "--repo",
+            repo,
+            "--base",
+            base,
+            "--head",
+            head,
+            "--title",
+            title,
+            "--body-file",
+            "-",
         ];
-        let out = self.run(&args).await?;
+        let out = self.run_with(&args, Some(body)).await?;
         out.trim()
             .lines()
             .last()
@@ -251,20 +267,25 @@ impl Gh {
     ///
     /// [`GithubError`] when `gh` fails.
     pub async fn edit_body(&self, repo: &str, number: u64, body: &str) -> Result<(), GithubError> {
-        let number = number.to_string();
-        self.run(&["pr", "edit", &number, "--repo", repo, "--body", body])
-            .await
-            .map(drop)
+        let path = format!("repos/{repo}/pulls/{number}");
+        let fields = serde_json::json!({ "body": body }).to_string();
+        let args = [
+            "api", "--method", "PATCH", &path, "--silent", "--input", "-",
+        ];
+        self.run_with(&args, Some(&fields)).await.map(drop)
     }
 
-    /// Closes pull request `number` of `repo` with `comment`.
+    /// Closes pull request `number` of `repo`, after a `comment` on it that says why (`gh pr close`
+    /// takes a comment only as an argument).
     ///
     /// # Errors
     ///
     /// [`GithubError`] when `gh` fails.
     pub async fn close(&self, repo: &str, number: u64, comment: &str) -> Result<(), GithubError> {
         let number = number.to_string();
-        self.run(&["pr", "close", &number, "--repo", repo, "--comment", comment])
+        let say = ["pr", "comment", &number, "--repo", repo, "--body-file", "-"];
+        self.run_with(&say, Some(comment)).await?;
+        self.run(&["pr", "close", &number, "--repo", repo])
             .await
             .map(drop)
     }
@@ -295,9 +316,14 @@ impl Gh {
         self.run(&args).await.map(drop)
     }
 
-    /// Runs `gh <args>` in Loom's folder, with a cleared environment and the token; returns its
-    /// stdout.
+    /// [`Gh::run_with`] without anything on stdin.
     async fn run(&self, args: &[&str]) -> Result<String, GithubError> {
+        self.run_with(args, None).await
+    }
+
+    /// Runs `gh <args>` in Loom's folder, with a cleared environment, the token and `text` on its
+    /// stdin; returns its stdout.
+    async fn run_with(&self, args: &[&str], text: Option<&str>) -> Result<String, GithubError> {
         let command = command_name(args);
         let token = (self.source)(&self.token_var)
             .filter(|t| !t.is_empty())
@@ -318,7 +344,13 @@ impl Gh {
             .env("GH_CONFIG_DIR", &config)
             .envs(&self.env)
             .env("GH_TOKEN", &token)
-            .stdin(Stdio::null())
+            .stdin(if text.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(path) = std::env::var_os("PATH") {
             cmd.env("PATH", path);
@@ -329,7 +361,7 @@ impl Gh {
             cmd.env("SYSTEMROOT", root);
         }
         tracing::debug!(%command, "running gh");
-        let out = cmd.output().await.map_err(spawn)?;
+        let out = output(&mut cmd, text).await.map_err(spawn)?;
         if !out.status.success() {
             return Err(GithubError::Failed {
                 command,
@@ -367,9 +399,26 @@ fn parse(args: &[&str], json: &str) -> Result<PrFacts, GithubError> {
     })
 }
 
-/// `gh pr merge` for the arguments `pr merge 7 ...`: the program and its subcommand.
+/// Runs `cmd` to its end with `text` on its stdin. Both ends move at once, so that neither waits for
+/// the other on a full pipe.
+async fn output(cmd: &mut Command, text: Option<&str>) -> std::io::Result<Output> {
+    let mut child = cmd.spawn()?;
+    let stdin = child.stdin.take();
+    let write = async {
+        if let (Some(mut stdin), Some(text)) = (stdin, text) {
+            // A `gh` that ended without reading it says why on its own.
+            let _ = stdin.write_all(text.as_bytes()).await;
+        }
+    };
+    let (out, ()) = tokio::join!(child.wait_with_output(), write);
+    out
+}
+
+/// `gh pr merge` for the arguments `pr merge 7 ...`, `gh api` for `api --method ...`: the program and
+/// its subcommand.
 fn command_name(args: &[&str]) -> String {
-    let sub: Vec<&str> = args.iter().take(2).copied().collect();
+    let words = if args.first() == Some(&"api") { 1 } else { 2 };
+    let sub: Vec<&str> = args.iter().take(words).copied().collect();
     format!("gh {}", sub.join(" "))
 }
 

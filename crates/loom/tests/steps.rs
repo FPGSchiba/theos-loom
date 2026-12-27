@@ -357,9 +357,9 @@ async fn an_implementer_run_gets_its_pull_request_completed_and_the_story_goes_i
         (STORY, run, PrState::Open)
     );
     // Its body got the "Loom" section, after what the worker wrote (R-n).
-    let edits = l.gh_calls_of("pr edit")?;
+    let edits = l.bodies()?;
     assert_eq!(edits.len(), 1, "{edits:?}");
-    let body = edits[0].last().ok_or("no body")?;
+    let body = edits.first().ok_or("no body")?;
     assert!(body.starts_with("Builds SH-2."), "{body}");
     assert!(body.contains("Loom-Story: SH-2"), "{body}");
     for part in [
@@ -586,11 +586,7 @@ async fn an_implementer_retry_closes_the_old_pull_request_and_starts_at_the_refi
         closes[0][..5],
         ["pr", "close", "7", "--repo", COMPONENT_SLUG]
     );
-    assert!(
-        closes[0]
-            .last()
-            .is_some_and(|c| c.contains(&failed.to_string()))
-    );
+    assert!(l.comments()?[0].contains(&failed.to_string()));
     // The new attempt began at the refined commit, in a new run.
     let runs = l.runs(&l.story()).await?;
     let second = runs.last().ok_or("no run")?;
@@ -1451,7 +1447,8 @@ async fn a_returned_slicing_is_closed_with_the_reasons_and_sliced_again_from_a_c
 
     let closes = l.gh_calls_of("pr close")?;
     assert_eq!(closes.len(), 1, "{closes:?}");
-    let comment = closes[0].last().ok_or("no comment")?;
+    let comments = l.comments()?;
+    let comment = comments.first().ok_or("no comment")?;
     assert!(comment.contains("too coarse; no tests"), "{comment}");
     let state = l
         .deps

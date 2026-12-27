@@ -1,7 +1,7 @@
 //! The fake `gh`'s remote mode: pull requests that exist and act on real (local, bare) remotes.
 //!
 //! It is on when a file named `<FAKE_GH_STATE>.remote` exists (any content). Then `pr create`,
-//! `pr merge`, `pr close` and `pr edit` keep their facts in the state file, in the form
+//! `pr merge`, `pr close` and the `api` call that edits a pull request keep their facts in the state file, in the form
 //! `pr view` prints, and `pr merge` brings the head branch to the base branch of the pull
 //! request's remote and pushes it, as GitHub does: as one commit (`--squash`), with a merge commit
 //! (`--merge`) or as a copy of each commit (`--rebase`). The remote is the one `--repo` names under
@@ -61,10 +61,10 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 
 /// Handles the command in remote mode; `None` when it is not one the mode acts on.
-pub fn handle(args: &[String]) -> Option<Result<Option<String>, String>> {
+pub fn handle(args: &[String], stdin: Option<&str>) -> Option<Result<Option<String>, String>> {
     let state = state_path()?;
     let result = match (args.first()?.as_str(), args.get(1)?.as_str()) {
-        ("pr", "create") => create(&state, args).map(Some),
+        ("pr", "create") => create(&state, args, stdin).map(Some),
         ("pr", "merge") => change(&state, args, merge).map(|()| None),
         ("pr", "close") => change(&state, args, |_, pr| {
             // As the real one says it.
@@ -78,13 +78,7 @@ pub fn handle(args: &[String]) -> Option<Result<Option<String>, String>> {
             Ok(())
         })
         .map(|()| None),
-        ("pr", "edit") => change(&state, args, |args, pr| {
-            if let Some(body) = flag(args, "--body") {
-                pr["body"] = json!(body);
-            }
-            Ok(())
-        })
-        .map(|()| None),
+        ("api", "--method") => edit(&state, args, stdin).map(|()| None),
         _ => return None,
     };
     Some(result)
@@ -92,7 +86,7 @@ pub fn handle(args: &[String]) -> Option<Result<Option<String>, String>> {
 
 /// Opens a pull request of the repository `--repo` names, or else of the checked-out one; returns
 /// what `gh` prints.
-fn create(state_file: &Path, args: &[String]) -> Result<String, String> {
+fn create(state_file: &Path, args: &[String], stdin: Option<&str>) -> Result<String, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let head = flag(args, "--head").ok_or("no --head")?;
     let base = flag(args, "--base").ok_or("no --base")?;
@@ -111,7 +105,7 @@ fn create(state_file: &Path, args: &[String]) -> Result<String, String> {
     let pr = json!({
         "number": number, "state": "OPEN",
         "title": flag(args, "--title").unwrap_or_default(),
-        "body": flag(args, "--body").unwrap_or_default(),
+        "body": flag(args, "--body").or(stdin.map(str::to_owned)).unwrap_or_default(),
         "headRefName": head, "headRefOid": oid, "baseRefName": base,
         "mergeCommit": null,
         "remote": remote,
@@ -120,6 +114,22 @@ fn create(state_file: &Path, args: &[String]) -> Result<String, String> {
     state[head] = pr;
     save(state_file, &state)?;
     Ok(format!("https://github.com/o/r/pull/{number}"))
+}
+
+/// `gh api --method PATCH repos/<owner>/<name>/pulls/<n> --input -`: sets the fields of the JSON on
+/// stdin.
+fn edit(state_file: &Path, args: &[String], stdin: Option<&str>) -> Result<(), String> {
+    let path = args.get(3).ok_or("no path")?;
+    let number = path.rsplit('/').next().ok_or("no pull request number")?;
+    let fields: serde_json::Map<String, Value> =
+        serde_json::from_str(stdin.ok_or("no fields")?).map_err(|e| e.to_string())?;
+    let named = ["api", "PATCH", number].map(str::to_owned);
+    change(state_file, &named, |_, pr| {
+        for (name, value) in fields {
+            pr[name] = value;
+        }
+        Ok(())
+    })
 }
 
 /// Applies `edit` to the pull request `args[2]` and keeps its copy under the branch in step.

@@ -474,11 +474,8 @@ async fn an_implementer_that_fails_once_is_retried_in_a_new_clone_and_passes() -
     let closes = sb.l.gh_calls_of("pr close")?;
     assert_eq!(closes.len(), 1, "{closes:?}");
     let failed_pr = &closes[0][2];
-    let comment = closes[0]
-        .iter()
-        .skip_while(|a| *a != "--comment")
-        .nth(1)
-        .ok_or("no comment")?;
+    let comments = sb.l.comments()?;
+    let comment = comments.first().ok_or("no comment")?;
     assert!(comment.contains(&runs[1].id.to_string()), "{comment}");
     assert_eq!(sb.gh_pr(failed_pr.parse()?)?["state"], "CLOSED");
     let open = prs_of(&sb, &story()).await?;
@@ -817,7 +814,17 @@ async fn every_gh_call_names_its_repo_and_carries_that_repos_token() -> Res<()> 
     for line in log.lines() {
         let call: Value = serde_json::from_str(line)?;
         let argv: Vec<String> = serde_json::from_value(call["argv"].clone())?;
-        let Some(at) = argv.iter().position(|a| a == "--repo") else {
+        // `gh api` names the repository in the path, every other command with `--repo`.
+        let repo = if argv[0] == "api" {
+            argv[3]
+                .strip_prefix("repos/")
+                .and_then(|p| p.split_once("/pulls/"))
+                .map(|(r, _)| r)
+        } else {
+            let at = argv.iter().position(|a| a == "--repo");
+            at.map(|at| argv[at + 1].as_str())
+        };
+        let Some(repo) = repo else {
             // The worker's own `gh pr create`, in its clone, with its own token.
             assert_ne!(
                 call["cwd"].as_str().map(std::path::Path::new),
@@ -827,7 +834,7 @@ async fn every_gh_call_names_its_repo_and_carries_that_repos_token() -> Res<()> 
         };
         let cwd = std::fs::canonicalize(call["cwd"].as_str().ok_or("no cwd")?)?;
         assert_eq!(cwd, std::fs::canonicalize(&home)?, "{argv:?}");
-        let token = if argv[at + 1] == crate::sandbox::PLANNING_SLUG {
+        let token = if repo == crate::sandbox::PLANNING_SLUG {
             planning += 1;
             crate::loop_world::GH_PLANNING_TOKEN
         } else {
