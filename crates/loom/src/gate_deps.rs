@@ -12,6 +12,7 @@ use loom_gate::ports::{
     ApprovalLookup, BoxFuture, CheckPoster, GithubReader, PortError, RunLookup, RunRecord,
 };
 use loom_gate::repo::RepoId;
+use loom_run::git_auth::GitAuth;
 use loom_store::runs::RunStore;
 use loom_store::state::StateStore;
 
@@ -38,6 +39,8 @@ pub struct Deps {
     pub app_id: u64,
     /// How R10 runs gitleaks.
     pub secret_scan: SecretScan,
+    /// How git signs in to the repositories it clones and fetches.
+    pub git_auth: GitAuth,
     /// Where the clones live.
     pub data_dir: PathBuf,
     /// Clone from this URL instead of the repository's GitHub URL; tests point it at a local
@@ -46,8 +49,8 @@ pub struct Deps {
 }
 
 impl Deps {
-    /// The production dependencies: the App client from `config`, no
-    /// approvals until P07 (said once in the log), and the state store and run records when
+    /// The production dependencies: the App client from `config`, the machine's own credentials
+    /// for git (`loom serve` sets the components' token, [`Deps::git_auth`]), no approvals until P07 (said once in the log), and the state store and run records when
     /// [`DATABASE_URL_VAR`] is set; without it, R4's merged stories and the run lookup fail with
     /// an error that names the variable, never pass.
     ///
@@ -77,6 +80,7 @@ impl Deps {
             approvals: Arc::new(NoApprovals),
             merged,
             secret_scan: SecretScan::from_path(),
+            git_auth: GitAuth::ambient(),
             data_dir: config.data_dir.clone(),
             clone_url: None,
         })

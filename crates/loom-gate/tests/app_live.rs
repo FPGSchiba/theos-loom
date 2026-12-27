@@ -39,7 +39,13 @@ async fn posts_loom_contract_on_the_sandbox_pr() -> TestResult {
 
     let data = tempfile::tempdir()?;
     let url = format!("https://github.com/{}/{}.git", repo.owner, repo.name);
-    let checkout = Checkout::open_or_clone(data.path(), "sandbox", &url).await?;
+    let checkout = Checkout::open_or_clone(
+        data.path(),
+        "sandbox",
+        &url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await?;
     let runs = FakeRuns::none();
     let approvals = FakeApprovals::none();
     let input = build_input(&checkout, &client, &runs, &approvals, None, &repo, pr).await?;

@@ -205,7 +205,13 @@ impl Case {
         .await?;
         let data = tempfile::tempdir()?;
         let url = repo_path.to_string_lossy().into_owned();
-        let checkout = Checkout::open_or_clone(data.path(), "pass", &url).await?;
+        let checkout = Checkout::open_or_clone(
+            data.path(),
+            "pass",
+            &url,
+            &loom_run::git_auth::GitAuth::ambient(),
+        )
+        .await?;
         let planning = planning.map(loom_plan::read).transpose()?;
         let plan = planning.as_ref().map(|repo| PlanContext {
             repo,

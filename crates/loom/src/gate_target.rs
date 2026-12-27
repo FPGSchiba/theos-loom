@@ -96,8 +96,12 @@ pub async fn open(target: &Target, deps: &Deps) -> Result<Checkout> {
 pub async fn clone_of(target: &Target, deps: &Deps) -> Result<Checkout> {
     let url = deps.clone_url.as_deref().unwrap_or(&target.url);
     Ok(match &target.component {
-        Some(component) => Checkout::open_or_clone(&deps.data_dir, component, url).await?,
-        None => Checkout::open_or_clone_repo(&deps.data_dir, &target.repo, url).await?,
+        Some(component) => {
+            Checkout::open_or_clone(&deps.data_dir, component, url, &deps.git_auth).await?
+        }
+        None => {
+            Checkout::open_or_clone_repo(&deps.data_dir, &target.repo, url, &deps.git_auth).await?
+        }
     })
 }
 

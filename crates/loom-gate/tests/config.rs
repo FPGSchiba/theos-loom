@@ -230,9 +230,14 @@ async fn checkout_clones_and_fetches() {
     let data = tempfile::tempdir().expect("tempdir");
     let url = fixture.path.to_str().expect("utf-8 path");
 
-    let checkout = Checkout::open_or_clone(data.path(), "pass", url)
-        .await
-        .expect("clone");
+    let checkout = Checkout::open_or_clone(
+        data.path(),
+        "pass",
+        url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await
+    .expect("clone");
     assert!(data.path().join("clones/pass").is_dir());
     assert_eq!(
         checkout.resolve("main").await.expect("resolve"),
@@ -240,9 +245,14 @@ async fn checkout_clones_and_fetches() {
     );
 
     // A second open reuses the clone; a fetch brings what the remote has gained.
-    let again = Checkout::open_or_clone(data.path(), "pass", url)
-        .await
-        .expect("open");
+    let again = Checkout::open_or_clone(
+        data.path(),
+        "pass",
+        url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await
+    .expect("open");
     loom_run::git::run_str(Some(&fixture.path), &["switch", "-q", "-c", "more"])
         .await
         .expect("branch");
@@ -456,7 +466,13 @@ fn weakening_loom_toml_requires_its_format() {
 async fn checkout_refuses_option_like_refspecs_and_odd_component_names() {
     let data = tempfile::tempdir().expect("tempdir");
     for bad in ["", ".", "..", "a/b", "a\\b", "C:x", "a:b"] {
-        let error = Checkout::open_or_clone(data.path(), bad, "unused").await;
+        let error = Checkout::open_or_clone(
+            data.path(),
+            bad,
+            "unused",
+            &loom_run::git_auth::GitAuth::ambient(),
+        )
+        .await;
         assert!(error.is_err(), "{bad:?}");
     }
     for (owner, name) in [("..", "x"), ("a", ".."), (".", "x"), ("a", ".")] {
@@ -464,7 +480,13 @@ async fn checkout_refuses_option_like_refspecs_and_odd_component_names() {
             owner: owner.to_owned(),
             name: name.to_owned(),
         };
-        let error = Checkout::open_or_clone_repo(data.path(), &repo, "unused").await;
+        let error = Checkout::open_or_clone_repo(
+            data.path(),
+            &repo,
+            "unused",
+            &loom_run::git_auth::GitAuth::ambient(),
+        )
+        .await;
         assert!(error.is_err(), "{repo}");
     }
     assert!(!data.path().join("clones").exists(), "nothing was made");
@@ -504,14 +526,24 @@ async fn a_reused_clone_follows_the_repository_when_it_moves() {
     let data = tempfile::tempdir().expect("tempdir");
     let old_url = old.path.to_str().expect("utf-8 path");
     let new_url = new.path.to_str().expect("utf-8 path");
-    Checkout::open_or_clone(data.path(), "pass", old_url)
-        .await
-        .expect("clone");
+    Checkout::open_or_clone(
+        data.path(),
+        "pass",
+        old_url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await
+    .expect("clone");
 
     // The component's repository moved: the clone is pointed at the new one and fetches it.
-    let moved = Checkout::open_or_clone(data.path(), "pass", new_url)
-        .await
-        .expect("open");
+    let moved = Checkout::open_or_clone(
+        data.path(),
+        "pass",
+        new_url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await
+    .expect("open");
     let origin = loom_run::git::run_str(Some(moved.path()), &["remote", "get-url", "origin"])
         .await
         .expect("origin");
@@ -544,15 +576,30 @@ async fn clones_of_repositories_and_components_never_share_a_folder() {
         owner: "a".to_owned(),
         name: "b-c".to_owned(),
     };
-    let first = Checkout::open_or_clone_repo(data.path(), &first, one_url)
-        .await
-        .expect("clone");
-    let second = Checkout::open_or_clone_repo(data.path(), &second, two_url)
-        .await
-        .expect("clone");
-    let component = Checkout::open_or_clone(data.path(), "a-b-c", one_url)
-        .await
-        .expect("clone");
+    let first = Checkout::open_or_clone_repo(
+        data.path(),
+        &first,
+        one_url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await
+    .expect("clone");
+    let second = Checkout::open_or_clone_repo(
+        data.path(),
+        &second,
+        two_url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await
+    .expect("clone");
+    let component = Checkout::open_or_clone(
+        data.path(),
+        "a-b-c",
+        one_url,
+        &loom_run::git_auth::GitAuth::ambient(),
+    )
+    .await
+    .expect("clone");
     let folders = [first.path(), second.path(), component.path()];
     for (i, a) in folders.iter().enumerate() {
         for b in &folders[i + 1..] {

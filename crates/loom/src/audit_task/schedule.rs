@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime};
 
 use loom_core::component::{ComponentStatus, PauseKind};
 use loom_plan::PlanningRepo;
-use loom_run::git_auth::GitAuth;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
@@ -130,8 +129,7 @@ impl AuditTask {
         let target = resolve(component, Some(plan)).map_err(failed)?;
         let checkout = clone_of(&target, &self.deps).await.map_err(failed)?;
         let branch = default_branch(&target, &checkout).await.map_err(failed)?;
-        let auth = GitAuth::ambient();
-        let tip = auth.tip(Some(checkout.path()), "origin", &branch).await;
+        let tip = checkout.remote_tip(&branch).await;
         let Some(remote) = tip.map_err(|e| failed(e.into()))? else {
             return Ok(false);
         };

@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use loom_run::git;
+use loom_run::git_auth::GitAuth;
 
 use super::RepoId;
 use crate::GateError;
@@ -44,16 +45,20 @@ pub struct CommitInfo {
 #[derive(Debug, Clone)]
 pub struct Checkout {
     path: PathBuf,
+    /// How git signs in to `origin`.
+    auth: GitAuth,
     /// What every local git command here may take: the objects may be a worker's or a PR's.
     caps: git::Caps,
 }
 
 impl Checkout {
-    /// The checkout of an existing repository at `path` (bare or not), as it is.
+    /// The checkout of an existing repository at `path` (bare or not), as it is, which git reaches
+    /// the `origin` of with the machine's own credentials.
     #[must_use]
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
+            auth: GitAuth::ambient(),
             caps: LISTING_CAPS,
         }
     }
@@ -66,18 +71,20 @@ impl Checkout {
 
     /// The clone of `component` in `<data_dir>/clones/<component>`: opened when it is there,
     /// otherwise cloned (bare) from `url`. An opened clone whose `origin` is not `url` (the
-    /// component's repository moved) is pointed at `url`.
+    /// component's repository moved) is pointed at `url`. Git signs in to it with `auth`, here and in
+    /// later fetches; nothing of a token is kept in the clone.
     ///
     /// # Errors
-    /// [`GateError`] when the folder can't be made or git fails.
+    /// [`GateError`] when the folder can't be made, the token is not set or git fails.
     pub async fn open_or_clone(
         data_dir: &Path,
         component: &str,
         url: &str,
+        auth: &GitAuth,
     ) -> Result<Self, GateError> {
         check_component(component)?;
         let path = data_dir.join("clones").join(component);
-        Self::open_or_clone_at(path, component, url).await
+        Self::open_or_clone_at(path, component, url, auth).await
     }
 
     /// The clone of the GitHub repository `repo`, for a command without a planning repo, in
@@ -92,17 +99,26 @@ impl Checkout {
         data_dir: &Path,
         repo: &RepoId,
         url: &str,
+        auth: &GitAuth,
     ) -> Result<Self, GateError> {
         check_component(&repo.owner)?;
         check_component(&repo.name)?;
         let path = data_dir.join("github").join(&repo.owner).join(&repo.name);
-        Self::open_or_clone_at(path, &repo.to_string(), url).await
+        Self::open_or_clone_at(path, &repo.to_string(), url, auth).await
     }
 
     /// Opens the clone at `path`, pointing its `origin` at `url`, or clones `url` there.
-    async fn open_or_clone_at(path: PathBuf, label: &str, url: &str) -> Result<Self, GateError> {
-        if path.join("HEAD").is_file() {
-            let checkout = Self::at(path);
+    async fn open_or_clone_at(
+        path: PathBuf,
+        label: &str,
+        url: &str,
+        auth: &GitAuth,
+    ) -> Result<Self, GateError> {
+        let checkout = Self {
+            auth: auth.clone(),
+            ..Self::at(path)
+        };
+        if checkout.path.join("HEAD").is_file() {
             // The URL as configured: `url.<base>.insteadOf` rewrites apply to it alike.
             let origin = checkout
                 .git(&["config", "--get", "remote.origin.url"])
@@ -118,7 +134,7 @@ impl Checkout {
             }
             return Ok(checkout);
         }
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = checkout.path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| GateError::Io {
                 path: parent.display().to_string(),
                 source,
@@ -131,10 +147,10 @@ impl Checkout {
             "--quiet".as_ref(),
             "--".as_ref(),
             url.as_ref(),
-            path.as_os_str(),
+            checkout.path.as_os_str(),
         ];
-        git::run_network(None, &args, git::CLONE_LIMIT).await?;
-        Ok(Self::at(path))
+        auth.network(None, &args, git::CLONE_LIMIT).await?;
+        Ok(checkout)
     }
 
     /// Fetches `refspecs` from `origin`; with none, every branch into `refs/remotes/origin/`.
@@ -150,8 +166,18 @@ impl Checkout {
             args.push("+refs/heads/*:refs/remotes/origin/*".as_ref());
         }
         args.extend(refspecs.iter().map(|r| OsStr::new(*r)));
-        git::run_network(Some(&self.path), &args, git::FETCH_LIMIT).await?;
+        self.auth
+            .network(Some(&self.path), &args, git::FETCH_LIMIT)
+            .await?;
         Ok(())
+    }
+
+    /// The commit the branch `branch` of `origin` points at now; `None` when it has no such branch.
+    ///
+    /// # Errors
+    /// [`GateError`] when git can't ask the remote.
+    pub async fn remote_tip(&self, branch: &str) -> Result<Option<String>, GateError> {
+        Ok(self.auth.tip(Some(&self.path), "origin", branch).await?)
     }
 
     /// The full sha of the commit `rev` names.

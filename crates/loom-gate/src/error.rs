@@ -1,6 +1,7 @@
 //! The errors of the crate.
 
 use loom_run::git::GitError;
+use loom_run::git_auth::AuthError;
 
 use thiserror::Error;
 
@@ -12,6 +13,9 @@ pub enum GateError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The token of the repository is not set, or git failed when it was used.
+    #[error(transparent)]
+    Auth(#[from] AuthError),
     /// GitHub could not answer.
     #[error(transparent)]
     Github(#[from] GithubError),

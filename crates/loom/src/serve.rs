@@ -276,7 +276,7 @@ pub async fn production(
     loom_store::migrate(&pool).await?;
     let launcher = PodmanLauncher::new(&config.run)
         .with_env("CLAUDE_CODE_OAUTH_TOKEN", claude)
-        .with_env("GH_TOKEN", worker);
+        .with_env("GH_TOKEN", worker.clone());
     let prices = match loom_run::prices::refresh(
         &config.run.prices.url,
         &PgPriceListStore::new(pool.clone()),
@@ -293,7 +293,12 @@ pub async fn production(
     // The audit task's gate dependencies read the database URL from their own variable.
     let own = config.env.database_url.as_str().to_owned();
     let gate_lookup = |name: &str| lookup(if name == DATABASE_URL_VAR { &own } else { name });
-    let gate = Deps::production(gate, &gate_lookup).await?;
+    let gate = Deps {
+        // The audit clones the components with the token the runs' clones have.
+        git_auth: GitAuth::with_token_var(config.env.github_token.as_str())
+            .with_env_source(move |_| Some(worker.clone())),
+        ..Deps::production(gate, &gate_lookup).await?
+    };
     let sweep = podman_sweep(launcher.clone(), config.run.clone());
     let ports = Ports {
         pool,

@@ -134,6 +134,7 @@ pub fn deps(repo: &Repo, github: &Arc<FakeGithub>, data: &Path) -> Deps {
         merged: Arc::new(NoMergedStories),
         app_id: APP_ID,
         secret_scan: SecretScan::from_path(),
+        git_auth: loom_run::git_auth::GitAuth::ambient(),
         data_dir: data.to_path_buf(),
         clone_url: Some(repo.path.to_string_lossy().into_owned()),
     }
