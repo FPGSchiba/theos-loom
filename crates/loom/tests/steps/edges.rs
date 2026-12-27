@@ -294,6 +294,7 @@ async fn a_slicing_branch_that_moved_during_its_removal_blocks_the_epic() -> Res
         return Err("not a block".into());
     };
     assert!(note.contains("moved while Loom removed it"), "{note}");
+    assert!(note.contains("Loom did not overwrite it: "), "{note}");
     l.finish().await
 }
 

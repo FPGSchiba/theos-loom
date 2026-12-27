@@ -586,7 +586,9 @@ async fn an_implementer_retry_closes_the_old_pull_request_and_starts_at_the_refi
         closes[0][..5],
         ["pr", "close", "7", "--repo", COMPONENT_SLUG]
     );
-    assert!(l.comments()?[0].contains(&failed.to_string()));
+    let comment = l.comments()?.remove(0);
+    assert!(comment.contains(&failed.to_string()), "{comment}");
+    assert!(!comment.contains("  "), "{comment}");
     // The new attempt began at the refined commit, in a new run.
     let runs = l.runs(&l.story()).await?;
     let second = runs.last().ok_or("no run")?;

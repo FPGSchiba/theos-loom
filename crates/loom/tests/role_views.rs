@@ -437,9 +437,9 @@ fn pushed_is_what_github_says_not_the_clones_tracking_ref() -> TestResult {
 
     let kept = capture(dir.path(), CAPS);
     let captured = kept.view.with_pr(None);
+    // As the driver does: Loom asks the remote, and gives the view the answer.
     #[cfg(unix)]
-    let captured =
-        run_async(captured.with_pushed_tip(&loom::step::Remote::ambient(), &url, &branch))?;
+    let captured = captured.with_tip(run_async(loom::step::Remote::ambient().tip(&url, &branch))?);
     #[cfg(not(unix))]
     let captured = captured.with_tip(remote_tip(dir.path(), &branch));
     assert_ne!(captured.remote_tip()?, Some(captured.head()?));

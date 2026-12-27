@@ -25,7 +25,8 @@ pub(super) async fn close_open_pr(
     };
     let what = run.map_or_else(|| "this attempt".to_owned(), |run| format!("run {run}"));
     let comment = format!(
-        "Closed by Loom: {what} did not lead to a merge. The next attempt starts again from a          clean branch."
+        "Closed by Loom: {what} did not lead to a merge. The next attempt starts again from a \
+         clean branch."
     );
     deps.gh_for(repo).close(repo, pr.number, &comment).await?;
     if deps.stores.runs.pr_for(repo, pr.number).await?.is_some() {
@@ -76,7 +77,8 @@ pub(super) async fn slicing(
         Ok(()) => Ok(true),
         Err(StepError::StaleBranch { branch, detail }) => {
             let note = format!(
-                "the slicing branch `{branch}` moved while Loom removed it; Loom did not                  overwrite it: {detail}"
+                "the slicing branch `{branch}` moved while Loom removed it; Loom did not \
+         overwrite it: {detail}"
             );
             block::block(deps, epic, after, &note).await?;
             Ok(false)

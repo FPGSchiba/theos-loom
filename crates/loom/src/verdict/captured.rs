@@ -13,8 +13,8 @@
 //! - **pushed** is the tip GitHub reports for the branch (`Remote::tip`, an `ls-remote` by Loom),
 //!   never the clone's tracking ref.
 //!
-//! The checks are synchronous, so everything that needs GitHub or an export is loaded first, by the
-//! async builders ([`CapturedView::with_pr`], [`CapturedView::with_pushed_tip`],
+//! The checks are synchronous, so everything that needs GitHub or an export is loaded first and given
+//! to the builders ([`CapturedView::with_pr`], [`CapturedView::with_tip`],
 //! [`CapturedView::with_plan_tree`]); a fact never loaded is [`CheckError::NotLoaded`], not a
 //! default.
 //!
@@ -34,8 +34,6 @@ use loom_gate::GateError;
 use loom_gate::repo::ExportCaps;
 
 use crate::inspect::{InspectError, InspectRepo, RunRefs};
-#[cfg(unix)]
-use crate::step::{Remote, StepError};
 
 /// The caps a [`CapturedView`] reads under: the server's `[capture]` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,21 +115,6 @@ impl CapturedView {
     pub fn with_tip(mut self, tip: Option<String>) -> Self {
         self.tip = Asked::Yes(tip);
         self
-    }
-
-    /// The same view with the tip of `branch` of the repository at `url`, asked now by `remote`
-    /// (`ls-remote`).
-    ///
-    /// # Errors
-    /// [`StepError`] when git cannot ask the remote.
-    #[cfg(unix)]
-    pub async fn with_pushed_tip(
-        self,
-        remote: &Remote,
-        url: &str,
-        branch: &str,
-    ) -> Result<Self, StepError> {
-        Ok(self.with_tip(remote.tip(url, branch).await?))
     }
 
     /// The same view with the snapshot, and the base it is judged against, each exported into a
