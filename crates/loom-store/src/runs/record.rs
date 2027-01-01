@@ -101,6 +101,15 @@ pub struct RunRow {
     pub inputs: RunInputs,
     /// When Loom found its work lost in a restart (see [`RunStore::interrupt`]).
     pub interrupted_at: Option<OffsetDateTime>,
+    /// When the capture was stored (spec P05 §11.4); `None` until then.
+    pub captured_at: Option<OffsetDateTime>,
+    /// When the run was closed: its data may go. `None` until then.
+    pub closed_at: Option<OffsetDateTime>,
+    /// The capture's dispatch log (a JSON array), for the next implementer of the attempt.
+    pub build_log: Option<Value>,
+    /// For a run Loom's fault ended: whether a real assistant message had come. `None` for any
+    /// other end.
+    pub worked: Option<bool>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -125,11 +134,15 @@ struct RawRun {
     head_commit: Option<String>,
     inputs: Json<RunInputs>,
     interrupted_at: Option<OffsetDateTime>,
+    captured_at: Option<OffsetDateTime>,
+    closed_at: Option<OffsetDateTime>,
+    build_log: Option<Value>,
+    worked: Option<bool>,
 }
 
 const COLUMNS: &str = "id, project, component, kind, key, role, attempt, started_at, ended_at, \
     stop_cause, verdict, kit_ref, kit_version, cli_version, image_id, branch, base_commit, \
-    head_commit, inputs, interrupted_at";
+    head_commit, inputs, interrupted_at, captured_at, closed_at, build_log, worked";
 
 impl RawRun {
     fn into_row(self) -> Result<RunRow, StoreError> {
@@ -168,6 +181,10 @@ impl RawRun {
             head_commit: self.head_commit,
             inputs: self.inputs.0,
             interrupted_at: self.interrupted_at,
+            captured_at: self.captured_at,
+            closed_at: self.closed_at,
+            build_log: self.build_log,
+            worked: self.worked,
         })
     }
 }
@@ -204,6 +221,7 @@ impl RunStore {
 
     /// Records how a run ended and returns its end time, taken from the database clock like
     /// [`RunStore::start`]'s, so that [`RunStore::auth_failed_since`] compares times of one clock.
+    /// `worked` is stored here, from a stop cause of Loom's, so it cannot differ from the cause.
     /// An unknown run ends nothing and gives `None`.
     ///
     /// # Errors
@@ -215,7 +233,7 @@ impl RunStore {
     ) -> Result<Option<OffsetDateTime>, StoreError> {
         let ended: Option<(OffsetDateTime,)> = sqlx::query_as(
             "update runs set ended_at = now(), stop_cause = $2, verdict = $3, cli_version = $4, \
-             image_id = $5, head_commit = $6 where id = $1 returning ended_at",
+             image_id = $5, head_commit = $6, worked = $7 where id = $1 returning ended_at",
         )
         .bind(run.0)
         .bind(Json(&end.stop_cause))
@@ -223,6 +241,16 @@ impl RunStore {
         .bind(&end.cli_version)
         .bind(&end.image_id)
         .bind(&end.head_commit)
+        .bind(match &end.stop_cause {
+            StopCause::Loom { worked, .. } => Some(*worked),
+            StopCause::Completed
+            | StopCause::Failed { .. }
+            | StopCause::Cancelled
+            | StopCause::Cap(_)
+            | StopCause::NoPrice { .. }
+            | StopCause::RateLimited { .. }
+            | StopCause::AuthFailed => None,
+        })
         .fetch_optional(&self.pool)
         .await?;
         Ok(ended.map(|(ended_at,)| ended_at))
@@ -355,6 +383,66 @@ impl RunStore {
                 detail: format!("the stop cause {other:?} is not a rate limit"),
             }),
         }
+    }
+
+    /// Records that the capture of an ended run is stored (spec P05 §11.4): the captured head of
+    /// its branch and its dispatch log (a JSON array), at the database's time. Storing it again
+    /// replaces them.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn captured(
+        &self,
+        run: RunId,
+        head: &str,
+        build_log: &Value,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "update runs set captured_at = now(), head_commit = $2, build_log = $3 where id = $1",
+        )
+        .bind(run.0)
+        .bind(head)
+        .bind(build_log)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Closes a run: nothing is missing after it, so its data may go. Closing twice keeps the
+    /// first time.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn close(&self, run: RunId) -> Result<(), StoreError> {
+        sqlx::query("update runs set closed_at = coalesce(closed_at, now()) where id = $1")
+            .bind(run.0)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The runs that ended and are not closed, and are the latest run of their item while the item
+    /// is `refining` or `implementing` (a story) or `slicing` (an epic): the runs whose settling
+    /// is still to do. A run of an item that moved on, or that a later run followed, is left out.
+    /// Oldest first.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
+    pub async fn unclosed(&self) -> Result<Vec<RunRow>, StoreError> {
+        let columns = COLUMNS.replace(", ", ", r.");
+        let rows: Vec<RawRun> = sqlx::query_as(&format!(
+            "select r.{columns} from runs r \
+             join current_state s on (s.project, s.kind, s.key) = (r.project, r.kind, r.key) \
+             where r.ended_at is not null and r.closed_at is null \
+             and ((r.kind = 'story' and s.state in ('refining', 'implementing')) \
+               or (r.kind = 'epic' and s.state = 'slicing')) \
+             and r.id = (select l.id from runs l where (l.project, l.kind, l.key) = \
+               (r.project, r.kind, r.key) order by l.started_at desc, l.id desc limit 1) \
+             order by r.started_at, r.id"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(RawRun::into_row).collect()
     }
 
     /// The runs without an end, oldest first.

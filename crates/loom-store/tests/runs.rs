@@ -124,6 +124,7 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
         document: Some(b"doc".to_vec()),
         builder_check: Some("Nothing important left.".into()),
         at: at(1_010),
+        unanswered: false,
     };
     let failed = DeciderCall {
         seq: 2,
@@ -310,6 +311,7 @@ fn plain_call() -> DeciderCall {
         document: None,
         builder_check: None,
         at: at(5),
+        unanswered: false,
     }
 }
 
@@ -670,5 +672,235 @@ async fn the_approvals_of_two_runs_of_one_story_stay_apart() {
     assert_eq!(a[0].document_sha256.as_deref(), Some("aa"));
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].document_sha256.as_deref(), Some("bb"));
+    db.drop_db().await.unwrap();
+}
+
+async fn story_to(
+    state: &StateStore,
+    key: &str,
+    to: StoryState,
+) -> Result<(), loom_store::StoreError> {
+    state
+        .apply(&MoveRequest {
+            item: story(key),
+            to: Target::Story(to),
+            actor: Actor::Loom,
+            cause: Cause::Scripted { note: "t".into() },
+            idempotency_key: format!("{key}-{to:?}"),
+        })
+        .await
+        .map(|_| ())
+}
+
+async fn ended(store: &RunStore, run: &NewRun) -> Result<(), loom_store::StoreError> {
+    store.start(run).await?;
+    store.end(run.id, &end_completed()).await?;
+    Ok(())
+}
+
+fn ids(rows: &[loom_store::runs::RunRow]) -> Vec<RunId> {
+    rows.iter().map(|r| r.id).collect()
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn unclosed_lists_the_ended_runs_of_items_that_still_wait_for_them() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let state = StateStore::new(db.pool().clone());
+
+    // A refiner that ended while its story is refining: listed.
+    let refiner = new_run("ED-1");
+    queue(&state, "ED-1", "q-ED-1").await.unwrap();
+    story_to(&state, "ED-1", StoryState::Refining)
+        .await
+        .unwrap();
+    ended(&store, &refiner).await.unwrap();
+    // An implementer whose story is implementing: listed.
+    let implementer = new_run("ED-2");
+    queue(&state, "ED-2", "q-ED-2").await.unwrap();
+    story_to(&state, "ED-2", StoryState::Refining)
+        .await
+        .unwrap();
+    story_to(&state, "ED-2", StoryState::Refined).await.unwrap();
+    story_to(&state, "ED-2", StoryState::Implementing)
+        .await
+        .unwrap();
+    ended(&store, &implementer).await.unwrap();
+    // A slicer whose epic is slicing: listed.
+    let slicer = epic_run("EP-1");
+    let epic = ItemRef {
+        kind: ItemKind::Epic,
+        ..story("EP-1")
+    };
+    for (to, idem) in [
+        (loom_core::state::EpicState::Intake, "e1"),
+        (loom_core::state::EpicState::Slicing, "e2"),
+    ] {
+        state
+            .apply(&MoveRequest {
+                item: epic.clone(),
+                to: Target::Epic(to),
+                actor: Actor::Loom,
+                cause: Cause::Scripted { note: "t".into() },
+                idempotency_key: idem.into(),
+            })
+            .await
+            .unwrap();
+    }
+    ended(&store, &slicer).await.unwrap();
+
+    // The story moved on (in review): left out.
+    let moved_on = new_run("ED-3");
+    queue(&state, "ED-3", "q-ED-3").await.unwrap();
+    story_to(&state, "ED-3", StoryState::Refining)
+        .await
+        .unwrap();
+    story_to(&state, "ED-3", StoryState::Refined).await.unwrap();
+    story_to(&state, "ED-3", StoryState::Implementing)
+        .await
+        .unwrap();
+    ended(&store, &moved_on).await.unwrap();
+    story_to(&state, "ED-3", StoryState::InReview)
+        .await
+        .unwrap();
+    // Closed: left out.
+    let closed = new_run("ED-4");
+    queue(&state, "ED-4", "q-ED-4").await.unwrap();
+    story_to(&state, "ED-4", StoryState::Refining)
+        .await
+        .unwrap();
+    ended(&store, &closed).await.unwrap();
+    store.close(closed.id).await.unwrap();
+    // Still open (not ended): left out.
+    let open = new_run("ED-5");
+    queue(&state, "ED-5", "q-ED-5").await.unwrap();
+    story_to(&state, "ED-5", StoryState::Refining)
+        .await
+        .unwrap();
+    store.start(&open).await.unwrap();
+    // An earlier run of an item that a later run followed: only the latest counts.
+    let older = new_run("ED-6");
+    queue(&state, "ED-6", "q-ED-6").await.unwrap();
+    story_to(&state, "ED-6", StoryState::Refining)
+        .await
+        .unwrap();
+    ended(&store, &older).await.unwrap();
+    let newer = new_run("ED-6");
+    store.start(&newer).await.unwrap();
+    // A queued story has no work waiting: left out.
+    let queued = new_run("ED-7");
+    queue(&state, "ED-7", "q-ED-7").await.unwrap();
+    ended(&store, &queued).await.unwrap();
+    // The same key of another kind does not confuse the state.
+    let stray = epic_run("ED-1");
+    ended(&store, &stray).await.unwrap();
+
+    let got = store.unclosed().await.unwrap();
+    assert_eq!(ids(&got), vec![refiner.id, implementer.id, slicer.id]);
+    store.close(refiner.id).await.unwrap();
+    assert_eq!(
+        ids(&store.unclosed().await.unwrap()),
+        vec![implementer.id, slicer.id]
+    );
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn the_stages_after_the_end_are_recorded_and_read_back() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    let fresh = store.get(run.id).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            fresh.captured_at,
+            fresh.closed_at,
+            fresh.build_log,
+            fresh.worked
+        ),
+        (None, None, None, None)
+    );
+
+    let stop_cause = StopCause::Loom {
+        fault: loom_core::fault::Fault::new(loom_core::fault::Place::Host, "podman is away"),
+        worked: true,
+    };
+    store
+        .end(
+            run.id,
+            &RunEnd {
+                stop_cause,
+                ..end_completed()
+            },
+        )
+        .await
+        .unwrap();
+    let log = serde_json::json!([{"task": 1}, {"task": 2}]);
+    store.captured(run.id, "abc123", &log).await.unwrap();
+    let row = store.get(run.id).await.unwrap().unwrap();
+    assert!(row.captured_at.is_some() && row.closed_at.is_none());
+    assert_eq!(row.head_commit.as_deref(), Some("abc123"));
+    assert_eq!(row.build_log, Some(log));
+    assert_eq!(row.worked, Some(true));
+
+    store.close(run.id).await.unwrap();
+    let first = store.get(run.id).await.unwrap().unwrap().closed_at;
+    assert!(first.is_some());
+    store.close(run.id).await.unwrap();
+    assert_eq!(store.get(run.id).await.unwrap().unwrap().closed_at, first);
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn worked_is_stored_only_for_a_stop_cause_of_loom_s() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    ended(&store, &run).await.unwrap();
+    assert_eq!(store.get(run.id).await.unwrap().unwrap().worked, None);
+    let run = new_run("ED-2");
+    store.start(&run).await.unwrap();
+    let cause = StopCause::Loom {
+        fault: loom_core::fault::Fault::new(loom_core::fault::Place::Claude, "outage"),
+        worked: false,
+    };
+    store
+        .end(
+            run.id,
+            &RunEnd {
+                stop_cause: cause,
+                ..end_completed()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get(run.id).await.unwrap().unwrap().worked,
+        Some(false)
+    );
+    db.drop_db().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_call_the_decider_could_not_answer_reads_back_as_unanswered() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    store.call(run.id, &plain_call()).await.unwrap();
+    let unanswered = DeciderCall {
+        seq: 2,
+        unanswered: true,
+        ..plain_call()
+    };
+    store.call(run.id, &unanswered).await.unwrap();
+    let calls = store.calls(run.id).await.unwrap();
+    assert_eq!(
+        calls.iter().map(|c| c.unanswered).collect::<Vec<_>>(),
+        [false, true]
+    );
     db.drop_db().await.unwrap();
 }

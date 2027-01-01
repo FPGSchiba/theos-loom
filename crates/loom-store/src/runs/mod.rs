@@ -53,6 +53,8 @@ pub struct DeciderCall {
     pub builder_check: Option<String>,
     /// When the call came.
     pub at: OffsetDateTime,
+    /// Whether the decider could not answer it (spec P05 §11.4): Loom's fault, not the worker's.
+    pub unanswered: bool,
 }
 
 impl DeciderCall {
@@ -96,6 +98,7 @@ mod tests {
             document: None,
             builder_check: None,
             at: OffsetDateTime::UNIX_EPOCH,
+            unanswered: false,
         }
     }
 

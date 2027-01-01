@@ -1,0 +1,131 @@
+//! Holds (spec P05 §11.3): a place that a step found broken is held until a try of the same kind
+//! of step gets past it. This module has the kinds, the record of a hold and the gap between tries.
+
+use std::fmt;
+use std::str::FromStr;
+
+use thiserror::Error;
+
+use crate::fault::Place;
+
+/// The longest gap between two tries: 15 minutes.
+pub const MAX_GAP_SECS: u64 = 15 * 60;
+
+/// The kind of a step, for holds: only a step of the kind that failed tries again, and only it
+/// ends the hold (spec §11.3). The text ([`fmt::Display`], read back by [`FromStr`]) is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepKind {
+    /// Polling the planning repository.
+    Poll,
+    /// An epic's or story's intake.
+    Intake,
+    /// Starting a run, a retry too.
+    Start,
+    /// What is missing between the end of a run and its verdict.
+    Settle,
+    /// What follows a verdict, and closing the run.
+    Finish,
+    /// A slicing pull request: its review and its merge.
+    SlicingPr,
+    /// Reading a story's pull request state.
+    PrState,
+}
+
+impl StepKind {
+    /// Every kind, in the order of the spec.
+    pub const ALL: [Self; 7] = [
+        Self::Poll,
+        Self::Intake,
+        Self::Start,
+        Self::Settle,
+        Self::Finish,
+        Self::SlicingPr,
+        Self::PrState,
+    ];
+
+    /// The stored text.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Poll => "poll",
+            Self::Intake => "intake",
+            Self::Start => "start",
+            Self::Settle => "settle",
+            Self::Finish => "finish",
+            Self::SlicingPr => "slicing-pr",
+            Self::PrState => "pr-state",
+        }
+    }
+}
+
+impl fmt::Display for StepKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The text is no kind of step.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("`{0}` is no kind of step")]
+pub struct StepKindParseError(String);
+
+impl FromStr for StepKind {
+    type Err = StepKindParseError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+            .ok_or_else(|| StepKindParseError(text.to_owned()))
+    }
+}
+
+/// A place that is held back, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// The place that is broken.
+    pub place: Place,
+    /// The kind of step that failed, the only one that tries again.
+    pub kind: StepKind,
+    /// What happened at the last failure; cut by `Fault::new` already.
+    pub what: String,
+    /// When the first failure was, as Unix seconds.
+    pub since: i64,
+    /// How many failures, from 1.
+    pub tries: u32,
+    /// When the next try is due, as Unix seconds; `None` waits for a restart.
+    pub next_try: Option<i64>,
+    /// The items (keys) the hold holds back, as the last pass saw them.
+    pub holds_back: Vec<String>,
+}
+
+/// The seconds until the next try after `tries` failures: one `poll` interval, doubling, at most
+/// 15 minutes. `tries` of 0 is read as 1.
+#[must_use]
+pub fn gap(tries: u32, poll: u64) -> u64 {
+    let doublings = tries.saturating_sub(1).min(32);
+    poll.saturating_mul(1 << doublings).min(MAX_GAP_SECS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_reads_back_from_its_text() {
+        for kind in StepKind::ALL {
+            assert_eq!(kind.to_string().parse::<StepKind>(), Ok(kind));
+        }
+        assert!("Start".parse::<StepKind>().is_err());
+        assert!("".parse::<StepKind>().is_err());
+    }
+
+    #[test]
+    fn the_gap_is_one_poll_interval_doubling_up_to_fifteen_minutes() {
+        let gaps: Vec<u64> = (1..=7).map(|tries| gap(tries, 60)).collect();
+        assert_eq!(gaps, [60, 120, 240, 480, 900, 900, 900]);
+        assert_eq!(gap(0, 60), 60);
+        assert_eq!(gap(u32::MAX, 60), 900);
+        assert_eq!(gap(3, u64::MAX), 900);
+    }
+}

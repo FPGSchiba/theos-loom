@@ -211,6 +211,7 @@ fn escalation() -> DeciderCall {
         document: None,
         builder_check: None,
         at: OffsetDateTime::now_utc(),
+        unanswered: false,
     }
 }
 

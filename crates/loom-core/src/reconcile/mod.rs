@@ -7,6 +7,7 @@
 
 mod facts;
 mod failure;
+pub mod holds;
 mod rules;
 mod step;
 

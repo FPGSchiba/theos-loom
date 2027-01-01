@@ -263,6 +263,7 @@ impl Served {
             document: None,
             builder_check: None,
             at,
+            unanswered: false,
         };
         let outcome = match request {
             Ok(request) => {

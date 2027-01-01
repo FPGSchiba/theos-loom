@@ -19,7 +19,12 @@ create table runs (
     branch text not null,
     base_commit text not null,
     head_commit text,
-    inputs jsonb not null
+    inputs jsonb not null,
+    -- The stages after `ended_at` (spec P05 s11.4): captured, then closed. `judged` is `verdict`.
+    captured_at timestamptz,
+    closed_at timestamptz,
+    build_log jsonb,                      -- the capture's dispatch log, for the next implementer
+    worked boolean                        -- of a stop cause of Loom's: a real assistant message came
 );
 create index runs_item on runs (project, kind, key, started_at);
 create index runs_open on runs (started_at) where ended_at is null;
@@ -40,6 +45,7 @@ create table decider_calls (
     error text,
     head text not null,
     at timestamptz not null,
+    unanswered boolean not null default false,  -- the decider could not answer (spec P05 s11.4)
     primary key (run_id, seq)
 );
 
@@ -58,4 +64,30 @@ create table seen_items (
     key text not null,
     hash text not null,
     primary key (project, key)
+);
+
+-- Loom's faults (spec P05 s11.3): a place that a step found broken. Times are Unix seconds taken
+-- from the database's clock. Ended holds stay as history; at most one is open per place and kind.
+create table holds (
+    id bigint generated always as identity primary key,
+    place text not null,                  -- `Place`'s text
+    kind text not null check (kind in
+        ('poll', 'intake', 'start', 'settle', 'finish', 'slicing-pr', 'pr-state')),
+    what text not null,
+    since bigint not null,
+    tries integer not null check (tries >= 1),
+    next_try bigint,                      -- null waits for a restart
+    reset_known boolean not null default false, -- next_try is a rate limit's known reset
+    holds_back text[] not null default '{}',
+    ended_at bigint
+);
+create unique index holds_open on holds (place, kind) where ended_at is null;
+
+-- What the server did last, for `loom status` (spec P05 s11.9).
+create table server_status (
+    project text primary key,
+    started_at bigint not null,
+    last_pass_at bigint not null,
+    slots integer not null,
+    running integer not null
 );
