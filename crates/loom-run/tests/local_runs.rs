@@ -925,6 +925,8 @@ impl Session for LosingSession {
                 let real = exec.exit;
                 exec.exit = Box::pin(async move {
                     real.await?;
+                    // After the reader has taken the stream: the loss comes late.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
                     Err(LaunchError::Other("the container is lost".to_owned()))
                 });
             }
@@ -1140,4 +1142,99 @@ async fn the_cli_s_own_message_is_not_priced_under_a_spend_cap() {
     )
     .await;
     assert_eq!(cause, StopCause::AuthFailed);
+}
+
+// Before the CLI starts everything is Loom's, also when the wall-time cap runs out in the prelude.
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cap_that_runs_out_before_the_cli_starts_is_the_host_fault() {
+    let world = World::new().await;
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_VERSION_HANGS", "1");
+    let caps = Caps {
+        wall_time: Some(Duration::from_secs(1)),
+        ..Caps::default()
+    };
+    let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None)
+        .with_prelude_limits(PreludeLimits {
+            update: ROOMY,
+            version: ROOMY,
+        });
+    let (handle, mut rx) = runner
+        .start(with_caps(world.spec.clone(), caps))
+        .expect("start");
+    while rx.recv().await.is_some() {}
+
+    let cause = handle.join().await;
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(fault.place, Place::Host);
+    assert!(fault.what.contains("did not start in time"), "{fault}");
+    assert!(!worked);
+    world.end().await;
+}
+
+// The kit's fault is told at the kit's slug, never its URL.
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kit_that_cannot_be_fetched_is_its_repository_fault_at_its_slug() {
+    let world = World::new().await;
+    let mut spec = world.spec.clone();
+    spec.kit.version = "no-such-tag".to_owned();
+    spec.kit_slug = "k/the-kit".to_owned();
+
+    let (_, events, cause) = world.run(world.fake(), spec, None).await;
+
+    assert_eq!(ended(&events), &cause);
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(
+        fault.place,
+        Place::Repository {
+            repo: "k/the-kit".to_owned()
+        }
+    );
+    assert!(!worked);
+    world.end().await;
+}
+
+struct PanickingLauncher;
+
+impl Launcher for PanickingLauncher {
+    async fn start(&self, _ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
+        tokio::task::yield_now().await;
+        panic!("the launcher panics")
+    }
+
+    fn abort(&self, _run: RunId) -> impl Future<Output = Result<(), LaunchError>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+// A run task of Loom's that panics is Loom's fault; whether the worker had begun is unknown, so it
+// counts as if it had (decision D-h).
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_task_that_panics_is_the_host_fault_with_the_work_unknown() {
+    let world = World::new().await;
+    let runner = Runner::new(
+        config(&world.data_dir()),
+        PanickingLauncher,
+        world.store(),
+        None,
+    );
+    let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
+    while rx.recv().await.is_some() {}
+
+    let cause = handle.join().await;
+
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(fault.place, Place::Host);
+    assert!(*worked);
+    world.end().await;
 }

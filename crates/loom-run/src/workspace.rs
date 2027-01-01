@@ -154,8 +154,11 @@ impl Workspace {
     /// [`WorkspaceError::Io`] with the first entry that could not be listed or removed; the
     /// sweep still tries every other entry.
     pub async fn sweep(config: &RunConfig) -> Result<(), WorkspaceError> {
+        let mut first = None;
         // A mirror that a killed swap set aside comes back before any leftover goes.
-        mirror::restore_all(&config.data_dir.join("mirrors")).await?;
+        if let Err(error) = mirror::restore_all(&config.data_dir.join("mirrors")).await {
+            first = Some(error);
+        }
         let mut leftovers = if config.keep_run_dirs {
             Vec::new()
         } else {
@@ -167,8 +170,9 @@ impl Workspace {
             })
             .await?,
         );
+        // The only copy of a mirror that could not be put back stays where it is.
+        leftovers.retain(|path| !mirror::is_only_copy(path));
         leftovers.extend(kit::partials(config).await?);
-        let mut first = None;
         for path in leftovers {
             if let Err(error) = remove_entry(&path).await {
                 tracing::warn!(%error, "could not sweep a leftover of the data dir");
@@ -261,7 +265,14 @@ async fn clone_for_run(
         clone
             .git(&["rev-parse", "--verify", "--quiet", &default])
             .await
-            .map_err(|_| WorkspaceError::NoDefaultBranch(spec.default_branch.clone()))?;
+            .map_err(|error| match error {
+                GitError::Failed { .. } => {
+                    WorkspaceError::NoDefaultBranch(spec.default_branch.clone())
+                }
+                GitError::Spawn { .. }
+                | GitError::WorkerClone { .. }
+                | GitError::TimedOut { .. } => WorkspaceError::Local(error),
+            })?;
         default
     };
     clone

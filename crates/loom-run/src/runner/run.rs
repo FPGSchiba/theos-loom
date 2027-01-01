@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use loom_core::fault::{Fault, Place};
-use loom_core::run::{CapKind, RawStreamStore, RunEvent, RunId, StopCause, StreamKind};
+use loom_core::run::{RawStreamStore, RunEvent, RunId, StopCause, StreamKind};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -53,8 +53,10 @@ impl StepError {
     pub(super) fn fault(&self, spec: &RunSpec) -> Fault {
         match self {
             Self::Spec(error) => fault_of::spec(error),
-            Self::Workspace(error) => fault_of::workspace(error, &spec.repo_slug, &spec.component),
-            Self::Kit(error) => fault_of::kit(error, &spec.kit.repository),
+            Self::Workspace(error) => {
+                fault_of::workspace(error, &spec.repo_slug, spec.component.as_deref())
+            }
+            Self::Kit(error) => fault_of::kit(error, &spec.kit_slug),
             Self::Launch(error) => fault_of::launch(error),
         }
     }
@@ -199,7 +201,10 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         let deadline = self.spec.caps.wall_time.map(|cap| started + cap);
         let prelude = tokio::select! {
             prelude = self.prelude() => prelude?,
-            () = sleep_until_some(deadline) => Some(StopCause::Cap(CapKind::WallTime)),
+            () = sleep_until_some(deadline) => Some(self.host_fault(format!(
+                "the CLI did not start in time: the wall-time cap of {:?} ran out in its prelude",
+                self.spec.caps.wall_time.unwrap_or_default()
+            ))),
         };
         if let Some(cause) = prelude {
             return Ok(cause);

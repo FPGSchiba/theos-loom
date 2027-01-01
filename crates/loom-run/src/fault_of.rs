@@ -8,6 +8,7 @@ use crate::config::SpecError;
 use crate::git::GitError;
 use crate::kit::KitError;
 use crate::launcher::LaunchError;
+use crate::provision::ProvisionError;
 use crate::workspace::WorkspaceError;
 
 /// The place of a git error of a command that talks to `repo`: a command that failed or ran out of
@@ -23,9 +24,10 @@ fn remote(error: &GitError, repo: &str) -> Place {
 }
 
 /// The fault of a clone that could not be made: `repo` is the repository's `owner/name`,
-/// `component` the id of the component it belongs to.
+/// `component` the id of the component it belongs to. A run without a component (a slicer's, which
+/// clones the planning repository) has a bad URL or default branch told at the repository.
 #[must_use]
-pub fn workspace(error: &WorkspaceError, repo: &str, component: &str) -> Fault {
+pub fn workspace(error: &WorkspaceError, repo: &str, component: Option<&str>) -> Fault {
     let place = match error {
         WorkspaceError::Git(git) => remote(git, repo),
         WorkspaceError::MissingToken { .. }
@@ -33,9 +35,14 @@ pub fn workspace(error: &WorkspaceError, repo: &str, component: &str) -> Fault {
         | WorkspaceError::Local(_) => Place::Host,
         WorkspaceError::BadBranch(_)
         | WorkspaceError::BadUrl(_)
-        | WorkspaceError::NoDefaultBranch(_) => Place::Component {
-            component: component.to_owned(),
-        },
+        | WorkspaceError::NoDefaultBranch(_) => component.map_or_else(
+            || Place::Repository {
+                repo: repo.to_owned(),
+            },
+            |component| Place::Component {
+                component: component.to_owned(),
+            },
+        ),
     };
     Fault::new(place, error.to_string())
 }
@@ -52,6 +59,20 @@ pub fn kit(error: &KitError, repo: &str) -> Fault {
         | KitError::VersionMismatch { .. } => Place::Repository {
             repo: repo.to_owned(),
         },
+    };
+    Fault::new(place, error.to_string())
+}
+
+/// The fault of a kit that could not be copied into a clone (`repo` is the kit's repository): a
+/// file it should hold is missing or its manifest is bad, which is the kit's; a disk error is the
+/// host's.
+#[must_use]
+pub fn provision(error: &ProvisionError, repo: &str) -> Fault {
+    let place = match error {
+        ProvisionError::Missing(_) | ProvisionError::Manifest { .. } => Place::Repository {
+            repo: repo.to_owned(),
+        },
+        ProvisionError::Io { .. } => Place::Host,
     };
     Fault::new(place, error.to_string())
 }
@@ -92,6 +113,7 @@ mod tests {
     use crate::git::GitError;
     use crate::kit::KitError;
     use crate::launcher::LaunchError;
+    use crate::provision::ProvisionError;
     use crate::workspace::WorkspaceError;
 
     fn repository() -> Place {
@@ -132,10 +154,10 @@ mod tests {
     #[test]
     fn a_clone_or_fetch_that_fails_is_the_repository_s() {
         for git in [failed(), timed_out()] {
-            let fault = workspace(&WorkspaceError::Git(git), "o/n", "editor");
+            let fault = workspace(&WorkspaceError::Git(git), "o/n", Some("editor"));
             assert_eq!(fault.place, repository());
         }
-        let fault = workspace(&WorkspaceError::Git(failed()), "o/n", "editor");
+        let fault = workspace(&WorkspaceError::Git(failed()), "o/n", Some("editor"));
         assert!(fault.what.contains("repository not found"), "{fault}");
     }
 
@@ -154,12 +176,12 @@ mod tests {
             source: io(),
         });
         for error in [missing, disk, local, no_git] {
-            assert_eq!(workspace(&error, "o/n", "editor").place, Place::Host);
+            assert_eq!(workspace(&error, "o/n", Some("editor")).place, Place::Host);
         }
         let fault = workspace(
             &WorkspaceError::MissingToken { var: "T".into() },
             "o/n",
-            "c",
+            Some("c"),
         );
         assert!(fault.what.contains("`T`"), "{fault}");
     }
@@ -172,7 +194,7 @@ mod tests {
             WorkspaceError::BadBranch("-x".into()),
             WorkspaceError::NoDefaultBranch("main".into()),
         ] {
-            assert_eq!(workspace(&error, "o/n", "editor").place, component());
+            assert_eq!(workspace(&error, "o/n", Some("editor")).place, component());
         }
     }
 
@@ -228,5 +250,39 @@ mod tests {
         }
         let item = loom_core::fault::Fault::new(Place::Decider, "away");
         assert_eq!(launch(&LaunchError::Fault(item.clone())), item);
+    }
+
+    // A slicer clones the planning repository: its bad URL is that repository's, not a component's.
+    // AC: TU-05.4
+    #[test]
+    fn without_a_component_a_bad_url_is_the_repository_s() {
+        for error in [
+            WorkspaceError::BadUrl("-x".into()),
+            WorkspaceError::NoDefaultBranch("main".into()),
+        ] {
+            assert_eq!(workspace(&error, "o/n", None).place, repository());
+        }
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn a_kit_that_does_not_provision_is_its_repository_s_fault_and_a_disk_error_the_host_s() {
+        let kit_repo = Place::Repository {
+            repo: "k/kit".to_owned(),
+        };
+        for error in [
+            ProvisionError::Missing("bin".into()),
+            ProvisionError::Manifest {
+                path: "bmod.toml".into(),
+                message: "bad".to_owned(),
+            },
+        ] {
+            assert_eq!(provision(&error, "k/kit").place, kit_repo, "{error}");
+        }
+        let disk = ProvisionError::Io {
+            path: "p".into(),
+            source: io(),
+        };
+        assert_eq!(provision(&disk, "k/kit").place, Place::Host);
     }
 }

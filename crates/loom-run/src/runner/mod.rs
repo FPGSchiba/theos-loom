@@ -12,6 +12,7 @@ mod watch;
 use std::sync::Arc;
 use std::time::Duration;
 
+use loom_core::fault::{Fault, Place};
 use loom_core::run::{RawStreamStore, RunEvent, RunId, StopCause};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -112,7 +113,8 @@ where
     /// Starts a run of `spec` in the background. Its events arrive on the receiver, the last
     /// one `RunEnded`; the receiver must be read, or the run waits for it. The one exception:
     /// should the run's task panic, the channel closes without `RunEnded`, and
-    /// [`RunHandle::join`] returns `Failed { exit_code: None }`.
+    /// [`RunHandle::join`] returns a fault of the host's with `worked` set (whether the worker had
+    /// begun is unknown, so it counts as if it had).
     ///
     /// # Errors
     /// [`RunError::NoRuntime`] outside a Tokio runtime.
@@ -168,7 +170,10 @@ impl RunHandle {
         self.task.await.unwrap_or_else(|error| {
             tracing::error!(%error, run = %self.id, "the run's task failed");
             Ended {
-                cause: StopCause::Failed { exit_code: None },
+                cause: StopCause::Loom {
+                    fault: Fault::new(Place::Host, format!("the run's task failed: {error}")),
+                    worked: true,
+                },
                 // Nobody stopped the session.
                 stopped: false,
             }

@@ -717,7 +717,7 @@ async fn a_slicer_whose_epic_is_unknown_or_whose_kit_has_no_scripts_is_not_start
     assert_eq!(
         prepare_place(&bare),
         &Place::Repository {
-            repo: rig.world.kit_ref().repository
+            repo: "shop/kit".to_owned()
         }
     );
     assert_eq!(rig.runs.open().await?.len(), 0);
@@ -980,15 +980,94 @@ async fn a_kit_that_cannot_be_fetched_is_its_repository_s_fault() -> Res<()> {
     let rig = Rig::new().await?;
     let mut plan = rig.world.plan(Role::Refiner, 1, Vec::new());
     plan.kit.version = "no-such-tag".into();
-    let repository = plan.kit.repository.clone();
 
     let error = rig.driver.run(plan).await.expect_err("no such kit version");
 
     assert_eq!(
         prepare_place(&error),
-        &Place::Repository { repo: repository }
+        &Place::Repository {
+            repo: "shop/kit".to_owned()
+        }
     );
     assert!(prepare_error(&error, "kit"), "{error}");
     assert_eq!(rig.runs.open().await?.len(), 0);
+    rig.finish().await
+}
+
+// A story's bad default branch is its component's fault; a slicer clones the planning repository,
+// so the same fault there is that repository's.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_default_branch_that_is_not_there_is_the_component_s_or_the_planning_repo_s_fault()
+-> Res<()> {
+    let rig = Rig::new().await?;
+    let mut story = rig.world.plan(Role::Refiner, 1, Vec::new());
+    story.default_branch = "no-such-branch".into();
+    let mut slicer = rig.world.slicing_plan();
+    slicer.default_branch = "no-such-branch".into();
+
+    let story = rig.driver.run(story).await.expect_err("no default branch");
+    let slicer = rig.driver.run(slicer).await.expect_err("no default branch");
+
+    assert_eq!(
+        prepare_place(&story),
+        &Place::Component {
+            component: "web".to_owned()
+        }
+    );
+    assert_eq!(
+        prepare_place(&slicer),
+        &Place::Repository {
+            repo: "shop/planning".to_owned()
+        }
+    );
+    rig.finish().await
+}
+
+// A run cancelled before it is prepared is a cancel, not a fault of the host.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_cancelled_before_it_is_prepared_is_a_cancel() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.driver.stop();
+
+    let error = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await
+        .expect_err("stopped");
+
+    assert!(matches!(error, DriverError::Cancelled), "{error}");
+    rig.finish().await
+}
+
+// The database has no place (decision D-i): a refused start hook or a record that cannot be written
+// is no `Prepare` fault.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_database_error_in_the_preparation_is_not_a_fault_of_a_place() -> Res<()> {
+    let rig = Rig::new().await?;
+    let hook: loom::driver::StartHook =
+        Box::new(|_| Box::pin(async { Err("the move was refused".to_owned()) }));
+
+    let refused = rig
+        .driver
+        .run_with(rig.world.plan(Role::Refiner, 1, Vec::new()), Some(hook))
+        .await
+        .expect_err("the hook fails");
+    sqlx::query("alter table runs rename to runs_gone")
+        .execute(rig.db.pool())
+        .await?;
+    let unwritten = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await
+        .expect_err("no record can be written");
+
+    assert!(
+        matches!(&refused, DriverError::Record(why) if why.contains("refused")),
+        "{refused}"
+    );
+    assert!(matches!(unwritten, DriverError::Record(_)), "{unwritten}");
     rig.finish().await
 }

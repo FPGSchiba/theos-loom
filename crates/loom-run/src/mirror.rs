@@ -108,27 +108,30 @@ pub(crate) async fn create_mirror(
         let _ = remove_dir(&partial).await;
         return Err(error.into());
     }
-    swap_in(mirror, &partial).await
+    swap_in(mirror, &partial)?;
+    remove_dead(mirror).await;
+    Ok(())
 }
 
 /// Renames `from` to `to`.
-async fn rename(from: &Path, to: &Path) -> Result<(), WorkspaceError> {
-    tokio::fs::rename(from, to)
-        .await
-        .map_err(|source| WorkspaceError::Io {
-            what: "rename",
-            path: from.to_owned(),
-            source,
-        })
+fn rename(from: &Path, to: &Path) -> Result<(), WorkspaceError> {
+    std::fs::rename(from, to).map_err(|source| WorkspaceError::Io {
+        what: "rename",
+        path: from.to_owned(),
+        source,
+    })
 }
 
 /// Puts the complete `partial` in the place of `mirror`: the old one is renamed to a unique
 /// `<mirror>.dead-<…>` sibling first, so it is never missing for longer than between two renames
 /// ([`restore`] covers a kill there), and removed once the new one is in place, best effort. A
 /// dead sibling that stays is harmless: nothing reads it, and the next swap tries again.
-async fn swap_in(mirror: &Path, partial: &Path) -> Result<(), WorkspaceError> {
+///
+/// Blocking calls, no `.await` between the two renames: a cancelled task can never be dropped
+/// while the mirror's path holds nothing.
+fn swap_in(mirror: &Path, partial: &Path) -> Result<(), WorkspaceError> {
     if !mirror.exists() {
-        return rename(partial, mirror).await;
+        return rename(partial, mirror);
     }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -141,73 +144,97 @@ async fn swap_in(mirror: &Path, partial: &Path) -> Result<(), WorkspaceError> {
             SWAPS.fetch_add(1, Ordering::Relaxed)
         ),
     );
-    rename(mirror, &dead).await?;
-    if let Err(error) = rename(partial, mirror).await {
+    rename(mirror, &dead)?;
+    if let Err(error) = rename(partial, mirror) {
         // The old mirror goes back; the complete clone is of no use without its place.
-        if let Err(back) = rename(&dead, mirror).await {
+        if let Err(back) = rename(&dead, mirror) {
             tracing::error!(%back, mirror = %mirror.display(), "could not put the old mirror back");
         }
         return Err(error);
     }
-    remove_dead(mirror).await;
     Ok(())
 }
 
 /// Puts the set-aside mirror back when `mirror` is missing and one is there: Loom was killed
-/// between the two renames of a swap. The newest of several is the one (an older one can only
-/// be a leftover of an earlier swap whose removal failed, and then `mirror` was not missing).
+/// between the two renames of a swap. The newest swap, by the time in the name, is the one (an
+/// older one can only be a leftover of an earlier swap whose removal failed, and then `mirror` was
+/// not missing).
 pub(crate) async fn restore(mirror: &Path) -> Result<(), WorkspaceError> {
     if mirror.exists() {
         return Ok(());
     }
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
-    for dead in dead_siblings(mirror).await {
-        let modified = tokio::fs::metadata(&dead)
-            .await
-            .and_then(|meta| meta.modified())
-            .unwrap_or(UNIX_EPOCH);
-        if newest.as_ref().is_none_or(|(best, _)| modified > *best) {
-            newest = Some((modified, dead));
-        }
-    }
-    let Some((_, dead)) = newest else {
+    let newest = dead_siblings(mirror)
+        .await?
+        .into_iter()
+        .max_by_key(|dead| swapped_at(dead));
+    let Some(dead) = newest else {
         return Ok(());
     };
     tracing::warn!(mirror = %mirror.display(), "a swap of the mirror was interrupted; putting the old one back");
-    rename(&dead, mirror).await
+    rename(&dead, mirror)
+}
+
+/// The time (nanoseconds since the epoch) a set-aside mirror's name says it was set aside at; 0
+/// when the name has none.
+fn swapped_at(dead: &Path) -> u128 {
+    let name = dead.file_name().map(|n| n.to_string_lossy().into_owned());
+    name.as_deref()
+        .and_then(|name| name.rsplit_once(DEAD))
+        .and_then(|(_, tail)| tail.split('-').nth(1))
+        .and_then(|nanos| nanos.parse().ok())
+        .unwrap_or(0)
 }
 
 /// [`restore`] for every mirror under `dir` that has a set-aside one: the start of the service
-/// runs it before it removes leftovers.
+/// runs it before it removes leftovers. One mirror that cannot be restored does not stop the
+/// others; the first error is returned.
 pub(crate) async fn restore_all(dir: &Path) -> Result<(), WorkspaceError> {
+    let mut first = None;
     for dead in entries(dir, |name| name.contains(DEAD)).await? {
         let name = dead
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if let Some((own, _)) = name.split_once(DEAD) {
-            restore(&dir.join(own)).await?;
+        if let Some((own, _)) = name.split_once(DEAD)
+            && let Err(error) = restore(&dir.join(own)).await
+        {
+            tracing::warn!(%error, "could not restore a mirror");
+            first.get_or_insert(error);
         }
     }
-    Ok(())
+    first.map_or(Ok(()), Err)
+}
+
+/// Whether `leftover` is a set-aside mirror with nothing in its mirror's place: the only copy
+/// there is, which no sweep may remove.
+pub(crate) fn is_only_copy(leftover: &Path) -> bool {
+    let name = leftover
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    let Some((own, _)) = name.as_deref().and_then(|name| name.split_once(DEAD)) else {
+        return false;
+    };
+    !leftover.with_file_name(own).exists()
 }
 
 /// The set-aside mirrors of `mirror`.
-async fn dead_siblings(mirror: &Path) -> Vec<PathBuf> {
+async fn dead_siblings(mirror: &Path) -> Result<Vec<PathBuf>, WorkspaceError> {
     let (Some(parent), Some(own)) = (mirror.parent(), mirror.file_name()) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut prefix = own.to_owned();
     prefix.push(DEAD);
     let prefix = prefix.to_string_lossy().into_owned();
-    entries(parent, |name| name.starts_with(&prefix))
-        .await
-        .unwrap_or_default()
+    entries(parent, |name| name.starts_with(&prefix)).await
 }
 
 /// Removes the dead siblings of `mirror`, best effort.
 async fn remove_dead(mirror: &Path) {
-    for dead in dead_siblings(mirror).await {
+    let dead_ones = dead_siblings(mirror).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not list the dropped mirrors");
+        Vec::new()
+    });
+    for dead in dead_ones {
         if let Err(cleanup) = remove_dir(&dead).await {
             tracing::warn!(%cleanup, "could not remove a dropped mirror");
         }
@@ -504,5 +531,42 @@ proxy_image = 'p'
             "no partial mirror"
         );
         drop(silent);
+    }
+
+    // The newest swap is the one to restore, by the time in the name, not by the folder's mtime.
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn the_set_aside_mirror_that_is_newest_by_its_name_is_restored() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mirror = tmp.path().join("m.git");
+        // The newer swap's folder is made first, so the older one has the later mtime.
+        for name in ["m.git.dead-1-200-0", "m.git.dead-1-100-0"] {
+            std::fs::create_dir_all(tmp.path().join(name)).expect("dead");
+            std::fs::write(tmp.path().join(name).join("which"), name).expect("marker");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        restore(&mirror).await.expect("restore");
+
+        let which = std::fs::read_to_string(mirror.join("which")).expect("marker");
+        assert_eq!(which, "m.git.dead-1-200-0");
+    }
+
+    // The second rename failing puts the old mirror back.
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn a_swap_whose_second_rename_fails_leaves_the_old_mirror_in_place() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (_repo, mirror) = repo_and_mirror(tmp.path()).await;
+        let missing_partial = tmp.path().join("mirror.git.partial");
+
+        let swapped = swap_in(&mirror, &missing_partial);
+
+        assert!(
+            matches!(swapped, Err(WorkspaceError::Io { .. })),
+            "{swapped:?}"
+        );
+        assert!(readable(&mirror), "the old mirror is back at its path");
+        assert_eq!(names(tmp.path()), ["mirror.git", "repo"]);
     }
 }

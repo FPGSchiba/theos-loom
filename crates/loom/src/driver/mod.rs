@@ -51,7 +51,7 @@ use crate::inspect::{InspectError, InspectRepo};
 use crate::poll::PlanningClone;
 use crate::verdict::{BranchPrs, Check, Finding, Report};
 use events::Recorded;
-use prepare::{PrepLauncher, Shared, State};
+use prepare::{PrepLauncher, PrepareError, Shared, State};
 
 pub use capture::{Captured, Capturing, RunCapturer};
 pub use spec::{ENV_LOG, ENV_SOCKET, Placement, Settings};
@@ -87,6 +87,8 @@ pub struct RunPlan {
     pub default_branch: String,
     /// The pinned workflow kit.
     pub kit: KitRef,
+    /// The kit's repository as `owner/name`, where a fault of its fetch is told.
+    pub kit_slug: String,
     /// The run's caps.
     pub caps: Caps,
     /// The model, or the CLI's default.
@@ -130,9 +132,16 @@ pub enum DriverError {
     /// The run's files, record or socket could not be prepared; the run did not start.
     #[error("the run could not be prepared: {0}")]
     Prepare(Fault),
-    /// The run's record could not be written or read.
+    /// The run's record could not be read, or written after the run ended.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The run's record could not be written while it was prepared: the database has no place
+    /// (spec P05 §11.2), so this is no [`DriverError::Prepare`] fault.
+    #[error("the run's record could not be written: {0}")]
+    Record(String),
+    /// The driver was stopped before the run was prepared.
+    #[error("the run was cancelled before it was prepared")]
+    Cancelled,
     /// The verdict could not be made.
     #[error("the verdict could not be made: {0}")]
     Verdict(#[from] CheckError),
@@ -333,23 +342,26 @@ where
         seen: &events::Seen,
         state: &State,
     ) -> Result<RunResult, DriverError> {
-        if let Some(fault) = &state.error {
-            return Err(DriverError::Prepare(fault.clone()));
+        match &state.error {
+            Some(PrepareError::Fault(fault)) => return Err(DriverError::Prepare(fault.clone())),
+            Some(PrepareError::Record(why)) => return Err(DriverError::Record(why.clone())),
+            None => {}
         }
         let Some(brief) = state.brief.clone() else {
             // The runner's own fault (the clone, the kit, the launcher) when it named one.
-            return Err(DriverError::Prepare(match cause {
-                StopCause::Loom { fault, .. } => fault.clone(),
+            return Err(match cause {
+                StopCause::Loom { fault, .. } => DriverError::Prepare(fault.clone()),
+                StopCause::Cancelled => DriverError::Cancelled,
                 StopCause::Completed
                 | StopCause::Failed { .. }
                 | StopCause::Cap(_)
                 | StopCause::NoPrice { .. }
                 | StopCause::RateLimited { .. }
-                | StopCause::AuthFailed
-                | StopCause::Cancelled => {
-                    Fault::new(Place::Host, "the run ended before it was prepared")
-                }
-            }));
+                | StopCause::AuthFailed => DriverError::Prepare(Fault::new(
+                    Place::Host,
+                    "the run ended before it was prepared",
+                )),
+            });
         };
         let taken = self.capture(run, plan, cause, state).await;
         let (cause, head, captured, failed) = match taken {

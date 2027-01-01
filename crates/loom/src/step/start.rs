@@ -8,7 +8,9 @@
 use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
+use loom_run::config::KitRef;
 
+use super::repos::slug_of;
 use super::{StepDeps, StepError, leftovers, transition};
 use crate::driver::{RunPlan, RunResult, StartHook};
 
@@ -108,8 +110,17 @@ async fn plan(
         branch: branch_of(role, item),
         default_branch,
         kit: deps.settings.kit.clone(),
+        kit_slug: kit_slug(&deps.settings.kit)?,
         caps: deps.settings.caps.of(role),
         model: deps.settings.model.clone(),
+    })
+}
+
+/// The kit's repository as `owner/name`.
+fn kit_slug(kit: &KitRef) -> Result<String, StepError> {
+    slug_of(&kit.repository).ok_or_else(|| {
+        // Not the URL: it may hold a credential.
+        StepError::Plan("the kit's repository names no owner and repository".to_owned())
     })
 }
 

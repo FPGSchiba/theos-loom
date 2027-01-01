@@ -203,6 +203,7 @@ impl World {
             branch: format!("story/{STORY}"),
             default_branch: MAIN.into(),
             kit: self.kit_ref(),
+            kit_slug: "shop/kit".into(),
             caps: Caps::default(),
             model: None,
         }
@@ -227,6 +228,7 @@ impl World {
             branch: format!("loom/slice-{EPIC}"),
             default_branch: MAIN.into(),
             kit: self.kit_ref(),
+            kit_slug: "shop/kit".into(),
             caps: Caps::default(),
             model: None,
         }

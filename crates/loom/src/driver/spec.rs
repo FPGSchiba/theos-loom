@@ -71,10 +71,12 @@ pub(super) fn run_spec(plan: &RunPlan, settings: &Settings) -> RunSpec {
         story_key: plan.item.key.clone(),
         repo_url: plan.repo_url.clone(),
         repo_slug: plan.repo_slug.clone(),
-        component: plan.item.component.clone(),
+        // A slicer clones the planning repository, not a component's.
+        component: (plan.role != loom_core::kit::Role::Slicer).then(|| plan.item.component.clone()),
         story_branch: plan.branch.clone(),
         default_branch: plan.default_branch.clone(),
         kit: plan.kit.clone(),
+        kit_slug: plan.kit_slug.clone(),
         prompt: prompt(plan),
         model: plan.model.clone(),
         extra_args: vec![

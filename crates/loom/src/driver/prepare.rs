@@ -39,18 +39,26 @@ use crate::poll::hash::content_hash;
 /// A step of the preparation failed: a fault of Loom's (spec P05 §11.6, everything before the CLI
 /// starts is), at the place of the step that failed. The driver returns it; the runner passes it on
 /// as the run's cause.
-#[derive(Debug, thiserror::Error)]
-#[error("{}", .fault.what)]
-pub(super) struct PrepareError {
-    pub fault: Fault,
+#[derive(Debug, Clone, thiserror::Error)]
+pub(super) enum PrepareError {
+    /// A fault of Loom's at a place.
+    #[error("{}", .0.what)]
+    Fault(Fault),
+    /// The database refused to record the run (a start hook, the run's record). It has no place
+    /// (spec P05 §11.2, decision D-i): the driver returns it apart from a fault.
+    #[error("{0}")]
+    Record(String),
 }
 
 impl PrepareError {
     fn new(place: Place, what: String) -> Self {
-        Self {
-            fault: Fault::new(place, what),
-        }
+        Self::Fault(Fault::new(place, what))
     }
+}
+
+/// Adds what was being done to a database error.
+fn record<E: Display>(what: &'static str) -> impl FnOnce(E) -> PrepareError {
+    move |e| PrepareError::Record(format!("{what}: {e}"))
 }
 
 /// Adds what was being done to an error that is the host's: a disk, a socket, a git of this
@@ -78,7 +86,7 @@ pub(super) struct State {
     /// The socket server's cancellation and task.
     pub serve: Option<(CancellationToken, JoinHandle<()>)>,
     /// Why the preparation failed.
-    pub error: Option<Fault>,
+    pub error: Option<PrepareError>,
 }
 
 /// What a run gets from the planning repo.
@@ -144,13 +152,6 @@ impl Shared {
         std::mem::take(&mut *self.state.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The kit's repository, where a kit that is broken is told.
-    fn kit_place(&self) -> Place {
-        Place::Repository {
-            repo: self.plan.kit.repository.clone(),
-        }
-    }
-
     /// Prepares the run named by `ctx` and returns the launch with the run's mounts and variables.
     async fn prepare(&self, ctx: LaunchContext) -> Result<LaunchContext, PrepareError> {
         let run = ctx.run;
@@ -173,7 +174,7 @@ impl Shared {
         let kit = Kit::prepare(&self.config, &self.plan.kit, &self.kit_auth)
             .await
             .map_err(|e| {
-                let fault = fault_of::kit(&e, &self.plan.kit.repository);
+                let fault = fault_of::kit(&e, &self.plan.kit_slug);
                 PrepareError::new(
                     fault.place,
                     format!("cannot prepare the kit: {}", fault.what),
@@ -189,7 +190,7 @@ impl Shared {
         if let Some(hook) = hook {
             hook(run)
                 .await
-                .map_err(at("the run was not allowed to start"))?;
+                .map_err(record("the run was not allowed to start"))?;
         }
         self.runs
             .start(&NewRun {
@@ -204,7 +205,7 @@ impl Shared {
                 inputs,
             })
             .await
-            .map_err(at("cannot record the run"))?;
+            .map_err(record("cannot record the run"))?;
         let _ = self.recorded.send(Recorded::Yes);
         let mut launch = ctx;
         launch
@@ -224,8 +225,13 @@ impl Shared {
         let plan = &self.plan;
         let run = ctx.run;
         if plan.role == Role::Slicer {
-            loom_run::provision::provision(ctx.workspace.path(), &ctx.kit)
-                .map_err(at_place(self.kit_place(), "cannot provision the kit"))?;
+            loom_run::provision::provision(ctx.workspace.path(), &ctx.kit).map_err(|e| {
+                let fault = fault_of::provision(&e, &self.plan.kit_slug);
+                PrepareError::new(
+                    fault.place,
+                    format!("cannot provision the kit: {}", fault.what),
+                )
+            })?;
         }
         let mut runs = plan.earlier_runs.clone();
         runs.push(run);
@@ -298,7 +304,7 @@ impl Shared {
     /// Records why the preparation failed; the run has no record when it failed before it.
     fn fail(&self, error: &PrepareError, run: RunId) {
         tracing::error!(%run, "the run could not be prepared: {error}");
-        self.note(|s| s.error = Some(error.fault.clone()));
+        self.note(|s| s.error = Some(error.clone()));
         self.settle();
     }
 
@@ -333,7 +339,12 @@ impl<L: Launcher + 'static> Launcher for PrepLauncher<L> {
             }
             Err(error) => {
                 self.shared.fail(&error, run);
-                Err(LaunchError::Fault(error.fault))
+                Err(match error {
+                    PrepareError::Fault(fault) => LaunchError::Fault(fault),
+                    // No place to name: the runner tells the run's end as the host's, and the
+                    // driver reads the state, not that cause.
+                    PrepareError::Record(why) => LaunchError::Other(why),
+                })
             }
         }
     }

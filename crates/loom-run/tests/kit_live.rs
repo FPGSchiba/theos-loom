@@ -302,10 +302,11 @@ async fn run_live(
         story_key: STORY.to_owned(),
         repo_url: remote.display().to_string(),
         repo_slug: "o/n".to_owned(),
-        component: "c".to_owned(),
+        component: Some("c".to_owned()),
         story_branch: format!("story/{STORY}"),
         default_branch: "main".to_owned(),
         kit: kit.clone(),
+        kit_slug: "k/kit".to_owned(),
         prompt,
         model: None,
         extra_args: vec![

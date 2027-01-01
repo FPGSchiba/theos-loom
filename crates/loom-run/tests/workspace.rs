@@ -8,7 +8,7 @@ use loom_core::run::RunId;
 use loom_run::config::KitRef;
 use loom_run::git_auth::GitAuth;
 use loom_run::kit::Kit;
-use loom_run::workspace::Workspace;
+use loom_run::workspace::{Workspace, WorkspaceError, run_dir};
 use support::{commit_files, config, git, make_repo, plugin_json, spec};
 
 fn kit_ref(repo: &Path, version: &str) -> KitRef {
@@ -588,4 +588,24 @@ async fn tags_named_as_loom_s_branches_do_not_keep_a_run_from_starting() {
         );
         assert_eq!(git(ws.path(), &["tag"]), "", "a run gets no tags");
     }
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_default_branch_that_is_not_there_is_a_typed_error_and_leaves_no_run_dir() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, &[("a.txt", "a")]);
+    let config = config(&tmp.path().join("data"));
+    let mut spec = spec(&repo, "story/ED-12", kit_ref(&repo, "v1"));
+    spec.default_branch = "no-such-branch".to_owned();
+    let run = RunId::new();
+
+    let error = Workspace::prepare(&config, run, &spec, &GitAuth::ambient()).await;
+
+    assert!(
+        matches!(&error, Err(WorkspaceError::NoDefaultBranch(branch)) if branch == "no-such-branch"),
+        "{error:?}"
+    );
+    assert!(!run_dir(&config, run).exists());
 }
