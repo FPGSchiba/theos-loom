@@ -12,6 +12,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+use loom_core::fault::Fault;
 use loom_core::run::{RunEvent, RunId};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -55,6 +56,10 @@ pub enum LaunchError {
     /// The session was stopped; it runs nothing more.
     #[error("the session is stopped")]
     Stopped,
+    /// A fault the caller of the launcher has already placed (the preparation of a run, which
+    /// wraps the real launcher); the runner passes it on unchanged (spec P05 §11.6).
+    #[error("{}", .0.what)]
+    Fault(Fault),
     /// Any other failure of the launcher.
     #[error("{0}")]
     Other(String),

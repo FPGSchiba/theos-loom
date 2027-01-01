@@ -6,8 +6,6 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use loom_core::run::RunId;
 use thiserror::Error;
@@ -16,19 +14,20 @@ use crate::config::{RunConfig, RunSpec};
 use crate::git::{self, GitError};
 use crate::git_auth::{AuthError, GitAuth};
 use crate::ident::short_hash;
+use crate::mirror::{self, DEAD, PARTIAL};
 use crate::remove::remove_tree;
 use crate::worker_clone::UnstartedClone;
 use crate::{kit, locks};
 
-/// What a dropped mirror's name gets, before a unique suffix.
-const DEAD: &str = ".dead-";
-
 /// The clone could not be made.
 #[derive(Debug, Error)]
 pub enum WorkspaceError {
-    /// A git command failed.
+    /// A git command that talks to the repository failed: the mirror's clone or fetch.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// A git command on this machine failed: the run's clone of the mirror.
+    #[error(transparent)]
+    Local(GitError),
     /// The token variable of the repository is not set; only its name is said.
     #[error("the token variable `{var}` is not set")]
     MissingToken {
@@ -52,6 +51,9 @@ pub enum WorkspaceError {
     /// A repository URL that git would read as an option.
     #[error("invalid repository url {0:?}")]
     BadUrl(String),
+    /// The repository has no branch of the component's default branch name.
+    #[error("the repository has no default branch {0:?}")]
+    NoDefaultBranch(String),
 }
 
 impl From<AuthError> for WorkspaceError {
@@ -152,6 +154,8 @@ impl Workspace {
     /// [`WorkspaceError::Io`] with the first entry that could not be listed or removed; the
     /// sweep still tries every other entry.
     pub async fn sweep(config: &RunConfig) -> Result<(), WorkspaceError> {
+        // A mirror that a killed swap set aside comes back before any leftover goes.
+        mirror::restore_all(&config.data_dir.join("mirrors")).await?;
         let mut leftovers = if config.keep_run_dirs {
             Vec::new()
         } else {
@@ -159,7 +163,7 @@ impl Workspace {
         };
         leftovers.extend(
             entries(&config.data_dir.join("mirrors"), |name| {
-                name.ends_with(".partial") || name.contains(DEAD)
+                name.ends_with(PARTIAL) || name.contains(DEAD)
             })
             .await?,
         );
@@ -238,9 +242,12 @@ async fn clone_for_run(
     let clone = {
         // The fetch changes the mirror and the clone reads it: hold the lock for both.
         let _guard = locks::lock(mirror).await;
-        refresh_mirror(mirror, url, auth, git::FETCH_LIMIT, git::CLONE_LIMIT).await?;
-        UnstartedClone::clone_from(mirror, run_dir, work).await?
+        mirror::refresh_mirror(mirror, url, auth, git::FETCH_LIMIT, git::CLONE_LIMIT).await?;
+        UnstartedClone::clone_from(mirror, run_dir, work)
+            .await
+            .map_err(WorkspaceError::Local)?
     };
+    let local = WorkspaceError::Local;
     let origin_branch = format!("refs/remotes/origin/{}", spec.story_branch);
     let exists = clone
         .git(&["rev-parse", "--verify", "--quiet", &origin_branch])
@@ -250,274 +257,20 @@ async fn clone_for_run(
     let start = if exists {
         origin_branch
     } else {
-        format!("refs/remotes/origin/{}", spec.default_branch)
+        let default = format!("refs/remotes/origin/{}", spec.default_branch);
+        clone
+            .git(&["rev-parse", "--verify", "--quiet", &default])
+            .await
+            .map_err(|_| WorkspaceError::NoDefaultBranch(spec.default_branch.clone()))?;
+        default
     };
     clone
         .git(&["switch", "--quiet", "-C", &spec.story_branch, &start])
-        .await?;
+        .await
+        .map_err(local)?;
     clone
         .git(&["remote", "set-url", "origin", &spec.repo_url])
-        .await?;
+        .await
+        .map_err(local)?;
     Ok(clone)
-}
-
-/// Brings `mirror` up to date with `url`, or makes it: a fetch when it exists, else a first
-/// clone. When the fetch fails for any reason (it timed out, or a git killed earlier left
-/// `*.lock` files that make every later fetch fail), the mirror is dropped and cloned afresh,
-/// once; when that clone fails too, its error is returned. The caller holds the mirror's lock.
-async fn refresh_mirror(
-    mirror: &Path,
-    url: &OsStr,
-    auth: &GitAuth,
-    fetch_limit: Duration,
-    clone_limit: Duration,
-) -> Result<(), WorkspaceError> {
-    if mirror.exists() {
-        match fetch_mirror(mirror, auth, fetch_limit).await {
-            Ok(()) => return Ok(()),
-            // The mirror is fine; a first clone would lack the token too.
-            Err(error @ WorkspaceError::MissingToken { .. }) => return Err(error),
-            Err(error) => {
-                tracing::warn!(%error, mirror = %mirror.display(), "the fetch failed; cloning the mirror afresh");
-                drop_mirror(mirror).await?;
-            }
-        }
-    }
-    create_mirror(mirror, url, auth, clone_limit).await
-}
-
-/// Every object a mirror takes from its remote is checked (spec P05 §10.10 H4), on the fetch and
-/// on the first clone. The clone is `--no-local`, so a remote that is a local path goes through
-/// the same transport and the same check.
-const FSCK: &str = "fetch.fsckObjects=true";
-
-/// Fetches `mirror`, bounded by git's low-speed limits and `limit` ([`GitAuth::network`]).
-async fn fetch_mirror(
-    mirror: &Path,
-    auth: &GitAuth,
-    limit: Duration,
-) -> Result<(), WorkspaceError> {
-    // Run outside the mirror (`--git-dir`), so no process of the fetch has it as its working
-    // directory and it can be dropped even while a killed fetch's helper still winds down.
-    let args = [
-        "--git-dir".as_ref(),
-        mirror.as_os_str(),
-        "-c".as_ref(),
-        FSCK.as_ref(),
-        "fetch".as_ref(),
-        "--prune".as_ref(),
-        "--quiet".as_ref(),
-    ];
-    auth.network(None, &args, limit).await?;
-    Ok(())
-}
-
-/// Drops `mirror` at once: renames it to a unique `<mirror>.dead-<…>` sibling, so no later
-/// prepare can take a half-deleted mirror for a good one, then removes every dead sibling of
-/// it, this one and any an earlier failed removal left, best effort. A dead sibling that stays
-/// is harmless: nothing reads it, and the next drop tries again.
-async fn drop_mirror(mirror: &Path) -> Result<(), WorkspaceError> {
-    static DROPS: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let mut name = mirror.as_os_str().to_owned();
-    name.push(format!(
-        "{DEAD}{}-{nanos}-{}",
-        std::process::id(),
-        DROPS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let dead = PathBuf::from(name);
-    tokio::fs::rename(mirror, &dead)
-        .await
-        .map_err(|source| WorkspaceError::Io {
-            what: "rename",
-            path: mirror.to_owned(),
-            source,
-        })?;
-    remove_dead(mirror).await;
-    Ok(())
-}
-
-/// Removes the dead siblings of `mirror`, best effort.
-async fn remove_dead(mirror: &Path) {
-    let (Some(parent), Some(own)) = (mirror.parent(), mirror.file_name()) else {
-        return;
-    };
-    let mut prefix = own.to_owned();
-    prefix.push(DEAD);
-    let prefix = prefix.to_string_lossy().into_owned();
-    let Ok(mut entries) = tokio::fs::read_dir(parent).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        if entry.file_name().to_string_lossy().starts_with(&prefix)
-            && let Err(cleanup) = remove_dir(&entry.path()).await
-        {
-            tracing::warn!(%cleanup, "could not remove a dropped mirror");
-        }
-    }
-}
-
-/// Clones the mirror beside its final path and renames it, so a cancelled, crashed or timed-out
-/// first clone never leaves a half mirror that later runs would take for a good one. The clone
-/// is bounded by git's low-speed limits and `limit` ([`GitAuth::network`]).
-async fn create_mirror(
-    mirror: &Path,
-    url: &OsStr,
-    auth: &GitAuth,
-    limit: Duration,
-) -> Result<(), WorkspaceError> {
-    let mut name = mirror.as_os_str().to_owned();
-    name.push(".partial");
-    let partial = PathBuf::from(name);
-    if partial.exists() {
-        remove_dir(&partial).await?;
-    }
-    let args = [
-        "clone".as_ref(),
-        "--mirror".as_ref(),
-        // `clone -c` sets it in the mirror's own config, before the first fetch.
-        "-c".as_ref(),
-        FSCK.as_ref(),
-        "--no-local".as_ref(),
-        "--quiet".as_ref(),
-        "--".as_ref(),
-        url,
-        partial.as_os_str(),
-    ];
-    if let Err(error) = auth.network(None, &args, limit).await {
-        // Best effort: the error that matters is the clone's. A partial left here is removed
-        // by the next first clone.
-        let _ = remove_dir(&partial).await;
-        return Err(error.into());
-    }
-    tokio::fs::rename(&partial, mirror)
-        .await
-        .map_err(|source| WorkspaceError::Io {
-            what: "rename",
-            path: partial.clone(),
-            source,
-        })
-}
-
-async fn remove_dir(path: &Path) -> Result<(), WorkspaceError> {
-    remove_tree(path)
-        .await
-        .map_err(|source| WorkspaceError::Io {
-            what: "remove",
-            path: path.to_owned(),
-            source,
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::process::Command;
-
-    use super::*;
-
-    fn git_in(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?}");
-    }
-
-    // AC: TU-03.1
-    #[tokio::test]
-    async fn a_stalled_fetch_times_out_and_drops_the_mirror() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).expect("repo dir");
-        git_in(&repo, &["init", "-q", "-b", "main"]);
-        std::fs::write(repo.join("a.txt"), "a").expect("write");
-        git_in(&repo, &["add", "."]);
-        git_in(
-            &repo,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "a",
-            ],
-        );
-        let mirror = tmp.path().join("mirror.git");
-        create_mirror(
-            &mirror,
-            repo.as_os_str(),
-            &GitAuth::ambient(),
-            git::CLONE_LIMIT,
-        )
-        .await
-        .expect("mirror");
-        // A server that accepts the connection and never answers.
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = silent.local_addr().expect("addr").port();
-        let url = format!("http://127.0.0.1:{port}/r.git");
-        git_in(&mirror, &["remote", "set-url", "origin", &url]);
-        git_in(&mirror, &["config", "remote.origin.proxy", ""]);
-
-        let limit = Duration::from_secs(2);
-
-        let fetched = tokio::time::timeout(
-            Duration::from_secs(30),
-            refresh_mirror(&mirror, OsStr::new(&url), &GitAuth::ambient(), limit, limit),
-        )
-        .await
-        .expect("the fetch and the fresh clone end within their limits");
-
-        assert!(
-            matches!(fetched, Err(WorkspaceError::Git(GitError::TimedOut { .. }))),
-            "{fetched:?}"
-        );
-        let left: Vec<_> = std::fs::read_dir(tmp.path())
-            .expect("read")
-            .map(|e| e.expect("entry").file_name())
-            .collect();
-        assert_eq!(
-            left,
-            vec!["repo"],
-            "the mirror is dropped, nothing of it is left"
-        );
-        drop(silent);
-    }
-
-    // AC: TU-03.1
-    #[tokio::test]
-    async fn a_stalled_first_clone_times_out_and_leaves_no_mirror() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = silent.local_addr().expect("addr").port();
-        let url = format!("http://127.0.0.1:{port}/r.git");
-        let mirror = tmp.path().join("mirror.git");
-
-        let created = tokio::time::timeout(
-            Duration::from_secs(30),
-            create_mirror(
-                &mirror,
-                OsStr::new(&url),
-                &GitAuth::ambient(),
-                Duration::from_secs(2),
-            ),
-        )
-        .await
-        .expect("the clone ends within its limit");
-
-        assert!(
-            matches!(created, Err(WorkspaceError::Git(GitError::TimedOut { .. }))),
-            "{created:?}"
-        );
-        assert!(!mirror.exists(), "no mirror");
-        assert!(
-            !tmp.path().join("mirror.git.partial").exists(),
-            "no partial mirror"
-        );
-        drop(silent);
-    }
 }

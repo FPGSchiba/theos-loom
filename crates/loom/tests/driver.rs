@@ -17,11 +17,12 @@ use loom_core::decider::{
     ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
     SlicingVerdict,
 };
+use loom_core::fault::Place;
 use loom_core::kit::{
     AskDecider, BRIEF_FORMAT, DECIDER_TOOL, DecidedBy, DeciderReply, Outcome, Role,
 };
 use loom_core::run::{RunEvent, StopCause};
-use loom_core::state::ItemRef;
+use loom_core::state::{ItemKind, ItemRef};
 use loom_run::prices::PriceBook;
 use serde_json::json;
 use support::stand_in::StandIn;
@@ -567,7 +568,7 @@ async fn a_run_that_cannot_be_prepared_is_not_recorded_and_leaves_nothing() -> R
     let error = rig.driver.run(plan).await.expect_err("an unknown story");
 
     assert!(
-        matches!(&error, DriverError::Prepare(why) if why.contains("brief")),
+        matches!(&error, DriverError::Prepare(fault) if fault.what.contains("brief")),
         "{error}"
     );
     assert_eq!(rig.runs.open().await?.len(), 0);
@@ -590,7 +591,7 @@ async fn a_planning_repo_that_cannot_be_read_stops_the_run_before_it_starts() ->
     let error = rig.driver.run(plan).await.expect_err("no planning repo");
 
     assert!(
-        matches!(&error, DriverError::Prepare(why) if why.contains("planning")),
+        matches!(&error, DriverError::Prepare(fault) if fault.what.contains("planning")),
         "{error}"
     );
     rig.finish().await
@@ -674,7 +675,15 @@ async fn a_run_whose_decider_calls_cannot_be_read_is_ended_all_the_same() -> Res
 
 /// What `run` says when the run cannot be prepared, for the message that names `part`.
 fn prepare_error(error: &DriverError, part: &str) -> bool {
-    matches!(error, DriverError::Prepare(why) if why.contains(part))
+    matches!(error, DriverError::Prepare(fault) if fault.what.contains(part))
+}
+
+/// The place a run that cannot be prepared is told to have failed at.
+fn prepare_place(error: &DriverError) -> &Place {
+    match error {
+        DriverError::Prepare(fault) => &fault.place,
+        other => panic!("not a preparation fault: {other}"),
+    }
 }
 
 #[tokio::test]
@@ -697,6 +706,20 @@ async fn a_slicer_whose_epic_is_unknown_or_whose_kit_has_no_scripts_is_not_start
 
     assert!(prepare_error(&unknown, "brief"), "{unknown}");
     assert!(prepare_error(&bare, "provision"), "{bare}");
+    // AC: TU-05.4
+    assert_eq!(
+        prepare_place(&unknown),
+        &Place::Item {
+            kind: ItemKind::Epic,
+            key: "SH-99".to_owned()
+        }
+    );
+    assert_eq!(
+        prepare_place(&bare),
+        &Place::Repository {
+            repo: rig.world.kit_ref().repository
+        }
+    );
     assert_eq!(rig.runs.open().await?.len(), 0);
     rig.finish().await
 }
@@ -721,6 +744,8 @@ async fn a_socket_path_that_is_too_long_stops_the_run_before_it_starts() -> Res<
         .expect_err("the socket cannot be opened");
 
     assert!(prepare_error(&error, "socket"), "{error}");
+    // AC: TU-05.4
+    assert_eq!(prepare_place(&error), &Place::Host);
     assert_eq!(rig.runs.open().await?.len(), 0);
     rig.finish().await
 }
@@ -730,10 +755,16 @@ async fn a_run_whose_clone_cannot_be_made_ends_before_it_is_prepared() -> Res<()
     let rig = Rig::new().await?;
     let mut plan = rig.world.plan(Role::Refiner, 1, Vec::new());
     plan.repo_url = rig.world.file("no-such-repo.git").display().to_string();
+    let plan_slug = plan.repo_slug.clone();
 
     let error = rig.driver.run(plan).await.expect_err("no repository");
 
-    assert!(prepare_error(&error, "before it was prepared"), "{error}");
+    // AC: TU-05.4
+    assert_eq!(
+        prepare_place(&error),
+        &Place::Repository { repo: plan_slug },
+        "{error}"
+    );
     assert_eq!(rig.runs.open().await?.len(), 0);
     // The failed run left no directory of its own.
     let left = std::fs::read_dir(rig.world.data.join("runs")).map_or(0, Iterator::count);
@@ -939,5 +970,25 @@ async fn an_implementer_whose_pull_request_has_another_head_fails_its_check() ->
         report.failures[0].what.contains("the head of pull request"),
         "{report:?}"
     );
+    rig.finish().await
+}
+
+// A kit that cannot be fetched is its repository's fault, not the item's.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_kit_that_cannot_be_fetched_is_its_repository_s_fault() -> Res<()> {
+    let rig = Rig::new().await?;
+    let mut plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+    plan.kit.version = "no-such-tag".into();
+    let repository = plan.kit.repository.clone();
+
+    let error = rig.driver.run(plan).await.expect_err("no such kit version");
+
+    assert_eq!(
+        prepare_place(&error),
+        &Place::Repository { repo: repository }
+    );
+    assert!(prepare_error(&error, "kit"), "{error}");
+    assert_eq!(rig.runs.open().await?.len(), 0);
     rig.finish().await
 }

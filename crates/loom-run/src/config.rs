@@ -111,6 +111,10 @@ pub struct RunSpec {
     pub story_key: String,
     /// The component repository.
     pub repo_url: String,
+    /// The same repository as `owner/name`: where a fault of its clone is told to have happened.
+    pub repo_slug: String,
+    /// The id of the component the story belongs to: where a bad `component.toml` is told.
+    pub component: String,
     /// The story branch; created from the default branch when it does not exist.
     pub story_branch: String,
     /// The repository's default branch.
@@ -269,6 +273,8 @@ mod tests {
         RunSpec {
             story_key: "ED-1".into(),
             repo_url: "r".into(),
+            repo_slug: "o/n".into(),
+            component: "c".into(),
             story_branch: "b".into(),
             default_branch: "main".into(),
             kit: super::KitRef {

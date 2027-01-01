@@ -11,6 +11,7 @@ mod deadline;
 pub mod decider_log;
 pub mod dispatch;
 pub mod egress;
+pub mod fault_of;
 pub mod git;
 pub mod git_auth;
 mod git_env;
@@ -20,6 +21,7 @@ pub mod jsonl;
 pub mod kit;
 pub mod launcher;
 pub mod locks;
+mod mirror;
 #[cfg(target_os = "linux")]
 pub mod podman;
 pub mod prices;

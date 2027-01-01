@@ -13,11 +13,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use loom_core::fault::Place;
+use loom_core::fault::{Fault, Place};
 use loom_core::run::{CapKind, RawStreamStore, RunEvent, RunId, StopCause, StreamKind, TokenKind};
+use loom_run::WorkerClone;
 use loom_run::caps::Caps;
 use loom_run::config::{KitRef, RunSpec};
-use loom_run::launcher::{LaunchContext, LaunchError, Launcher, LocalLauncher, Session};
+use loom_run::launcher::{
+    BoxFuture, Exec, LaunchContext, LaunchError, Launcher, LocalLauncher, Session,
+};
 use loom_run::prices::PriceBook;
 use loom_run::runner::{PreludeLimits, Runner};
 use loom_run::stream::parse_line;
@@ -626,6 +629,8 @@ async fn a_kept_run_dir_stays() {
 #[derive(Clone, Default)]
 struct StuckLauncher {
     fails: bool,
+    /// What a failing start returns instead of a plain error.
+    fault: Option<Fault>,
     entered: Arc<tokio::sync::Notify>,
     aborted: Arc<AtomicBool>,
 }
@@ -641,7 +646,10 @@ impl Launcher for StuckLauncher {
             if !this.fails {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
             }
-            Err(LaunchError::Other("the start failed".to_owned()))
+            Err(this.fault.map_or_else(
+                || LaunchError::Other("the start failed".to_owned()),
+                LaunchError::Fault,
+            ))
         }
     }
 
@@ -694,8 +702,9 @@ async fn a_cancel_during_the_start_aborts_it() {
     world.end().await;
 }
 
+// AC: TU-05.4
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_start_is_aborted() {
+async fn a_failed_start_is_aborted_and_is_the_host_fault() {
     let world = World::new().await;
     let launcher = StuckLauncher {
         fails: true,
@@ -704,14 +713,45 @@ async fn a_failed_start_is_aborted() {
 
     let (_, events) = run_stuck(&world, launcher.clone(), false).await;
 
-    assert_eq!(ended(&events), &StopCause::Failed { exit_code: None });
+    let cause = ended(&events);
+    let StopCause::Loom { fault, worked } = cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(fault.place, Place::Host);
+    assert!(fault.what.contains("the start failed"), "{fault}");
+    assert!(!worked);
     assert_eq!(ends(&events), 1);
     assert!(launcher.aborted.load(Ordering::SeqCst), "abort was called");
     world.end().await;
 }
 
+// A fault the launcher's caller has placed passes through the runner as it is.
+// AC: TU-05.4
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_never_launched_is_not_aborted() {
+async fn a_fault_a_launcher_names_is_passed_on_unchanged() {
+    let world = World::new().await;
+    let named = Fault::new(Place::Decider, "the decider is away");
+    let launcher = StuckLauncher {
+        fails: true,
+        fault: Some(named.clone()),
+        ..StuckLauncher::default()
+    };
+
+    let (_, events) = run_stuck(&world, launcher, false).await;
+
+    assert_eq!(
+        ended(&events),
+        &StopCause::Loom {
+            fault: named,
+            worked: false
+        }
+    );
+    world.end().await;
+}
+
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_never_launched_is_not_aborted_and_is_its_repository_fault() {
     let world = World::new().await;
     let launcher = StuckLauncher::default();
     // A run whose clone fails never reaches the launcher: nothing to abort.
@@ -726,7 +766,17 @@ async fn a_run_that_never_launched_is_not_aborted() {
     let (handle, mut rx) = runner.start(spec).expect("start");
     while rx.recv().await.is_some() {}
 
-    assert_eq!(handle.join().await, StopCause::Failed { exit_code: None });
+    let cause = handle.join().await;
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(
+        fault.place,
+        Place::Repository {
+            repo: "o/n".to_owned()
+        }
+    );
+    assert!(!worked);
     assert!(!launcher.aborted.load(Ordering::SeqCst));
     world.end().await;
 }
@@ -766,7 +816,8 @@ async fn a_hung_update_is_given_up_and_the_run_goes_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hung_version_fails_the_run() {
+// AC: TU-05.4
+async fn a_hung_version_is_the_host_fault() {
     let world = World::new().await;
     let launcher = world
         .replay("normal_run.jsonl")
@@ -787,8 +838,134 @@ async fn a_hung_version_fails_the_run() {
             .iter()
             .any(|e| matches!(e, RunEvent::CliVersion { .. }))
     );
-    assert_eq!(ended(&events), &StopCause::Failed { exit_code: None });
-    assert_eq!(handle.join().await, StopCause::Failed { exit_code: None });
+    let cause = handle.join().await;
+    assert_eq!(ended(&events), &cause);
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(fault.place, Place::Host);
+    assert!(fault.what.contains("--version"), "{fault}");
+    assert!(!worked);
+    world.end().await;
+}
+
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_fails_is_the_host_fault_and_names_its_code() {
+    let world = World::new().await;
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_VERSION_FAILS", "1");
+
+    let (_, events, cause) = world.run(launcher, world.spec.clone(), None).await;
+
+    assert_eq!(ended(&events), &cause);
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(fault.place, Place::Host);
+    assert!(
+        fault.what.contains("--version") && fault.what.contains('3'),
+        "{fault}"
+    );
+    assert!(!worked);
+    world.end().await;
+}
+
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exec_that_cannot_start_is_the_host_fault_and_names_the_program() {
+    let world = World::new().await;
+    let launcher = LocalLauncher::new(world.tmp.path().join("no-such-claude"));
+
+    let (_, events, cause) = world.run(launcher, world.spec.clone(), None).await;
+
+    assert_eq!(ended(&events), &cause);
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(fault.place, Place::Host);
+    assert!(fault.what.contains("no-such-claude"), "{fault}");
+    assert!(!worked);
+    world.end().await;
+}
+
+/// A launcher whose `-p` command is lost after it wrote its stream, as when Podman loses a
+/// container: the wait for its end fails.
+struct LosingLauncher(LocalLauncher);
+
+struct LosingSession(Box<dyn Session>);
+
+impl Launcher for LosingLauncher {
+    fn start(
+        &self,
+        ctx: LaunchContext,
+    ) -> impl Future<Output = Result<Box<dyn Session>, LaunchError>> + Send {
+        let start = self.0.start(ctx);
+        async move {
+            let session: Box<dyn Session> = Box::new(LosingSession(start.await?));
+            Ok(session)
+        }
+    }
+
+    fn abort(&self, run: RunId) -> impl Future<Output = Result<(), LaunchError>> + Send {
+        self.0.abort(run)
+    }
+}
+
+impl Session for LosingSession {
+    fn exec<'a>(
+        &'a mut self,
+        args: &'a [String],
+        stdin: Option<String>,
+    ) -> BoxFuture<'a, Result<Exec, LaunchError>> {
+        Box::pin(async move {
+            let mut exec = self.0.exec(args, stdin).await?;
+            if args.iter().any(|a| a == "-p") {
+                let real = exec.exit;
+                exec.exit = Box::pin(async move {
+                    real.await?;
+                    Err(LaunchError::Other("the container is lost".to_owned()))
+                });
+            }
+            Ok(exec)
+        })
+    }
+
+    fn stop(&mut self) -> BoxFuture<'_, Result<(), LaunchError>> {
+        self.0.stop()
+    }
+
+    fn worker_clone(&self) -> &WorkerClone {
+        self.0.worker_clone()
+    }
+
+    fn image_id(&self) -> Option<String> {
+        self.0.image_id()
+    }
+
+    fn kit_dir(&self) -> String {
+        self.0.kit_dir()
+    }
+}
+
+// After the CLI has begun to work a lost container is still Loom's, and `worked` says so.
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_container_after_the_first_message_is_the_host_fault_with_the_work_done() {
+    let world = World::new().await;
+    let launcher = LosingLauncher(world.replay("normal_run.jsonl"));
+    let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None);
+    let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
+    while rx.recv().await.is_some() {}
+
+    let cause = handle.join().await;
+    let StopCause::Loom { fault, worked } = &cause else {
+        panic!("not a fault of Loom: {cause:?}");
+    };
+    assert_eq!(fault.place, Place::Host);
+    assert!(fault.what.contains("the container is lost"), "{fault}");
+    assert!(worked);
     world.end().await;
 }
 

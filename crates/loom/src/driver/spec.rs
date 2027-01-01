@@ -70,6 +70,8 @@ pub(super) fn run_spec(plan: &RunPlan, settings: &Settings) -> RunSpec {
     RunSpec {
         story_key: plan.item.key.clone(),
         repo_url: plan.repo_url.clone(),
+        repo_slug: plan.repo_slug.clone(),
+        component: plan.item.component.clone(),
         story_branch: plan.branch.clone(),
         default_branch: plan.default_branch.clone(),
         kit: plan.kit.clone(),

@@ -301,6 +301,8 @@ async fn run_live(
     let spec = RunSpec {
         story_key: STORY.to_owned(),
         repo_url: remote.display().to_string(),
+        repo_slug: "o/n".to_owned(),
+        component: "c".to_owned(),
         story_branch: format!("story/{STORY}"),
         default_branch: "main".to_owned(),
         kit: kit.clone(),

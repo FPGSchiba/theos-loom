@@ -62,6 +62,8 @@ impl World {
         let spec = RunSpec {
             story_key: "ED-12".to_owned(),
             repo_url: repo.display().to_string(),
+            repo_slug: "o/n".to_owned(),
+            component: "c".to_owned(),
             story_branch: "story/ED-12".to_owned(),
             default_branch: "main".to_owned(),
             kit: KitRef {

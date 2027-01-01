@@ -11,11 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use loom_core::decider::{Decider, DeciderContext};
+use loom_core::fault::{Fault, Place};
 use loom_core::kit::{Brief, Role};
 use loom_core::run::RunId;
+use loom_core::state::ItemKind;
 use loom_run::WorkerClone;
 use loom_run::clone_hooks::install_commit_msg;
 use loom_run::config::RunConfig;
+use loom_run::fault_of;
 use loom_run::kit::Kit;
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, Session};
 use loom_run::workspace::run_dir;
@@ -33,14 +36,32 @@ use crate::decider_socket::{RunSocket, serve_run};
 use crate::git_auth::GitAuth;
 use crate::poll::hash::content_hash;
 
-/// A step of the preparation failed; the run ends as failed with this as its reason.
+/// A step of the preparation failed: a fault of Loom's (spec P05 §11.6, everything before the CLI
+/// starts is), at the place of the step that failed. The driver returns it; the runner passes it on
+/// as the run's cause.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(super) struct PrepareError(String);
+#[error("{}", .fault.what)]
+pub(super) struct PrepareError {
+    pub fault: Fault,
+}
 
-/// Adds what was being done to an error.
+impl PrepareError {
+    fn new(place: Place, what: String) -> Self {
+        Self {
+            fault: Fault::new(place, what),
+        }
+    }
+}
+
+/// Adds what was being done to an error that is the host's: a disk, a socket, a git of this
+/// machine, the database.
 fn at<E: Display>(what: &'static str) -> impl FnOnce(E) -> PrepareError {
-    move |e| PrepareError(format!("{what}: {e}"))
+    move |e| PrepareError::new(Place::Host, format!("{what}: {e}"))
+}
+
+/// Like [`at`], at `place`: the error was told to be about that place.
+fn at_place<E: Display>(place: Place, what: &'static str) -> impl FnOnce(E) -> PrepareError {
+    move |e| PrepareError::new(place, format!("{what}: {e}"))
 }
 
 /// What the preparation made, which the driver reads when the run ends.
@@ -57,12 +78,13 @@ pub(super) struct State {
     /// The socket server's cancellation and task.
     pub serve: Option<(CancellationToken, JoinHandle<()>)>,
     /// Why the preparation failed.
-    pub error: Option<String>,
+    pub error: Option<Fault>,
 }
 
 /// What a run gets from the planning repo.
 struct FromPlanning {
     role: Role,
+    kind: ItemKind,
     key: String,
     run: RunId,
     /// The story's runs, this one included.
@@ -77,7 +99,11 @@ impl FromPlanning {
     /// The run's brief and, for a story's run, its planning copy, from Loom's clone at `clone`.
     fn read(self, clone: &Path) -> Result<(Brief, Option<PlanCopy>), PrepareError> {
         let repo = loom_plan::read(clone).map_err(at("cannot read the planning repo"))?;
-        let brief = at("cannot build the brief");
+        let item = Place::Item {
+            kind: self.kind,
+            key: self.key.clone(),
+        };
+        let brief = at_place(item, "cannot build the brief");
         if self.role == Role::Slicer {
             return loom_plan::brief::for_slicer(&repo, &self.key, &self.work_seen, self.run)
                 .map_err(brief)
@@ -118,6 +144,13 @@ impl Shared {
         std::mem::take(&mut *self.state.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// The kit's repository, where a kit that is broken is told.
+    fn kit_place(&self) -> Place {
+        Place::Repository {
+            repo: self.plan.kit.repository.clone(),
+        }
+    }
+
     /// Prepares the run named by `ctx` and returns the launch with the run's mounts and variables.
     async fn prepare(&self, ctx: LaunchContext) -> Result<LaunchContext, PrepareError> {
         let run = ctx.run;
@@ -139,7 +172,13 @@ impl Shared {
         self.note(|s| s.base = Some(base_commit.clone()));
         let kit = Kit::prepare(&self.config, &self.plan.kit, &self.kit_auth)
             .await
-            .map_err(at("cannot prepare the kit"))?;
+            .map_err(|e| {
+                let fault = fault_of::kit(&e, &self.plan.kit.repository);
+                PrepareError::new(
+                    fault.place,
+                    format!("cannot prepare the kit: {}", fault.what),
+                )
+            })?;
         self.serve(&ctx, &layout, &brief)?;
         inputs.brief = brief;
         let hook = self
@@ -186,12 +225,13 @@ impl Shared {
         let run = ctx.run;
         if plan.role == Role::Slicer {
             loom_run::provision::provision(ctx.workspace.path(), &ctx.kit)
-                .map_err(at("cannot provision the kit"))?;
+                .map_err(at_place(self.kit_place(), "cannot provision the kit"))?;
         }
         let mut runs = plan.earlier_runs.clone();
         runs.push(run);
         let wanted = FromPlanning {
             role: plan.role,
+            kind: plan.item.kind,
             key: plan.item.key.clone(),
             run,
             runs,
@@ -213,10 +253,9 @@ impl Shared {
         brief.plan_root.clone_from(&layout.plan_seen);
         let text = serde_json::to_string_pretty(&brief).map_err(at("cannot write the brief"))?;
         std::fs::write(&layout.brief_host, text).map_err(at("cannot write the brief"))?;
-        let dir = layout
-            .brief_host
-            .parent()
-            .ok_or_else(|| PrepareError("the brief has no directory".to_owned()))?;
+        let dir = layout.brief_host.parent().ok_or_else(|| {
+            PrepareError::new(Place::Host, "the brief has no directory".to_owned())
+        })?;
         let hash =
             content_hash(dir, &["brief.json".to_owned()]).map_err(at("cannot hash the brief"))?;
         mounts.insert(0, ("/loom/brief.json".to_owned(), hash));
@@ -259,7 +298,7 @@ impl Shared {
     /// Records why the preparation failed; the run has no record when it failed before it.
     fn fail(&self, error: &PrepareError, run: RunId) {
         tracing::error!(%run, "the run could not be prepared: {error}");
-        self.note(|s| s.error = Some(error.to_string()));
+        self.note(|s| s.error = Some(error.fault.clone()));
         self.settle();
     }
 
@@ -294,7 +333,7 @@ impl<L: Launcher + 'static> Launcher for PrepLauncher<L> {
             }
             Err(error) => {
                 self.shared.fail(&error, run);
-                Err(LaunchError::Other(error.to_string()))
+                Err(LaunchError::Fault(error.fault))
             }
         }
     }

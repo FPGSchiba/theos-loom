@@ -331,6 +331,8 @@ async fn captured_run(tmp: &Path) -> (PathBuf, String, Capture, String) {
     let spec = RunSpec {
         story_key: "ED-12".to_owned(),
         repo_url: url.clone(),
+        repo_slug: "o/n".to_owned(),
+        component: "c".to_owned(),
         story_branch: "story/ED-12".to_owned(),
         default_branch: "main".to_owned(),
         kit: KitRef {

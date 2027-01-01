@@ -61,6 +61,8 @@ pub fn spec(repo: &Path, story_branch: &str, kit: KitRef) -> RunSpec {
     RunSpec {
         story_key: "ED-12".to_owned(),
         repo_url: repo.display().to_string(),
+        repo_slug: "o/n".to_owned(),
+        component: "c".to_owned(),
         story_branch: story_branch.to_owned(),
         default_branch: "main".to_owned(),
         kit,

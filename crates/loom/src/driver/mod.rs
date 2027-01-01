@@ -27,6 +27,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use loom_core::decider::{BoxFuture, Decider};
+use loom_core::fault::{Fault, Place};
 use loom_core::kit::{Brief, Role};
 use loom_core::run::{RawStreamStore, RunId, StopCause};
 use loom_core::state::ItemRef;
@@ -128,7 +129,7 @@ pub enum DriverError {
     Start(#[from] RunError),
     /// The run's files, record or socket could not be prepared; the run did not start.
     #[error("the run could not be prepared: {0}")]
-    Prepare(String),
+    Prepare(Fault),
     /// The run's record could not be written or read.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -332,13 +333,23 @@ where
         seen: &events::Seen,
         state: &State,
     ) -> Result<RunResult, DriverError> {
-        if let Some(error) = &state.error {
-            return Err(DriverError::Prepare(error.clone()));
+        if let Some(fault) = &state.error {
+            return Err(DriverError::Prepare(fault.clone()));
         }
         let Some(brief) = state.brief.clone() else {
-            return Err(DriverError::Prepare(
-                "the run ended before it was prepared".to_owned(),
-            ));
+            // The runner's own fault (the clone, the kit, the launcher) when it named one.
+            return Err(DriverError::Prepare(match cause {
+                StopCause::Loom { fault, .. } => fault.clone(),
+                StopCause::Completed
+                | StopCause::Failed { .. }
+                | StopCause::Cap(_)
+                | StopCause::NoPrice { .. }
+                | StopCause::RateLimited { .. }
+                | StopCause::AuthFailed
+                | StopCause::Cancelled => {
+                    Fault::new(Place::Host, "the run ended before it was prepared")
+                }
+            }));
         };
         let taken = self.capture(run, plan, cause, state).await;
         let (cause, head, captured, failed) = match taken {
