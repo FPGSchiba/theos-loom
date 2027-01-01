@@ -815,8 +815,8 @@ async fn a_hung_update_is_given_up_and_the_run_goes_on() {
     world.end().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
 // AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
 async fn a_hung_version_is_the_host_fault() {
     let world = World::new().await;
     let launcher = world

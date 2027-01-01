@@ -686,6 +686,7 @@ fn prepare_place(error: &DriverError) -> &Place {
     }
 }
 
+// AC: TU-05.4
 #[tokio::test]
 async fn a_slicer_whose_epic_is_unknown_or_whose_kit_has_no_scripts_is_not_started() -> Res<()> {
     let rig = Rig::new().await?;
@@ -706,7 +707,6 @@ async fn a_slicer_whose_epic_is_unknown_or_whose_kit_has_no_scripts_is_not_start
 
     assert!(prepare_error(&unknown, "brief"), "{unknown}");
     assert!(prepare_error(&bare, "provision"), "{bare}");
-    // AC: TU-05.4
     assert_eq!(
         prepare_place(&unknown),
         &Place::Item {
@@ -724,6 +724,7 @@ async fn a_slicer_whose_epic_is_unknown_or_whose_kit_has_no_scripts_is_not_start
     rig.finish().await
 }
 
+// AC: TU-05.4
 #[tokio::test]
 async fn a_socket_path_that_is_too_long_stops_the_run_before_it_starts() -> Res<()> {
     let rig = Rig::with(
@@ -744,12 +745,12 @@ async fn a_socket_path_that_is_too_long_stops_the_run_before_it_starts() -> Res<
         .expect_err("the socket cannot be opened");
 
     assert!(prepare_error(&error, "socket"), "{error}");
-    // AC: TU-05.4
     assert_eq!(prepare_place(&error), &Place::Host);
     assert_eq!(rig.runs.open().await?.len(), 0);
     rig.finish().await
 }
 
+// AC: TU-05.4
 #[tokio::test]
 async fn a_run_whose_clone_cannot_be_made_ends_before_it_is_prepared() -> Res<()> {
     let rig = Rig::new().await?;
@@ -759,7 +760,6 @@ async fn a_run_whose_clone_cannot_be_made_ends_before_it_is_prepared() -> Res<()
 
     let error = rig.driver.run(plan).await.expect_err("no repository");
 
-    // AC: TU-05.4
     assert_eq!(
         prepare_place(&error),
         &Place::Repository { repo: plan_slug },

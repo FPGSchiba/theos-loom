@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lines::fake_line;
+use loom_core::fault::Place;
 use loom_core::run::{RunEvent, RunId, StopCause};
 use loom_run::git_auth::GitAuth;
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, PodmanLauncher};
@@ -290,6 +291,8 @@ async fn credentials_pass_by_name_never_by_value() {
     world.end().await;
 }
 
+// A start that fails (no such image) is the host's fault before the CLI began (spec P05 §11.6).
+// AC: TU-05.4
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_start_leaves_nothing_behind() {
     let world = World::new().await;
@@ -298,7 +301,10 @@ async fn a_failed_start_leaves_nothing_behind() {
     let (id, events, _guard) = world.run(config.clone(), launcher(&config, "report")).await;
 
     assert!(
-        matches!(ended(&events), StopCause::Failed { .. }),
+        matches!(
+            ended(&events),
+            StopCause::Loom { fault, worked: false } if fault.place == Place::Host
+        ),
         "{events:#?}"
     );
     assert_nothing_left(id);
