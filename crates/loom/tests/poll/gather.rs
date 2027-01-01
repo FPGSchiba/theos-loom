@@ -31,6 +31,8 @@ type TestResult = Result<(), TestError>;
 
 const REPO: &str = "jann/planning";
 const KIT: &str = "jann/kit";
+/// When a rate limit resets: long after any run of these tests ended.
+const RESET: i64 = 4_000_000_000;
 
 /// The planning repo, a poller on it and a database with every store.
 struct Env {
@@ -435,7 +437,7 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
         limited.id,
         &end(
             StopCause::RateLimited {
-                resets_at: Some(5_000),
+                resets_at: Some(RESET),
             },
             None,
         ),
@@ -475,7 +477,7 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
             (
                 RunOutcome::NotCounted {
                     why: NotCounted::RateLimited {
-                        resets_at: Some(5_000)
+                        resets_at: Some(RESET)
                     }
                 },
                 1
@@ -494,7 +496,7 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
     // One run runs in this server.
     assert_eq!(facts.running, 1);
     // The rate limit holds the account, not a failed sign-in.
-    assert_eq!(account_tries(&facts), [Some(5_000)]);
+    assert_eq!(account_tries(&facts), [Some(RESET)]);
     // Every end is known but the open records'.
     let ended: Vec<bool> = got.iter().map(|r| r.ended_at.is_some()).collect();
     assert_eq!(ended, [true, true, true, true, false, false]);
@@ -569,31 +571,33 @@ async fn the_latest_rate_limit_holds_back_every_run_until_it_resets() -> TestRes
             known.id,
             &end(
                 StopCause::RateLimited {
-                    resets_at: Some(5_000),
+                    resets_at: Some(RESET),
                 },
                 None,
             ),
         )
         .await?;
-    assert_eq!(account_tries(&env.facts().await?), [Some(5_000)]);
+    assert_eq!(account_tries(&env.facts().await?), [Some(RESET)]);
     // Its reset has come (the pass is at 1000): nothing is held.
-    assert_eq!(account_tries(&env.facts_at(5_000).await?), []);
-    // A later limit without a known reset waits one poll interval after its run ended.
-    let unknown = new_run(&target, Role::Refiner, 1);
-    env.stores.runs.start(&unknown).await?;
-    let ended = env
-        .stores
-        .runs
-        .end(
-            unknown.id,
-            &end(StopCause::RateLimited { resets_at: None }, None),
-        )
-        .await?
-        .ok_or("no run")?;
-    assert_eq!(
-        account_tries(&env.facts().await?),
-        [Some(ended.unix_timestamp() + 60)]
-    );
+    assert_eq!(account_tries(&env.facts_at(RESET).await?), []);
+    // A later limit without a known reset waits one poll interval after its run ended; so does one
+    // whose reset had passed by then.
+    for resets_at in [None, Some(5_000)] {
+        let unknown = new_run(&target, Role::Refiner, 1);
+        env.stores.runs.start(&unknown).await?;
+        let limited = end(StopCause::RateLimited { resets_at }, None);
+        let ended = env
+            .stores
+            .runs
+            .end(unknown.id, &limited)
+            .await?
+            .ok_or("no run")?;
+        assert_eq!(
+            account_tries(&env.facts().await?),
+            [Some(ended.unix_timestamp() + 60)],
+            "{resets_at:?}"
+        );
+    }
     env.finish().await
 }
 

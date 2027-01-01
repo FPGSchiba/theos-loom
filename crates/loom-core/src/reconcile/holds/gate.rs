@@ -15,7 +15,6 @@ pub(in crate::reconcile) struct Gate<'a> {
 }
 
 /// One hold during a pass.
-#[derive(Clone, Copy)]
 struct Watched<'a> {
     hold: &'a Hold,
     /// A step of this pass tries it, so no second one does.
@@ -27,6 +26,12 @@ struct Watched<'a> {
 /// A step that may go: the holds it tries. [`Gate::goes`] takes it back when the step goes.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::reconcile) struct Leave(Vec<usize>);
+
+impl Leave {
+    pub(in crate::reconcile) fn tries_nothing(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// What a pass found out about its holds; `Decision` tells what each field means.
 #[derive(Debug, PartialEq, Eq)]
@@ -50,45 +55,81 @@ impl<'a> Gate<'a> {
         }
     }
 
-    /// Whether a step of `kind` that needs `needs` may go. One that may not is noted as held back by
-    /// every hold on a place it needs.
-    pub(in crate::reconcile) fn ask(
-        &mut self,
-        kind: StepKind,
-        needs: &[Place],
-        item: &str,
-    ) -> Option<Leave> {
-        let mut needed = Vec::new();
-        for (n, watched) in self.holds.iter_mut().enumerate() {
-            if needs.contains(&watched.hold.place) {
-                watched.wanted |= watched.hold.kind == kind;
-                needed.push(n);
-            }
-        }
-        if needed.is_empty() {
-            return Some(Leave::default());
-        }
+    /// The holds on a place of `needs`.
+    fn on<'s>(&'s self, needs: &'s [Place]) -> impl Iterator<Item = (usize, &'s Watched<'a>)> {
+        let holds = self.holds.iter().enumerate();
+        holds.filter(|(_, w)| needs.contains(&w.hold.place))
+    }
+
+    /// Whether a step of `kind` that needs `needs` may go now: what it would try, or `None` when it is
+    /// held.
+    pub(in crate::reconcile) fn look(&self, kind: StepKind, needs: &[Place]) -> Option<Leave> {
         let mut tries = Vec::new();
-        let mut stopped = false;
-        for &n in &needed {
-            let Watched { hold, tried, .. } = self.holds[n];
+        let (mut held, mut stopped) = (false, false);
+        for (n, Watched { hold, tried, .. }) in self.on(needs) {
+            held = true;
             stopped |= hold.next_try.is_none_or(|at| at > self.now);
             if hold.kind == kind {
                 stopped |= tried;
                 tries.push(n);
             }
         }
-        if !stopped && !tries.is_empty() {
-            return Some(Leave(tries));
+        (!held || (!stopped && !tries.is_empty())).then_some(Leave(tries))
+    }
+
+    /// As [`Gate::look`], for a step that is due: its holds are not over, and when it may not go, it is
+    /// noted as held back by every hold on a place it needs.
+    pub(in crate::reconcile) fn ask(
+        &mut self,
+        kind: StepKind,
+        needs: &[Place],
+        item: &str,
+    ) -> Option<Leave> {
+        self.keep(Some(kind), needs);
+        let leave = self.look(kind, needs);
+        if leave.is_none() {
+            let held_by = self.on(needs).map(|(_, w)| w.hold);
+            let held: Vec<_> = held_by
+                .map(|h| (h.place.clone(), h.kind, item.to_owned()))
+                .filter(|held| !self.held.contains(held))
+                .collect();
+            self.held.extend(held);
         }
-        for n in needed {
-            let Hold { place, kind, .. } = self.holds[n].hold;
-            let held = (place.clone(), *kind, item.to_owned());
-            if !self.held.contains(&held) {
-                self.held.push(held);
-            }
-        }
-        None
+        leave
+    }
+
+    /// Which of the steps that would try `tries` (in item order, the first one's turn) goes first.
+    ///
+    /// It is the first, unless another shares a due hold with it. A step uses the try of every hold it
+    /// carries, also when it fails at one of them before it reaches the others. So a step that
+    /// carries a broken place of its own could use up the tries of a shared place for ever, and nobody
+    /// would find out that the shared one works again. Therefore:
+    /// - a step goes before one that carries the same holds and more: if it fails, the other would
+    ///   have failed there too, or the failure is a new hold that it carries from then on;
+    /// - of the rest, the one with the hold that has been due longest goes: whoever tried last
+    ///   carries only holds that moved on, so they take turns and nobody starves.
+    pub(in crate::reconcile) fn first(&self, tries: &[Leave]) -> usize {
+        let Some(Leave(turn)) = tries.first() else {
+            return 0;
+        };
+        let within = |a: &[usize], b: &[usize]| a.iter().all(|n| b.contains(n));
+        let rivals: Vec<(usize, &[usize])> = tries
+            .iter()
+            .enumerate()
+            .map(|(at, Leave(carried))| (at, carried.as_slice()))
+            .filter(|(_, carried)| carried.iter().any(|n| turn.contains(n)))
+            .collect();
+        let least = rivals.iter().filter(|(_, carried)| {
+            let less = |(_, other): &(usize, &[usize])| {
+                other.len() < carried.len() && within(other, carried)
+            };
+            !rivals.iter().any(less)
+        });
+        let due_since =
+            |carried: &[usize]| carried.iter().map(|n| self.holds[*n].hold.next_try).min();
+        least
+            .min_by_key(|(at, carried)| (due_since(carried), *at))
+            .map_or(0, |(at, _)| *at)
     }
 
     /// The step goes: it is this pass's try of its holds.
@@ -98,11 +139,17 @@ impl<'a> Gate<'a> {
         }
     }
 
-    /// An item is busy with a step nobody knows here. It may be the try of any hold on a place the
-    /// item may need, so none of those is over.
-    pub(in crate::reconcile) fn busy(&mut self, may_need: &[Place]) {
+    /// An item is busy with a step, of `kind` when that is known. It may be the try of a hold of that
+    /// kind on a place the item may need, so none of those is over.
+    pub(in crate::reconcile) fn busy(&mut self, kind: Option<StepKind>, may_need: &[Place]) {
+        self.keep(kind, may_need);
+    }
+
+    /// The holds of `kind` (`None`: of any) on `places` are not over.
+    fn keep(&mut self, kind: Option<StepKind>, places: &[Place]) {
         for watched in &mut self.holds {
-            watched.wanted |= may_need.contains(&watched.hold.place);
+            let of_kind = kind.is_none_or(|kind| watched.hold.kind == kind);
+            watched.wanted |= of_kind && places.contains(&watched.hold.place);
         }
     }
 

@@ -14,8 +14,9 @@ pub(super) struct Rest {
 }
 
 /// The rest that the row at the end of a step's runs (`of_role`, oldest first) asks for; `None`
-/// when it asks for none. It is read from the records alone, so a crash cannot lose it.
-pub(super) fn rest(of_role: &[&RunFact]) -> Option<Rest> {
+/// when it asks for none. It is read from the records alone, so a crash cannot lose it. As long as
+/// the last end is not recorded, the rest counts from `now`.
+pub(super) fn rest(of_role: &[&RunFact], now: i64) -> Option<Rest> {
     // The last run first.
     let row: Vec<&RunFact> = of_role
         .iter()
@@ -29,7 +30,7 @@ pub(super) fn rest(of_role: &[&RunFact]) -> Option<Rest> {
         return None;
     }
     Some(Rest {
-        until: last.ended_at?.saturating_add(wait),
+        until: last.ended_at.unwrap_or(now).saturating_add(wait),
         what: format!(
             "Loom ended the last {} runs of the {} itself, most recently run {}",
             row.len(),
@@ -44,7 +45,10 @@ pub(super) fn rest(of_role: &[&RunFact]) -> Option<Rest> {
 fn counts(run: &RunFact) -> Option<bool> {
     match &run.outcome {
         RunOutcome::NotCounted { why } => Some(match why {
-            NotCounted::RateLimited { resets_at } => resets_at.is_none(),
+            // A reset that had passed when the run ended says nothing of when the limit ends.
+            NotCounted::RateLimited { resets_at } => {
+                resets_at.is_none_or(|at| run.ended_at.is_none_or(|ended| at <= ended))
+            }
             NotCounted::AuthFailed | NotCounted::Interrupted | NotCounted::Fault { .. } => {
                 run.worked
             }

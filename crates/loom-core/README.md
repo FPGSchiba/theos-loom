@@ -67,7 +67,9 @@ P05 (story loop) added:
   I/O and reads no clock.
 - `reconcile::holds`: a place that Loom found broken is held, and no step that needs it goes. `needs`
   is the one table from a step to its places; `gate` lets one step of the kind that failed try again
-  when it is due. `decide` also returns what was tried, what is held back, and which holds are over.
+  when it is due. When several could, one that carries no other due hold goes first, and the rest take
+  turns (`rules/turns.rs`), so a shared place that works again is found out. `decide` also
+  returns what was tried, what is held back, and which holds are over.
 - `reconcile::row`: an item whose paid runs Loom itself keeps ending rests longer before each next
   one (`row_wait`, up to a day) and is never blocked for it.
 - `decider`: the seam for the human or the decider. The `Decider` trait, `DeciderContext` (with the

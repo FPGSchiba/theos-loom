@@ -46,7 +46,8 @@ pub fn decide(facts: &Facts) -> Decision {
     rules::decide(facts)
 }
 
-/// The next steps of every item, in a stable order (items by key), at most one per item: the
+/// The next steps of every item, in a stable order (items by key, but a step that tries a hold may
+/// come before its turn), at most one per item: the
 /// reconciler runs an item's steps one at a time, so a follow-up step comes from what the first
 /// recorded, on a later pass.
 #[must_use]

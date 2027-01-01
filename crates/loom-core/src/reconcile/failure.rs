@@ -137,7 +137,7 @@ pub(super) fn progress(runs: &[RunFact], role: Role, now: i64) -> Progress<'_> {
             NotCounted::RateLimited { .. }
             | NotCounted::AuthFailed
             | NotCounted::Interrupted
-            | NotCounted::Fault { .. } => match rest(&of_role) {
+            | NotCounted::Fault { .. } => match rest(&of_role, now) {
                 Some(rest) if now < rest.until => Progress::Resting(rest),
                 Some(_) | None => Progress::Start(last.attempt),
             },

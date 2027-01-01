@@ -17,7 +17,7 @@ pub(super) async fn current(
 
 /// The account's hold on every start, read from the run records, because nobody stores it yet: a
 /// failed sign-in since the server started waits for a restart, a rate limit for its reset, or for
-/// one poll interval after its run ended when the reset is unknown. A limit that has reset holds
+/// one poll interval after its run ended when the reset is unknown or had passed by then. A limit that has reset holds
 /// nothing. It goes, with the reads of the run store it uses, once these ends are stored as holds.
 async fn account(stores: &Stores, input: &GatherInput<'_>) -> Result<Option<Hold>, FactsError> {
     let hold = |what: &str, since, next_try| Hold {
@@ -40,6 +40,7 @@ async fn account(stores: &Stores, input: &GatherInput<'_>) -> Result<Option<Hold
     let poll = i64::try_from(input.poll_interval.as_secs()).unwrap_or(i64::MAX);
     let until = limit
         .resets_at
+        .filter(|at| *at > ended)
         .unwrap_or_else(|| ended.saturating_add(poll.max(1)));
     Ok((input.now < until).then(|| hold("the plan's rate limit is reached", ended, Some(until))))
 }

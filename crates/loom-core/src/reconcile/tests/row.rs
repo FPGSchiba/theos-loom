@@ -200,3 +200,26 @@ fn a_resting_item_keeps_its_own_hold_and_no_other() {
     assert_eq!(got.steps.len(), 1);
     assert_eq!(got.tried, [(own, StepKind::Start)]);
 }
+
+// Nobody knows when it ended: the item waits until that is recorded.
+// AC: TU-05.4
+#[test]
+fn a_row_whose_last_end_is_not_recorded_still_waits() {
+    let mut s = refining(vec![interrupted(); 3]);
+    s.runs[2].ended_at = None;
+    assert!(!starts(1000, &s));
+    s.runs[2].ended_at = Some(1000);
+    assert!(starts(1000 + HOUR, &s));
+}
+
+// The CLI named a reset that had passed when the run ended: it says nothing of when the limit ends,
+// and the run would start again at once, each time.
+// AC: TU-05.4
+#[test]
+fn a_reset_that_is_not_after_the_run_s_end_counts_as_unknown() {
+    for passed in [900, 899, 0] {
+        let s = refining(vec![limited(Some(passed)); 3]);
+        assert!(!starts(1000, &s), "{passed}");
+    }
+    assert!(starts(1000, &refining(vec![limited(Some(901)); 3])));
+}

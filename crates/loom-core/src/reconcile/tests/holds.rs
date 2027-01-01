@@ -249,30 +249,63 @@ fn a_due_start_without_a_free_slot_neither_tries_its_hold_nor_ends_it() {
     assert_eq!(got.held, [], "it waits for the slot");
 }
 
-// The step in progress may be the try itself: ending its hold would start the gaps again.
+/// Holds of two kinds on places that a story of component `c` may need, and one on another's.
+fn start_and_finish_holds() -> Vec<Hold> {
+    vec![
+        hold(Place::Host, StepKind::Start, Some(1001)),
+        hold(repository("o/c"), StepKind::Finish, Some(1001)),
+        hold(repository("o/d"), StepKind::Finish, Some(1001)),
+    ]
+}
+
+// Nobody here knows what the step in progress is. It may be the try of any of them, and ending its
+// hold would start the gaps again.
 // AC: TU-05.4
 #[test]
-fn a_busy_item_keeps_the_holds_it_may_be_trying() {
-    let other = || in_component(queued("S2"), "d", "o/d");
-    let holds = || {
-        vec![
-            hold(Place::Host, StepKind::Start, Some(1001)),
-            hold(repository("o/c"), StepKind::Finish, Some(1001)),
-            hold(repository("o/d"), StepKind::Finish, Some(1001)),
-        ]
-    };
+fn an_item_in_flight_keeps_every_hold_it_may_be_trying() {
     let in_flight = queued("S1").with(|i| i.in_flight = true);
+    let got = decide(&wide(vec![in_flight], start_and_finish_holds()));
+    assert_eq!(got.steps, []);
+    assert_eq!(got.over, [(repository("o/d"), StepKind::Finish)]);
+}
+
+// Its step is known: it is the start of that run.
+// AC: TU-05.4
+#[test]
+fn an_item_whose_run_is_running_keeps_only_the_holds_of_a_start() {
     let running = story("S1", "E").story_at(StoryStatus::Refining).run(
         1,
         Role::Refiner,
         1,
         RunOutcome::Running,
     );
-    for busy in [in_flight, running] {
-        let got = decide(&wide(vec![busy, other()], holds()));
+    // The reconciler's step goes on as long as the run does.
+    let in_flight = running.clone().with(|i| i.in_flight = true);
+    for busy in [running, in_flight] {
+        let got = decide(&wide(vec![busy], start_and_finish_holds()));
         assert_eq!(got.steps, []);
-        assert_eq!(got.over, [(repository("o/d"), StepKind::Finish)]);
+        assert_eq!(
+            got.over,
+            [
+                (repository("o/c"), StepKind::Finish),
+                (repository("o/d"), StepKind::Finish)
+            ]
+        );
     }
+}
+
+// AC: TU-05.4, TU-05.6
+#[test]
+fn a_review_s_hold_on_the_decider_is_over_while_another_story_is_implemented() {
+    let implementing = story("S1", "E")
+        .story_at(StoryStatus::Implementing)
+        .run(1, Role::Implementer, 1, RunOutcome::Running)
+        .with(|i| i.in_flight = true);
+    let got = decide(&wide(
+        vec![implementing],
+        vec![hold(Place::Decider, StepKind::SlicingPr, Some(1001))],
+    ));
+    assert_eq!(got.over, [(Place::Decider, StepKind::SlicingPr)]);
 }
 
 // AC: TU-05.6
