@@ -134,6 +134,24 @@ claude-opus-5-6 26 in, 4.6k out, 839.7k cache read, 173.8k cache write ($1.65);
 claude-haiku-5-5 1.2k in, 15 out ($0.0001). No task started: the process waited for round 3's fixes
 and read the plan.
 
+Process 2 (1 Jan 2027, start to about 20:05): D1–D4 built, each reviewed by a fresh subagent, CI green at
+9fd7a7e; D5 begun, nothing committed. Usage n/a: the PC crashed, and `/cost` was lost with the process.
+
+| Task | Commits | Review |
+|---|---|---|
+| D1 faults, outages | 07da832, e72bc15 | 1 fix round: the CLI's own message was priced, so an outage ended as `NoPrice` |
+| D2 the runner's faults, the mirror | d0397e2, 71ec112, 7769f0a | 1 fix round: 4 Important (places and the cap before the start), 7 minor; CI red on d0397e2 (misplaced AC tags, one Podman test with the old rule) |
+| D3 stages, holds, last pass | d35b939 | clean, 7 minor deferred |
+| D4 the rules of the holds | 3acf2be, 9fd7a7e | 1 fix round: a repaired place stayed held behind a broken one; a running run kept stale holds |
+
+Question to Jann: reword the pushed commit f320fad (upper-case summary, refused by `commit-msg`) and push with
+`--force-with-lease`? Answer: yes, this once (now 7769f0a, same tree). Plan gaps found by the conflict
+scan and ruled: 7 (D-a to D-g), 6 more on the way (D-h to D-m); they go into the PR with Part D.
+
+Usage, process 3 (`/cost`, 1 Jan 2027, 30 min 19 s wall, 43 s API): $2.46 API-equivalent;
+claude-opus-5-6 6 in, 5.6k out, 641.9k cache read, 277.1k cache write ($2.46). After the crash: its
+cause looked into, the state saved; no task worked on.
+
 ## Verdict
 
 - **Would Jann have merged it as is?** yes / with changes / no
