@@ -1,5 +1,6 @@
 //! What the reconciler asks the `loom` crate to do; each step has its own module there.
 
+use super::holds::StepKind;
 use crate::kit::Role;
 use crate::run::RunId;
 use crate::state::{Cause, ItemRef, Target};
@@ -87,4 +88,19 @@ pub enum Step {
         /// Why.
         cause: Cause,
     },
+}
+
+impl Step {
+    /// The step's kind, for holds; `None` for a step that needs only the database.
+    #[must_use]
+    pub fn kind(&self) -> Option<StepKind> {
+        match self {
+            Self::IntakeEpic { .. } | Self::IntakeStory { .. } => Some(StepKind::Intake),
+            Self::StartRun { .. } | Self::Retry { .. } => Some(StepKind::Start),
+            Self::Finish { .. } => Some(StepKind::Finish),
+            Self::ReviewSlicing { .. } | Self::MergeSlicing { .. } => Some(StepKind::SlicingPr),
+            Self::PollPr { .. } => Some(StepKind::PrState),
+            Self::Block { .. } | Self::Move { .. } => None,
+        }
+    }
 }

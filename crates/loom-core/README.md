@@ -63,9 +63,13 @@ P05 (story loop) added:
   pull requests and verdicts of a pass) go into `next_steps`, which returns the `Step`s that move
   items on (`rules/epic.rs`, `rules/story.rs`), at most one step per item and pass. `failure`
   reads a role's runs since its last pass or escalation and decides start, wait, retry or block;
-  an escalation is an input to it (the run's `Escalated` outcome), never its decision. A rate limit
-  holds back every start until it resets (`Facts::rate_limited_until`). It does no I/O and reads
-  no clock.
+  an escalation is an input to it (the run's `Escalated` outcome), never its decision. It does no
+  I/O and reads no clock.
+- `reconcile::holds`: a place that Loom found broken is held, and no step that needs it goes. `needs`
+  is the one table from a step to its places; `gate` lets one step of the kind that failed try again
+  when it is due. `decide` also returns what was tried, what is held back, and which holds are over.
+- `reconcile::row`: an item whose paid runs Loom itself keeps ending rests longer before each next
+  one (`row_wait`, up to a day) and is never blocked for it.
 - `decider`: the seam for the human or the decider. The `Decider` trait, `DeciderContext` (with the
   run's brief), and the `Verdict`s for intake and slicing review.
 - `state::Target`: what a step moves (epic or story), re-exported by `loom-store`.

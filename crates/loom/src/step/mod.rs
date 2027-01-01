@@ -41,7 +41,6 @@ pub use deps::{Identity, RoleCaps, StepDeps, StepSettings};
 pub use driver_port::RunDriver;
 pub use error::StepError;
 pub use remote::Remote;
-pub(crate) use repos::slug_of;
 pub use repos::{ComponentRepo, ComponentRepos, PlanningRepos};
 
 /// Executes one step.

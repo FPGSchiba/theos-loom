@@ -20,12 +20,14 @@ use loom_core::reconcile::{Decision, Step, Waiting, decide};
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 use loom_store::PgPool;
+use loom_store::holds::HoldStore;
 use thiserror::Error;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
 use tokio::time::{MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
+use crate::component_repo::slug_of;
 use crate::config::Config;
 use crate::facts::{FactsError, GatherInput, gather};
 use crate::poll::{Poll, PollError};
@@ -105,6 +107,10 @@ pub struct Reconciler {
     sweep: Sweep,
     /// When this server started, by the database's clock (`auth_failed_since` compares its times).
     server_started: OffsetDateTime,
+    /// Loom's holds.
+    holds: HoldStore,
+    /// The workflow kit's repository as `owner/name`, when its URL names one.
+    kit_repo: Option<String>,
     flights: Arc<Flights>,
     /// Held by the pass that runs; the epics that waited for another's slicing in the last one.
     passing: tokio::sync::Mutex<Vec<Waiting>>,
@@ -137,6 +143,8 @@ impl Reconciler {
         let server_started: OffsetDateTime =
             sqlx::query_scalar("select now()").fetch_one(pool).await?;
         Ok(Self {
+            holds: HoldStore::new(pool.clone(), config.poll_interval),
+            kit_repo: slug_of(&deps.settings.kit.repository),
             deps,
             config,
             sweep,
@@ -235,18 +243,21 @@ impl Reconciler {
             poll: &poll,
             project: &self.deps.project,
             planning_repo: &self.deps.planning_repo,
+            kit_repo: self.kit_repo.as_deref(),
+            holds: &self.holds,
             running_here: &running_here,
             in_flight: &in_flight.items,
             server_started: self.server_started,
             max_runs: self.config.max_runs,
-            now: OffsetDateTime::now_utc().unix_timestamp(),
+            now: self.holds.now().await?,
             poll_interval: self.config.poll_interval,
         };
         let mut facts = gather(&self.deps.stores, &input).await?;
         // A run whose step is about to record it already takes a place.
         let recorded: HashSet<_> = open.iter().map(|r| (r.kind, r.key.clone())).collect();
         facts.running += in_flight.starting.difference(&recorded).count();
-        let Decision { steps, waiting } = decide(&facts);
+        // Until the steps' faults are written as holds, nobody reads what was decided of them.
+        let Decision { steps, waiting, .. } = decide(&facts);
         for w in waiting.iter().filter(|w| !waited.contains(w)) {
             tracing::info!(epic = %w.epic.key, waits_for = %w.holder.epic, pr = ?w.holder.pr, "the epic is sliced once the other slicing is merged or closed");
         }

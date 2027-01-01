@@ -5,6 +5,7 @@ pub mod audit_cmd;
 pub mod audit_task;
 pub mod backoff;
 pub mod cli;
+mod component_repo;
 #[cfg(unix)]
 pub mod config;
 pub mod contract_cmd;

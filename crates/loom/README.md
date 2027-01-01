@@ -117,7 +117,8 @@ App is checked, and only then the database, the network and the containers are r
   end before its verdict, and discards the run directory on any error. What the verdict asks GitHub
   is tried again for a moment; a completed run that still has no verdict was not judged, which
   counts as interrupted. A restart marks open runs interrupted (recorded, not counted against the
-  item); five interrupted runs of a step in a row block it. A finish that fails in the same way for
+  item); after three such runs of a step in a row the next one waits an hour, then longer, up to a
+  day (`loom_core::reconcile`, `row.rs`). A finish that fails in the same way for
   an hour blocks its item with the cause (`reconciler/patience.rs`).
 - **The decider's socket** (`decider_socket.rs`, `decider_mcp.rs`): each run has a socket; the
   `loom` binary in the worker image is the MCP shim that forwards `ask_decider` calls to it.

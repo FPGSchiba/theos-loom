@@ -8,6 +8,7 @@
 mod facts;
 mod failure;
 pub mod holds;
+mod row;
 mod rules;
 mod step;
 
@@ -15,8 +16,11 @@ pub use facts::{
     Facts, ItemFacts, Mark, NotCounted, PrFact, PrState, RunFact, RunOutcome, SlicingMode,
 };
 pub use failure::outcome;
-pub use rules::{SlicingHolder, Waiting};
+pub use rules::{Later, SlicingHolder, Waiting};
 pub use step::Step;
+
+use crate::fault::Place;
+use holds::StepKind;
 
 /// What one pass decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +29,15 @@ pub struct Decision {
     pub steps: Vec<Step>,
     /// The epics whose slicer does not start because another slicing is out.
     pub waiting: Vec<Waiting>,
+    /// The items whose next run waits because Loom ended the last ones in a row (spec §11.5).
+    pub later: Vec<Later>,
+    /// The holds that a step of `steps` tries: their next try moves on before it runs.
+    pub tried: Vec<(Place, StepKind)>,
+    /// What each hold holds back: its place and kind, and the key of an item.
+    pub held: Vec<(Place, StepKind, String)>,
+    /// The holds that no step of their kind is due to try any more. A [`StepKind::Poll`] hold never
+    /// is one: the poll is no step of an item.
+    pub over: Vec<(Place, StepKind)>,
 }
 
 /// The next steps of every item, and which epics wait for another's slicing.

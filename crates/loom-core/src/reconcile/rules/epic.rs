@@ -19,7 +19,7 @@ pub(super) fn steps(pass: &mut Pass<'_>, e: &ItemFacts) {
     if pass.steps.len() == before
         && let Some(pr) = e.pr.as_ref().filter(|pr| pr.state == PrState::Open)
     {
-        pass.push(poll(e, pr));
+        pass.push(e, poll(e, pr));
     }
 }
 
@@ -52,16 +52,19 @@ fn by_state(pass: &mut Pass<'_>, e: &ItemFacts) {
         } => {
             if let Some(pr) = merged_pr(e) {
                 let cause = Cause::SlicingMerged { pr };
-                pass.push(move_to(e, EpicState::Slicing, cause));
+                pass.push(e, move_to(e, EpicState::Slicing, cause));
             }
         }
         // A story that never ran came back (it is not dropped any more): there is work again.
         EpicStatus::Done if ready && !pass.new_stories(&e.item).is_empty() => intake(pass, e),
-        EpicStatus::Active if all_merged(pass, e) => pass.push(Step::Move {
-            item: e.item.clone(),
-            to: Target::Epic(EpicState::Done),
-            cause: Cause::StoriesMerged,
-        }),
+        EpicStatus::Active if all_merged(pass, e) => pass.push(
+            e,
+            Step::Move {
+                item: e.item.clone(),
+                to: Target::Epic(EpicState::Done),
+                cause: Cause::StoriesMerged,
+            },
+        ),
         // Its content is the one the intake accepted, so whatever of it has no state is queued,
         // whichever pass finds it: a crash between the moves of the pass that activated the epic, a
         // plan error that is fixed or a story that is not dropped any more loses nothing.
@@ -71,9 +74,12 @@ fn by_state(pass: &mut Pass<'_>, e: &ItemFacts) {
 }
 
 fn intake(pass: &mut Pass<'_>, e: &ItemFacts) {
-    pass.push(Step::IntakeEpic {
-        epic: e.item.clone(),
-    });
+    pass.push(
+        e,
+        Step::IntakeEpic {
+            epic: e.item.clone(),
+        },
+    );
 }
 
 /// An epic in `intake`: the verdict on its current content decides.
@@ -91,9 +97,9 @@ fn taken_in(pass: &mut Pass<'_>, e: &ItemFacts) {
         IntakeVerdict::Accepted | IntakeVerdict::AcceptedWithNotes { .. } => {
             let cause = Cause::IntakeAccepted;
             if pass.stories_of(&e.item).is_empty() && !e.stories_left_out {
-                return pass.push(move_to(e, EpicState::Slicing, cause));
+                return pass.push(e, move_to(e, EpicState::Slicing, cause));
             }
-            pass.push(move_to(e, EpicState::Active, cause.clone()));
+            pass.push(e, move_to(e, EpicState::Active, cause.clone()));
             return pass.queue_new_stories(&e.item, &cause);
         }
         IntakeVerdict::Questions { questions } => {
@@ -101,18 +107,21 @@ fn taken_in(pass: &mut Pass<'_>, e: &ItemFacts) {
         }
         IntakeVerdict::Escalated { reason } => format!("the intake escalated: {reason}"),
     };
-    pass.push(Step::Block {
-        item: e.item.clone(),
-        runs: Vec::new(),
-        note,
-    });
+    pass.push(
+        e,
+        Step::Block {
+            item: e.item.clone(),
+            runs: Vec::new(),
+            note,
+        },
+    );
 }
 
 /// An epic in `slicing`: a merged slicing PR makes it active, else its slicer's runs decide.
 fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
     if let Some(pr) = merged_pr(e) {
         let cause = Cause::SlicingMerged { pr };
-        pass.push(move_to(e, EpicState::Active, cause.clone()));
+        pass.push(e, move_to(e, EpicState::Active, cause.clone()));
         return pass.queue_new_stories(&e.item, &cause);
     }
     match progress(&e.runs, Role::Slicer, pass.now) {
@@ -125,18 +134,26 @@ fn slicing(pass: &mut Pass<'_>, e: &ItemFacts) {
             },
         ),
         Progress::Wait => {}
+        Progress::Limited => pass.limited(e),
+        Progress::Resting(rest) => pass.resting(e, rest),
         Progress::Passed(run) => slicing_pr(pass, e, run),
-        Progress::Escalated(run) => pass.push(Step::Block {
-            item: e.item.clone(),
-            runs: vec![run.id],
-            note: format!("the slicer escalated in run {}", run.id),
-        }),
+        Progress::Escalated(run) => pass.push(
+            e,
+            Step::Block {
+                item: e.item.clone(),
+                runs: vec![run.id],
+                note: format!("the slicer escalated in run {}", run.id),
+            },
+        ),
         Progress::Retry(run) => slice_again(pass, e, run),
-        Progress::GivenUp { runs, note } => pass.push(Step::Block {
-            item: e.item.clone(),
-            runs: runs.iter().map(|r| r.id).collect(),
-            note,
-        }),
+        Progress::GivenUp { runs, note } => pass.push(
+            e,
+            Step::Block {
+                item: e.item.clone(),
+                runs: runs.iter().map(|r| r.id).collect(),
+                note,
+            },
+        ),
     }
 }
 
@@ -157,33 +174,45 @@ fn merged_pr(e: &ItemFacts) -> Option<u64> {
 /// After a slicer passed: open its PR, have it reviewed, merge it with `auto` (R-o).
 fn slicing_pr(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
     let Some(pr) = own_pr(e).filter(|pr| pr.run == run.id) else {
-        return pass.push(Step::Finish {
-            item: e.item.clone(),
-            run: run.id,
-        });
+        return pass.push(
+            e,
+            Step::Finish {
+                item: e.item.clone(),
+                run: run.id,
+            },
+        );
     };
     match (&pr.state, &pr.verdict) {
-        (PrState::Open, None) => pass.push(Step::ReviewSlicing {
-            epic: e.item.clone(),
-            pr: pr.number,
-        }),
+        (PrState::Open, None) => pass.push(
+            e,
+            Step::ReviewSlicing {
+                epic: e.item.clone(),
+                pr: pr.number,
+            },
+        ),
         (PrState::Open, Some(SlicingVerdict::Approved)) => {
             // With `review` Jann merges (or closes) it: poll GitHub to see which. Of an epic that he
             // paused or dropped nothing is merged either.
-            pass.push(if e.slicing == SlicingMode::Auto && e.mark == Mark::Ready {
-                Step::MergeSlicing {
-                    epic: e.item.clone(),
-                    pr: pr.number,
-                }
-            } else {
-                poll(e, pr)
-            });
+            pass.push(
+                e,
+                if e.slicing == SlicingMode::Auto && e.mark == Mark::Ready {
+                    Step::MergeSlicing {
+                        epic: e.item.clone(),
+                        pr: pr.number,
+                    }
+                } else {
+                    poll(e, pr)
+                },
+            );
         }
-        (PrState::Open, Some(SlicingVerdict::Escalated { reason })) => pass.push(Step::Block {
-            item: e.item.clone(),
-            runs: vec![run.id],
-            note: format!("the decider escalated slicing PR #{}: {reason}", pr.number),
-        }),
+        (PrState::Open, Some(SlicingVerdict::Escalated { reason })) => pass.push(
+            e,
+            Step::Block {
+                item: e.item.clone(),
+                runs: vec![run.id],
+                note: format!("the decider escalated slicing PR #{}: {reason}", pr.number),
+            },
+        ),
         (PrState::Open, Some(SlicingVerdict::Returned { .. })) | (PrState::Closed, _) => {
             returned(pass, e, run);
         }
@@ -202,11 +231,14 @@ fn returned(pass: &mut Pass<'_>, e: &ItemFacts, run: &RunFact) {
     if slicings.len() < SLICINGS {
         return slice_again(pass, e, run);
     }
-    pass.push(Step::Block {
-        item: e.item.clone(),
-        runs: slicings.iter().map(|r| r.id).collect(),
-        note: format!("the slicing was returned {} times", slicings.len()),
-    });
+    pass.push(
+        e,
+        Step::Block {
+            item: e.item.clone(),
+            runs: slicings.iter().map(|r| r.id).collect(),
+            note: format!("the slicing was returned {} times", slicings.len()),
+        },
+    );
 }
 
 fn slice_again(pass: &mut Pass<'_>, e: &ItemFacts, after: &RunFact) {

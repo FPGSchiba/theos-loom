@@ -1,11 +1,13 @@
 //! Rows of §5.3 for stories, and the arms of R-e.
 
-use super::{With, backlog, epic, facts, failed, rid, steps, story};
+use super::{With, backlog, facts, failed, hold, rid, steps, story};
 use crate::component::{ComponentStatus, PauseCause, RunPurpose};
 use crate::decider::IntakeVerdict;
+use crate::fault::Place;
 use crate::kit::Role;
+use crate::reconcile::holds::StepKind;
 use crate::reconcile::{Mark, NotCounted, PrState, RunOutcome, Step, next_steps};
-use crate::state::{Cause, EpicStatus, StoryState, StoryStatus, StoryWork, Target};
+use crate::state::{Cause, StoryState, StoryStatus, StoryWork, Target};
 
 fn start(key: &str, role: Role, attempt: u8) -> Step {
     Step::StartRun {
@@ -231,8 +233,9 @@ fn a_rate_limited_run_starts_again_with_its_attempt_once_the_limit_resets() {
     );
 }
 
+// AC: TU-05.4
 #[test]
-fn no_run_of_any_item_starts_before_the_account_s_rate_limit_resets() {
+fn no_run_starts_before_the_account_s_rate_limit_resets_and_then_one_tries() {
     let limited = story("S1", "E").story_at(StoryStatus::Refining).run(
         1,
         Role::Refiner,
@@ -240,12 +243,16 @@ fn no_run_of_any_item_starts_before_the_account_s_rate_limit_resets() {
         not_counted(NotCounted::RateLimited { resets_at: None }),
     );
     let queued = story("S2", "E").story_at(StoryStatus::Queued);
-    let mut f = facts(vec![limited.clone(), queued.clone()]);
+    let until = |at| vec![hold(Place::Claude, StepKind::Start, Some(at))];
+    let mut f = facts(vec![limited, queued.clone()]);
     f.max_runs = 5;
     // `facts` sets the time to 1000.
-    f.rate_limited_until = Some(1001);
+    f.holds = until(1001);
     assert_eq!(next_steps(&f), vec![]);
-    f.rate_limited_until = Some(1000);
+    f.holds = until(1000);
+    assert_eq!(next_steps(&f), vec![start("S1", Role::Refiner, 1)]);
+    // Its worker answers, so the hold is gone and the others follow.
+    f.holds = Vec::new();
     assert_eq!(
         next_steps(&f),
         vec![start("S1", Role::Refiner, 1), start("S2", Role::Refiner, 1)]
@@ -258,7 +265,7 @@ fn no_run_of_any_item_starts_before_the_account_s_rate_limit_resets() {
         RunOutcome::Passed,
     );
     let mut f = facts(vec![queued, passed.clone()]);
-    f.rate_limited_until = Some(2000);
+    f.holds = until(2000);
     assert_eq!(
         next_steps(&f),
         vec![Step::Finish {
@@ -270,7 +277,7 @@ fn no_run_of_any_item_starts_before_the_account_s_rate_limit_resets() {
 
 // AC: TU-05.4
 #[test]
-fn nothing_starts_while_the_sign_in_is_failing() {
+fn nothing_starts_while_the_sign_in_is_failing_until_a_restart_tries_again() {
     let s = story("S1", "E").story_at(StoryStatus::Implementing).run(
         1,
         Role::Implementer,
@@ -279,11 +286,17 @@ fn nothing_starts_while_the_sign_in_is_failing() {
     );
     let queued = story("S2", "E").story_at(StoryStatus::Queued);
     let mut failing = facts(vec![s.clone(), queued]);
-    failing.auth_failed = true;
+    // No next try: only a restart makes it due.
+    failing.holds = vec![hold(Place::Claude, StepKind::Start, None)];
     failing.max_runs = 5;
+    failing.now = i64::MAX;
     assert_eq!(next_steps(&failing), vec![]);
     // After a restart with a fixed token, the run starts again without using its retry.
-    assert_eq!(steps(vec![s]), vec![start("S1", Role::Implementer, 1)]);
+    failing.holds[0].next_try = Some(1000);
+    assert_eq!(
+        next_steps(&failing),
+        vec![start("S1", Role::Implementer, 1)]
+    );
 }
 
 // AC: TU-05.4
@@ -296,95 +309,21 @@ fn a_run_loom_stopped_starts_again_without_using_the_retry() {
     assert_eq!(steps(vec![s]), vec![start("S1", Role::Refiner, 2)]);
 }
 
-// Until the holds of spec P05 §11.3, a run Loom's fault ended acts like an interrupted one: same
-// attempt, no retry used, and it counts in the row of five.
 // AC: TU-05.4
 #[test]
-fn a_run_that_loom_s_fault_ended_keeps_its_attempt_and_counts_in_the_row_of_five() {
-    use crate::fault::Place;
-    let fault = || {
-        not_counted(NotCounted::Fault {
-            place: Place::Claude,
-        })
-    };
-    let refining = || story("S1", "E").story_at(StoryStatus::Refining);
-    let one = refining()
+fn a_run_that_loom_s_fault_ended_starts_again_with_its_attempt() {
+    let s = story("S1", "E")
+        .story_at(StoryStatus::Refining)
         .run(1, Role::Refiner, 1, failed("check failed"))
-        .run(2, Role::Refiner, 2, fault());
-    assert_eq!(steps(vec![one]), vec![start("S1", Role::Refiner, 2)]);
-    let mut mixed = refining();
-    for n in 1..=4 {
-        let why = if n % 2 == 0 {
-            fault()
-        } else {
-            not_counted(NotCounted::Interrupted)
-        };
-        mixed = mixed.run(n, Role::Refiner, 1, why);
-    }
-    assert_eq!(
-        steps(vec![mixed.clone()]),
-        vec![start("S1", Role::Refiner, 1)]
-    );
-    let got = steps(vec![mixed.run(5, Role::Refiner, 1, fault())]);
-    assert!(matches!(got.as_slice(), [Step::Block { .. }]), "{got:?}");
-}
-
-// A step that Loom itself keeps interrupting would spend without end while nobody watches.
-// AC: TU-05.4
-#[test]
-fn five_interrupted_runs_in_a_row_block_the_item_naming_them() {
-    let interrupted = |mut s: crate::reconcile::ItemFacts, ids: std::ops::RangeInclusive<u128>| {
-        for n in ids {
-            s = s.run(n, Role::Refiner, 1, not_counted(NotCounted::Interrupted));
-        }
-        s
-    };
-    let refining = || story("S1", "E").story_at(StoryStatus::Refining);
-    let four = interrupted(refining(), 1..=4);
-    assert_eq!(
-        steps(vec![four.clone()]),
-        vec![start("S1", Role::Refiner, 1)]
-    );
-    // A wait for the account neither counts nor starts the count again.
-    let waited = four
-        .clone()
-        .run(5, Role::Refiner, 1, not_counted(NotCounted::AuthFailed))
         .run(
-            6,
+            2,
             Role::Refiner,
-            1,
-            not_counted(NotCounted::RateLimited { resets_at: None }),
+            2,
+            not_counted(NotCounted::Fault {
+                place: Place::Claude,
+            }),
         );
-    assert_eq!(
-        steps(vec![waited.clone()]),
-        vec![start("S1", Role::Refiner, 1)]
-    );
-    for (s, ids) in [
-        (interrupted(four, 5..=5), [1, 2, 3, 4, 5]),
-        (interrupted(waited, 7..=7), [1, 2, 3, 4, 7]),
-    ] {
-        let got = steps(vec![s]);
-        let [Step::Block { runs, note, .. }] = got.as_slice() else {
-            panic!("{got:?}");
-        };
-        assert_eq!(*runs, ids.map(rid));
-        for run in runs {
-            assert!(note.contains(&run.to_string()), "{note}");
-        }
-        assert!(note.contains("interrupted"), "{note}");
-    }
-    // A run that failed for itself in between starts the count again.
-    let failed_between = interrupted(refining(), 1..=4).run(5, Role::Refiner, 1, failed("no"));
-    assert_eq!(
-        steps(vec![interrupted(failed_between, 6..=9)]),
-        vec![start("S1", Role::Refiner, 1)]
-    );
-    // The slicer's step has the same backstop.
-    let mut e = epic("E").epic_at(EpicStatus::Slicing);
-    for n in 1..=5 {
-        e = e.run(n, Role::Slicer, 1, not_counted(NotCounted::Interrupted));
-    }
-    assert!(matches!(steps(vec![e]).as_slice(), [Step::Block { .. }]));
+    assert_eq!(steps(vec![s]), vec![start("S1", Role::Refiner, 2)]);
 }
 
 // AC: TU-05.4

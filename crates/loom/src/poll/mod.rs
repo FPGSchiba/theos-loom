@@ -19,6 +19,7 @@ pub(crate) mod hash;
 mod items;
 mod planning;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
@@ -26,6 +27,7 @@ use loom_plan::ReadError;
 use loom_run::git::GitError;
 use thiserror::Error;
 
+use crate::component_repo::{self, ComponentRepo};
 use crate::git_auth::{AuthError, GitAuth};
 use crate::git_locks::remove_stale_locks;
 
@@ -92,6 +94,21 @@ pub struct Poll {
     pub items: Vec<Planned>,
     /// The items that were left out, with their reasons.
     pub skipped: Vec<Skipped>,
+    /// The repository of each component as `owner/name`, or why it has none.
+    pub repositories: BTreeMap<String, Result<String, String>>,
+}
+
+impl Poll {
+    /// The repository of `component` as `owner/name`.
+    ///
+    /// # Errors
+    /// Why it has none.
+    pub fn repository(&self, component: &str) -> Result<String, String> {
+        self.repositories
+            .get(component)
+            .cloned()
+            .unwrap_or_else(|| Err(component_repo::unknown()))
+    }
 }
 
 /// The poller of one project's planning repo.
@@ -177,11 +194,22 @@ impl Poller {
         }
         left.whole = true;
         let head = git::head(clone).await?;
-        let (items, skipped) = {
+        let (items, skipped, repositories) = {
             let (clone, project) = (clone.clone(), project.clone());
             tokio::task::spawn_blocking(move || {
                 let repo = loom_plan::read(&clone)?;
-                Ok::<_, PollError>(items::plan(&project, &clone, &repo))
+                let repositories = repo
+                    .components
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.id.clone(),
+                            ComponentRepo::of(&repo, &c.id).map(|r| r.slug),
+                        )
+                    })
+                    .collect();
+                let (items, skipped) = items::plan(&project, &clone, &repo);
+                Ok::<_, PollError>((items, skipped, repositories))
             })
             .await??
         };
@@ -192,6 +220,7 @@ impl Poller {
             head,
             items,
             skipped,
+            repositories,
         });
         // Under the clone's lock, so that a later poll is never replaced by an earlier one.
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&poll));

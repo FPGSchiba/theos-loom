@@ -7,15 +7,18 @@ use loom::poll::{Poll, PollConfig, Poller, clone_path};
 use loom::verdict::{Check, Finding, Report};
 use loom_core::component::{ComponentRef, ComponentStatus, PauseCause, RunPurpose};
 use loom_core::decider::{IntakeVerdict, SlicingVerdict};
+use loom_core::fault::{Fault, Place};
 use loom_core::kit::{
     AskDecider, AskKind, BRIEF_FORMAT, Brief, DecidedBy, DeciderReply, Outcome, PLAN_ROOT, Role,
 };
+use loom_core::reconcile::holds::{Places, StepKind};
 use loom_core::reconcile::{
     Facts, Mark, NotCounted, PrState, RunOutcome, SlicingMode, Step, next_steps,
 };
 use loom_core::run::{RunId, StopCause};
 use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, ItemStatus, StoryState};
 use loom_store::component::{PauseChange, PauseRequest};
+use loom_store::holds::{HoldStore, NextTry};
 use loom_store::runs::{DeciderCall, NewRun, PrState as Stored, RunEnd, RunInputs};
 use loom_store::state::{MoveRequest, Target};
 use loom_store::testing::TestDb;
@@ -27,12 +30,14 @@ use crate::planning::{ADD, CLEAR, EPIC, Planning, REMOVE, WISHLIST};
 type TestResult = Result<(), TestError>;
 
 const REPO: &str = "jann/planning";
+const KIT: &str = "jann/kit";
 
 /// The planning repo, a poller on it and a database with every store.
 struct Env {
     world: Planning,
     db: TestDb,
     stores: Stores,
+    holds: HoldStore,
     poller: Poller,
     started: OffsetDateTime,
 }
@@ -50,6 +55,7 @@ impl Env {
         });
         Ok(Env {
             world,
+            holds: HoldStore::new(db.pool().clone(), std::time::Duration::from_secs(60)),
             db,
             stores,
             poller,
@@ -58,15 +64,31 @@ impl Env {
     }
 
     async fn facts_of(&self, poll: &Poll, running: &HashSet<RunId>) -> Result<Facts, TestError> {
+        self.gather(poll, running, 1_000).await
+    }
+
+    async fn facts_at(&self, now: i64) -> Result<Facts, TestError> {
+        let poll = self.poller.poll().await?;
+        self.gather(&poll, &HashSet::new(), now).await
+    }
+
+    async fn gather(
+        &self,
+        poll: &Poll,
+        running: &HashSet<RunId>,
+        now: i64,
+    ) -> Result<Facts, TestError> {
         let input = GatherInput {
             poll,
             project: "shop",
             planning_repo: REPO,
+            kit_repo: Some(KIT),
+            holds: &self.holds,
             running_here: running,
             in_flight: &HashSet::new(),
             server_started: self.started,
             max_runs: 1,
-            now: 1_000,
+            now,
             poll_interval: std::time::Duration::from_secs(60),
         };
         Ok(gather(&self.stores, &input).await?)
@@ -135,6 +157,17 @@ macro_rules! item {
             .find(|i| i.item.key == $key)
             .expect("the item is in the facts")
     };
+}
+
+/// The next tries of the account's holds on starts: none without one, `None` for one that waits for
+/// a restart.
+fn account_tries(facts: &Facts) -> Vec<Option<i64>> {
+    facts
+        .holds
+        .iter()
+        .filter(|h| h.place == Place::Claude && h.kind == StepKind::Start)
+        .map(|h| h.next_try)
+        .collect()
 }
 
 fn hash_of(poll: &Poll, key: &str) -> String {
@@ -237,12 +270,19 @@ async fn every_item_of_the_poll_is_a_fact_and_a_new_item_is_changed_until_it_is_
     let facts = env.facts_of(&poll, &HashSet::new()).await?;
     assert_eq!(facts.items.len(), 5);
     assert_eq!((facts.max_runs, facts.now, facts.running), (1, 1_000, 0));
-    assert!(!facts.auth_failed);
-    assert_eq!(facts.rate_limited_until, None);
+    assert_eq!(facts.holds, vec![]);
+    assert_eq!(
+        facts.places,
+        Places {
+            planning_repo: REPO.into(),
+            kit_repo: Some(KIT.into()),
+        }
+    );
     for fact in &facts.items {
         assert_eq!(fact.status, None, "{}", fact.item.key);
         assert!(fact.changed, "{}", fact.item.key);
         assert_eq!(fact.component, ComponentStatus::Active);
+        assert_eq!(fact.repository, Ok("shop/web".to_owned()));
         assert_eq!(fact.runs.len(), 0);
         assert_eq!(fact.pr, None);
         assert_eq!(fact.intake, None);
@@ -453,7 +493,11 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
     assert_eq!(got[0].role, Role::Refiner);
     // One run runs in this server.
     assert_eq!(facts.running, 1);
-    assert!(!facts.auth_failed);
+    // The rate limit holds the account, not a failed sign-in.
+    assert_eq!(account_tries(&facts), [Some(5_000)]);
+    // Every end is known but the open records'.
+    let ended: Vec<bool> = got.iter().map(|r| r.ended_at.is_some()).collect();
+    assert_eq!(ended, [true, true, true, true, false, false]);
     env.finish().await
 }
 
@@ -493,7 +537,7 @@ async fn auth_failed_counts_only_when_a_run_ended_so_since_the_server_started() 
         .ok_or("no run")?;
     // The server started after that run ended (both times by the database's clock).
     env.started = old_end + Duration::microseconds(1);
-    assert!(!env.facts().await?.auth_failed);
+    assert_eq!(account_tries(&env.facts().await?), []);
     let recent = new_run(&target, Role::Refiner, 1);
     env.stores.runs.start(&recent).await?;
     env.stores
@@ -501,7 +545,8 @@ async fn auth_failed_counts_only_when_a_run_ended_so_since_the_server_started() 
         .end(recent.id, &end(StopCause::AuthFailed, None))
         .await?;
     let facts = env.facts().await?;
-    assert!(facts.auth_failed);
+    // It waits for a restart.
+    assert_eq!(account_tries(&facts), [None]);
     assert!(matches!(
         item!(&facts, "SH-5").runs.last().map(|r| &r.outcome),
         Some(RunOutcome::NotCounted {
@@ -530,7 +575,9 @@ async fn the_latest_rate_limit_holds_back_every_run_until_it_resets() -> TestRes
             ),
         )
         .await?;
-    assert_eq!(env.facts().await?.rate_limited_until, Some(5_000));
+    assert_eq!(account_tries(&env.facts().await?), [Some(5_000)]);
+    // Its reset has come (the pass is at 1000): nothing is held.
+    assert_eq!(account_tries(&env.facts_at(5_000).await?), []);
     // A later limit without a known reset waits one poll interval after its run ended.
     let unknown = new_run(&target, Role::Refiner, 1);
     env.stores.runs.start(&unknown).await?;
@@ -544,8 +591,8 @@ async fn the_latest_rate_limit_holds_back_every_run_until_it_resets() -> TestRes
         .await?
         .ok_or("no run")?;
     assert_eq!(
-        env.facts().await?.rate_limited_until,
-        Some(ended.unix_timestamp() + 60)
+        account_tries(&env.facts().await?),
+        [Some(ended.unix_timestamp() + 60)]
     );
     env.finish().await
 }
@@ -887,5 +934,105 @@ async fn an_escalated_run_that_a_restart_interrupted_stays_escalated() -> TestRe
         item!(&recovered, "SH-2").runs[0].outcome,
         RunOutcome::Escalated
     );
+    env.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_stored_hold_is_a_fact_until_it_ends() -> TestResult {
+    let env = Env::new().await?;
+    let host = Fault::new(Place::Host, "podman is gone");
+    let hold = env
+        .holds
+        .fail(&host, StepKind::Settle, NextTry::Gap, 900)
+        .await?;
+    assert_eq!(env.facts().await?.holds, vec![hold]);
+    env.holds.end(&Place::Host, StepKind::Settle).await?;
+    assert_eq!(env.facts().await?.holds, vec![]);
+    env.finish().await
+}
+
+// What the growing wait is made of: when a run ended, and whether it cost something.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_tells_when_it_ended_and_whether_its_worker_had_begun() -> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-5");
+    env.walk(&target, &[StoryState::Queued]).await?;
+    let fault = |worked| StopCause::Loom {
+        fault: Fault::new(Place::Host, "podman lost it"),
+        worked,
+    };
+    // Only a fault of Loom's records it. Of the other ends Loom counts, all but a failed sign-in
+    // came after the worker had begun, or it is not known: then the run counts.
+    let ends = [
+        (fault(true), true),
+        (fault(false), false),
+        (StopCause::Cancelled, true),
+        (
+            StopCause::NoPrice {
+                model: "m".to_owned(),
+            },
+            true,
+        ),
+        (StopCause::AuthFailed, false),
+    ];
+    for (cause, _) in &ends {
+        let run = new_run(&target, Role::Refiner, 1);
+        env.stores.runs.start(&run).await?;
+        let ended = env
+            .stores
+            .runs
+            .end(run.id, &end(cause.clone(), None))
+            .await?
+            .ok_or("no run")?;
+        let facts = env.facts().await?;
+        let last = item!(&facts, "SH-5").runs.last().ok_or("no run")?;
+        assert_eq!(last.ended_at, Some(ended.unix_timestamp()), "{cause:?}");
+    }
+    // Its work was lost, whatever its own end said.
+    let lost = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&lost).await?;
+    env.stores
+        .runs
+        .end(lost.id, &end(fault(false), None))
+        .await?;
+    env.stores.runs.interrupt(lost.id).await?;
+
+    let facts = env.facts().await?;
+    let got: Vec<bool> = item!(&facts, "SH-5")
+        .runs
+        .iter()
+        .map(|r| r.worked)
+        .collect();
+    let mut want: Vec<bool> = ends.iter().map(|(_, worked)| *worked).collect();
+    want.push(true);
+    assert_eq!(got, want);
+    env.finish().await
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn an_item_whose_component_names_no_repository_says_why() -> TestResult {
+    let env = Env::new().await?;
+    let target = story("SH-5");
+    env.walk(&target, &[StoryState::Queued]).await?;
+    let gone = ItemRef {
+        key: "SH-99".into(),
+        component: "gone".into(),
+        ..target
+    };
+    env.walk(&gone, &[StoryState::Queued]).await?;
+    let path = "components/web/component.toml";
+    let text = env
+        .world
+        .read(path)?
+        .replace("git@example.com:shop/web.git", "web");
+    env.world.write(path, &text)?;
+    env.world.push("chore: a bad URL")?;
+    let facts = env.facts().await?;
+    let why = |key: &str| item!(&facts, key).repository.clone().err();
+    assert!(why("SH-5").is_some_and(|w| w.contains("`web` names no owner")));
+    assert!(why("SH-99").is_some_and(|w| w.contains("not in the planning repo")));
     env.finish().await
 }

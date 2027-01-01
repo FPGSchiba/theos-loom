@@ -10,8 +10,8 @@ use loom_core::run::RunId;
 use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
 use loom_run::config::KitRef;
 
-use super::repos::slug_of;
 use super::{StepDeps, StepError, leftovers, transition};
+use crate::component_repo::slug_of;
 use crate::driver::{RunPlan, RunResult, StartHook};
 
 /// The state an item is in while a worker of `role` works on it.

@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::audit_task::{AuditTask, AuditTaskError};
 use crate::cli::ServeArgs;
+use crate::component_repo::slug_of;
 use crate::config::{Config, ConfigError};
 use crate::driver::{Capturing, Driver, RepoAuth, RunCapturer, Settings};
 use crate::facts::Stores;
@@ -38,7 +39,7 @@ use crate::github::Gh;
 use crate::poll::{PollConfig, PollError, Poller, clone_path};
 use crate::reconciler::{Reconciler, ReconcilerConfig, ReconcilerError, Sweep};
 use crate::state_sync::{StateSync, SyncConfig, SyncError, SystemClock};
-use crate::step::{Identity, PlanningRepos, Remote, RunDriver, StepDeps, StepSettings, slug_of};
+use crate::step::{Identity, PlanningRepos, Remote, RunDriver, StepDeps, StepSettings};
 use crate::whole_clone::{self, CloneSpec};
 
 /// What `loom serve` says when the configuration has no decider (spec R-b).

@@ -1,6 +1,8 @@
 //! What a run's end means for its step (R-e, R-f).
 
 use super::facts::{NotCounted, RunFact, RunOutcome};
+use super::row::{Rest, rest};
+use crate::fault::Place;
 use crate::kit::Role;
 use crate::run::{CapKind, StopCause};
 
@@ -60,9 +62,10 @@ pub fn outcome(cause: &StopCause, verdict: Option<&[String]>, escalated: bool) -
         } => failed(format!("the CLI failed with exit code {code}")),
         StopCause::Failed { exit_code: None } => failed("the CLI failed".to_owned()),
         StopCause::Cap(cap) => failed(format!("a cap stopped the run: {}", cap_name(*cap))),
-        StopCause::NoPrice { model } => failed(format!(
-            "a spend cap is set but the model `{model}` has no price"
-        )),
+        // Loom's price list lacks the model (spec P05 §11.2).
+        StopCause::NoPrice { .. } => RunOutcome::NotCounted {
+            why: NotCounted::Fault { place: Place::Host },
+        },
         StopCause::RateLimited { resets_at } => RunOutcome::NotCounted {
             why: NotCounted::RateLimited {
                 resets_at: *resets_at,
@@ -95,49 +98,25 @@ fn cap_name(cap: CapKind) -> String {
 pub(super) enum Progress<'a> {
     /// Start a run with this attempt: none ran yet, or the last one ended without counting.
     Start(u8),
-    /// A run is running, or the last one may not start again yet.
+    /// A run is running.
     Wait,
+    /// The last run hit the account's rate limit, which has not reset yet.
+    Limited,
+    /// Loom ended the last runs in a row: the item rests before the next one.
+    Resting(Rest),
     /// The last run passed.
     Passed(&'a RunFact),
     /// The last run ended on an escalation.
     Escalated(&'a RunFact),
     /// The last run is the step's first failure.
     Retry(&'a RunFact),
-    /// The step is over without a result; the item is blocked with `note`, naming `runs`, oldest
-    /// first: it failed twice, or it was interrupted [`INTERRUPTIONS`] times in a row.
+    /// The step failed twice; the item is blocked with `note`, naming `runs`, oldest first.
     GivenUp {
         /// The runs that led there.
         runs: Vec<&'a RunFact>,
         /// Why.
         note: String,
     },
-}
-
-/// How many runs of a step in a row may end interrupted before the item is blocked: an
-/// interruption uses no retry (R-e), so a cause that stays would start paid runs without end while
-/// nobody watches.
-const INTERRUPTIONS: usize = 5;
-
-/// The interrupted runs `of_role` ends with, those Loom's fault ended too: until the holds of
-/// spec P05 §11.3 take over, a fault that stays must not start paid runs without end. A wait
-/// for the account (rate limit, sign-in) neither counts nor breaks the row.
-fn interrupted_last<'a>(of_role: &[&'a RunFact]) -> Vec<&'a RunFact> {
-    let mut row: Vec<&RunFact> = of_role
-        .iter()
-        .rev()
-        .copied()
-        .take_while(|r| matches!(r.outcome, RunOutcome::NotCounted { .. }))
-        .filter(|r| {
-            matches!(
-                r.outcome,
-                RunOutcome::NotCounted {
-                    why: NotCounted::Interrupted | NotCounted::Fault { .. }
-                }
-            )
-        })
-        .collect();
-    row.reverse();
-    row
 }
 
 /// The progress of `role`'s step. A step's attempts are counted since the role's last run that
@@ -154,25 +133,14 @@ pub(super) fn progress(runs: &[RunFact], role: Role, now: i64) -> Progress<'_> {
         RunOutcome::NotCounted { why } => match why {
             NotCounted::RateLimited {
                 resets_at: Some(at),
-            } if now < *at => Progress::Wait,
-            NotCounted::Interrupted | NotCounted::Fault { .. }
-                if interrupted_last(&of_role).len() >= INTERRUPTIONS =>
-            {
-                let runs = interrupted_last(&of_role);
-                let ids: Vec<String> = runs.iter().map(|r| r.id.to_string()).collect();
-                Progress::GivenUp {
-                    note: format!(
-                        "Loom interrupted the {role} {} times in a row; runs {}",
-                        runs.len(),
-                        ids.join(", ")
-                    ),
-                    runs,
-                }
-            }
+            } if now < *at => Progress::Limited,
             NotCounted::RateLimited { .. }
             | NotCounted::AuthFailed
             | NotCounted::Interrupted
-            | NotCounted::Fault { .. } => Progress::Start(last.attempt),
+            | NotCounted::Fault { .. } => match rest(&of_role) {
+                Some(rest) if now < rest.until => Progress::Resting(rest),
+                Some(_) | None => Progress::Start(last.attempt),
+            },
         },
         RunOutcome::Failed { .. } => {
             let step_starts = of_role
@@ -283,15 +251,12 @@ mod tests {
 
     // AC: TU-05.4
     #[test]
-    fn every_other_end_of_the_cli_is_a_failure() {
+    fn a_cli_that_fails_and_a_cap_are_failures() {
         let causes = [
             StopCause::Failed { exit_code: Some(1) },
             StopCause::Failed { exit_code: None },
             StopCause::Cap(CapKind::Spend),
             StopCause::Cap(CapKind::WallTime),
-            StopCause::NoPrice {
-                model: "m".to_owned(),
-            },
         ];
         for cause in causes {
             let o = outcome(&cause, None, false);
@@ -301,7 +266,7 @@ mod tests {
 
     // AC: TU-05.4
     #[test]
-    fn usage_limits_sign_in_and_loom_s_own_stops_are_not_counted() {
+    fn usage_limits_sign_in_a_missing_price_and_loom_s_own_stops_are_not_counted() {
         assert_eq!(
             outcome(
                 &StopCause::RateLimited {
@@ -326,6 +291,16 @@ mod tests {
             outcome(&StopCause::Cancelled, None, false),
             RunOutcome::NotCounted {
                 why: NotCounted::Interrupted
+            }
+        );
+        // Loom's own price list lacks the model (spec §11.2).
+        let no_price = StopCause::NoPrice {
+            model: "m".to_owned(),
+        };
+        assert_eq!(
+            outcome(&no_price, None, false),
+            RunOutcome::NotCounted {
+                why: NotCounted::Fault { place: Place::Host }
             }
         );
     }
@@ -372,7 +347,6 @@ mod tests {
             other => format!("{other:?}"),
         };
         assert!(note(StopCause::Failed { exit_code: Some(3) }).contains('3'));
-        assert!(note(StopCause::NoPrice { model: "m1".into() }).contains("m1"));
         assert!(note(StopCause::Cap(CapKind::WallTime)).contains("cap"));
     }
 }

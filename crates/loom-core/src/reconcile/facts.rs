@@ -1,5 +1,6 @@
 //! What the reconciler knows on one pass: plain facts, gathered by the `loom` crate.
 
+use super::holds::{Hold, Places};
 use crate::component::{ComponentStatus, RunPurpose};
 use crate::decider::{IntakeVerdict, SlicingVerdict};
 use crate::fault::Place;
@@ -18,12 +19,10 @@ pub struct Facts {
     pub max_runs: usize,
     /// The time of the pass, as a Unix timestamp in seconds.
     pub now: i64,
-    /// A run ended `AuthFailed` since the server started: no run starts at all (R-e).
-    pub auth_failed: bool,
-    /// The plan's rate limit is account-wide: no run starts before this Unix timestamp (R-e).
-    /// The latest `RateLimited` run's `resets_at`, or, when it is unknown, one poll interval after
-    /// that run ended; `None` without a rate-limited run.
-    pub rate_limited_until: Option<i64>,
+    /// What is held, and when each hold is tried again (spec P05 §11.3).
+    pub holds: Vec<Hold>,
+    /// The repositories that are the same for every item.
+    pub places: Places,
 }
 
 /// The facts about one epic or story.
@@ -48,6 +47,8 @@ pub struct ItemFacts {
     pub purpose: RunPurpose,
     /// The status of its component (P06).
     pub component: ComponentStatus,
+    /// The repository of its component as `owner/name`, or why it has none.
+    pub repository: Result<String, String>,
     /// How the epic is sliced (`component.toml`). Epics only.
     pub slicing: SlicingMode,
     /// The epic has stories that the poll left out because the planning repo has errors in them:
@@ -95,6 +96,10 @@ pub struct RunFact {
     pub attempt: u8,
     /// How it ended, or that it runs.
     pub outcome: RunOutcome,
+    /// When it ended, as Unix seconds; `None` while its record is open.
+    pub ended_at: Option<i64>,
+    /// Whether its worker had begun to work: the run cost something.
+    pub worked: bool,
 }
 
 /// How a run ended (R-e).

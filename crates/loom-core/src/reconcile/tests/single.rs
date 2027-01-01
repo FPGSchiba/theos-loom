@@ -4,9 +4,11 @@
 
 use std::collections::HashSet;
 
-use super::{With, backlog, epic, facts, failed, story};
+use super::{With, backlog, epic, facts, failed, hold, repository, story};
 use crate::decider::{IntakeVerdict, SlicingVerdict};
+use crate::fault::Place;
 use crate::kit::Role;
+use crate::reconcile::holds::StepKind;
 use crate::reconcile::{Facts, ItemFacts, NotCounted, PrState, RunOutcome, Step, next_steps};
 use crate::state::{EpicStatus, EpicWork, ItemKind, StoryStatus, StoryWork};
 
@@ -40,6 +42,9 @@ fn outcomes() -> Vec<RunOutcome> {
         },
         RunOutcome::NotCounted {
             why: NotCounted::Interrupted,
+        },
+        RunOutcome::NotCounted {
+            why: NotCounted::Fault { place: Place::Host },
         },
     ]
 }
@@ -195,8 +200,10 @@ fn no_pass_gives_an_item_two_steps() {
             let mut f = facts(vec![e.clone(), s.clone()]);
             f.max_runs = 10;
             assert_single(&f);
-            f.auth_failed = true;
-            assert_single(&f);
+            for place in [Place::Claude, Place::Decider, repository("o/planning")] {
+                f.holds = vec![hold(place, StepKind::Start, None)];
+                assert_single(&f);
+            }
         }
     }
     // An epic with several stories without a state queues each of them, one step each.

@@ -3,10 +3,11 @@
 //! [`Facts`]. Nothing here decides anything; `loom_core::reconcile::next_steps` does.
 //!
 //! One module per group of fields: `subjects` (which items there are), `changes` (`changed` and
-//! `intake`), `gating` (`waits_for`), `runs` and `prs`.
+//! `intake`), `gating` (`waits_for`), `holds`, `runs` and `prs`.
 
 mod changes;
 mod gating;
+mod holds;
 mod prs;
 mod runs;
 mod subjects;
@@ -14,12 +15,14 @@ mod subjects;
 use std::collections::{HashMap, HashSet};
 
 use loom_core::component::{ComponentRef, ComponentStatus, RunPurpose};
+use loom_core::reconcile::holds::Places;
 use loom_core::reconcile::{Facts, ItemFacts, SlicingMode};
 use loom_core::run::RunId;
 use loom_core::state::{ItemKind, ItemSnapshot};
 use loom_store::PgPool;
 use loom_store::StoreError;
 use loom_store::component::ComponentStore;
+use loom_store::holds::HoldStore;
 use loom_store::runs::RunStore;
 use loom_store::seen::SeenStore;
 use loom_store::state::StateStore;
@@ -68,6 +71,10 @@ pub struct GatherInput<'a> {
     pub project: &'a str,
     /// The planning repo as `owner/name`: the repo of its slicing PRs.
     pub planning_repo: &'a str,
+    /// The workflow kit's repository as `owner/name`; `None` when its URL names none.
+    pub kit_repo: Option<&'a str>,
+    /// Loom's holds.
+    pub holds: &'a HoldStore,
     /// The runs that run in this server now; an open record not in it was left by a restart.
     pub running_here: &'a HashSet<RunId>,
     /// The items that had a step in progress before anything else of this pass was read.
@@ -76,7 +83,7 @@ pub struct GatherInput<'a> {
     pub server_started: OffsetDateTime,
     /// How many runs may run at once (R-d).
     pub max_runs: usize,
-    /// The time of the pass, as a Unix timestamp in seconds.
+    /// The time of the pass by the database's clock, as Unix seconds.
     pub now: i64,
     /// How often the reconciler polls: a rate limit without a known reset holds runs back this
     /// long after the run that hit it ended (R-e).
@@ -143,25 +150,12 @@ pub async fn gather(stores: &Stores, input: &GatherInput<'_>) -> Result<Facts, F
         running: runs::running(&cx).await?,
         max_runs: input.max_runs,
         now: input.now,
-        auth_failed: stores.runs.auth_failed_since(input.server_started).await?,
-        rate_limited_until: rate_limited_until(stores, input).await?,
+        holds: holds::current(stores, input).await?,
+        places: Places {
+            planning_repo: input.planning_repo.to_owned(),
+            kit_repo: input.kit_repo.map(str::to_owned),
+        },
     })
-}
-
-/// Until when the account's rate limit holds every run back (R-e): the latest rate-limited run's
-/// reset, or one poll interval after it ended when the reset is unknown, so that no run restarts
-/// at once into the same limit.
-async fn rate_limited_until(
-    stores: &Stores,
-    input: &GatherInput<'_>,
-) -> Result<Option<i64>, FactsError> {
-    let Some(limit) = stores.runs.latest_rate_limit().await? else {
-        return Ok(None);
-    };
-    let wait = i64::try_from(input.poll_interval.as_secs()).unwrap_or(i64::MAX);
-    Ok(Some(limit.resets_at.unwrap_or_else(|| {
-        limit.ended_at.unix_timestamp().saturating_add(wait.max(1))
-    })))
 }
 
 async fn item_facts(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<ItemFacts, FactsError> {
@@ -186,6 +180,7 @@ async fn item_facts(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<ItemFacts, Fac
             .get(&subject.item.component)
             .cloned()
             .unwrap_or(ComponentStatus::Active),
+        repository: cx.input.poll.repository(&subject.item.component),
         slicing: subject.planned.map_or(SlicingMode::Auto, |p| p.slicing),
         stories_left_out: subject.planned.is_some_and(|p| p.stories_left_out),
         intake: changes::intake(cx, subject, status).await?,
