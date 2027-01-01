@@ -105,18 +105,17 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
     /// Counts and sends one event; returns the cause it stops the run with, if any.
     async fn on_event(&mut self, event: RunEvent, started: Instant) -> Option<StopCause> {
         let stop = match &event {
+            RunEvent::Assistant { .. } if !event.is_real() => None,
             RunEvent::Assistant {
                 message_id,
                 model,
-                usage: Some(usage),
+                usage,
                 ..
             } => {
-                self.ledger.record(message_id, model, *usage);
-                self.answered(&event);
-                None
-            }
-            RunEvent::Assistant { .. } => {
-                self.answered(&event);
+                if let Some(usage) = usage {
+                    self.ledger.record(message_id, model, *usage);
+                }
+                self.answered();
                 None
             }
             RunEvent::ApiFailed {
@@ -148,12 +147,11 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         stop.or_else(|| self.check_caps(started))
     }
 
-    /// A real assistant message answers every API failure before it.
-    fn answered(&mut self, event: &RunEvent) {
-        if event.is_real() {
-            self.worked = true;
-            self.unanswered = None;
-        }
+    /// A real assistant message answers every API failure before it. The CLI's own message has no
+    /// usage worth counting and no price, so it is not recorded (see `on_event`).
+    fn answered(&mut self) {
+        self.worked = true;
+        self.unanswered = None;
     }
 
     fn check_caps(&self, started: Instant) -> Option<StopCause> {

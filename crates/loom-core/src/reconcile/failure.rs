@@ -118,9 +118,9 @@ pub(super) enum Progress<'a> {
 /// nobody watches.
 const INTERRUPTIONS: usize = 5;
 
-/// The interrupted runs `of_role` ends with, those Loom's fault ended too (until the holds of
-/// spec P05 §11.3 take over, a fault that stays must not start paid runs without end). A wait for the account (rate limit, sign-in) neither
-/// counts nor breaks the row.
+/// The interrupted runs `of_role` ends with, those Loom's fault ended too: until the holds of
+/// spec P05 §11.3 take over, a fault that stays must not start paid runs without end. A wait
+/// for the account (rate limit, sign-in) neither counts nor breaks the row.
 fn interrupted_last<'a>(of_role: &[&'a RunFact]) -> Vec<&'a RunFact> {
     let mut row: Vec<&RunFact> = of_role
         .iter()

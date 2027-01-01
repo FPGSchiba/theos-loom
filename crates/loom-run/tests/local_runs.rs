@@ -939,3 +939,28 @@ async fn a_sign_in_failure_after_an_outage_stays_a_sign_in_failure() {
     .await;
     assert_eq!(cause, StopCause::AuthFailed);
 }
+
+// The CLI's own `<synthetic>` message has no price: with a spend cap and prices it must not end
+// the run as `NoPrice`, and it must not hide the sign-in failure either.
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_s_own_message_is_not_priced_under_a_spend_cap() {
+    let caps = Caps {
+        spend_usd: Some(100.0),
+        ..Caps::default()
+    };
+    let cause = cause_of(
+        |w| w.replay("outage_529.jsonl").with_env("FAKE_EXIT", "1"),
+        caps,
+        true,
+    )
+    .await;
+    assert!(claude_outage(false)(&cause), "outage_529: {cause:?}");
+    let cause = cause_of(
+        |w| w.replay("auth_failure.jsonl").with_env("FAKE_EXIT", "1"),
+        caps,
+        true,
+    )
+    .await;
+    assert_eq!(cause, StopCause::AuthFailed);
+}
