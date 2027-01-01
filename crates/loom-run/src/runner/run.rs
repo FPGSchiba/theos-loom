@@ -70,6 +70,19 @@ pub(super) struct Run<L, S: RawStreamStore> {
     pub(super) ledger: UsageLedger,
     /// The `total_cost_usd` of the last `result` event.
     pub(super) reported_usd: Option<f64>,
+    /// The last API failure no real assistant message has answered yet (spec P05 §11.6).
+    pub(super) unanswered: Option<Unanswered>,
+    /// Whether a real assistant message has come: the worker has begun to work.
+    pub(super) worked: bool,
+}
+
+/// An API failure of the CLI, as its last event told it.
+#[derive(Debug)]
+pub(super) struct Unanswered {
+    pub(super) status: Option<i64>,
+    pub(super) error: String,
+    /// It is the CLI's result, not a retry.
+    pub(super) last: bool,
 }
 
 impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
@@ -96,6 +109,8 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             pump_stop: CancellationToken::new(),
             ledger: UsageLedger::default(),
             reported_usd: None,
+            unanswered: None,
+            worked: false,
         }
     }
 

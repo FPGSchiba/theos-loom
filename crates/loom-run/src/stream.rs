@@ -11,13 +11,34 @@ const AUTH_PHRASES: [&str; 4] = [
     "authenticate",
 ];
 
+/// The API errors that are about Jann's account or Loom's configuration, whatever their status
+/// (spec P05 §11.6).
+const ACCOUNT_ERRORS: [&str; 4] = [
+    "billing_error",
+    "account_on_hold",
+    "oauth_org_not_allowed",
+    "model_not_found",
+];
+
+/// Whether an API error is Loom's (a `claude` fault), not the worker's (spec P05 §11.6): an
+/// outage (status 408, 5xx, or none at all: no response), or an error of the account or of
+/// Loom's configuration. This is the one list of those kinds and statuses. Any other error, such
+/// as `invalid_request`, is the worker's.
+#[must_use]
+pub fn outage(status: Option<i64>, error: &str) -> bool {
+    match status {
+        None | Some(408 | 500..=599) => true,
+        Some(_) => ACCOUNT_ERRORS.contains(&error),
+    }
+}
+
 /// Parse one line of the CLI's stdout into a typed event. Never fails: a line that is not a
 /// known JSON event is kept as [`RunEvent::Unknown`] (spec R-e).
 ///
 /// A `rate_limit_event` whose status is missing, empty or starts with `allowed` (`allowed`,
 /// `allowed_warning`) is only [`RunEvent::RateLimitStatus`] and never stops a run; any other
 /// status is [`RunEvent::RateLimited`]. A `system` event of subtype `api_retry` after a 429,
-/// 401 or 403 stops a run too (R-o).
+/// 401 or 403 stops a run too (R-o). A retry after an [`outage`] is [`RunEvent::ApiFailed`].
 #[must_use]
 pub fn parse_line(line: &[u8]) -> RunEvent {
     let parsed = serde_json::from_slice::<Value>(line).ok().and_then(typed);
@@ -69,8 +90,9 @@ fn system(raw: Value) -> RunEvent {
 
 /// A retry the CLI is about to make (R-o). One after a 429 is [`RunEvent::RateLimited`] and one
 /// after a 401, a 403 or an `authentication_failed` error is [`RunEvent::AuthFailed`], so the
-/// run stops at once instead of letting the CLI wait and retry. Any other retry (a 5xx, an
-/// overloaded API) stays [`RunEvent::System`]: the CLI's own retries handle those.
+/// run stops at once instead of letting the CLI wait and retry. One after an [`outage`] is
+/// [`RunEvent::ApiFailed`]: the CLI keeps retrying, and the run goes on until it ends. Any other
+/// retry stays [`RunEvent::System`].
 fn api_retry(raw: Value) -> RunEvent {
     let status = raw.get("error_status").and_then(Value::as_i64);
     let error = text(&raw, "error");
@@ -79,10 +101,15 @@ fn api_retry(raw: Value) -> RunEvent {
             kind: None,
             resets_at: None,
         },
-        Some(401 | 403) => RunEvent::AuthFailed {
+        _ if error == "authentication_failed" => RunEvent::AuthFailed {
             message: retry_message(status, &error),
         },
-        _ if error == "authentication_failed" => RunEvent::AuthFailed {
+        _ if outage(status, &error) => RunEvent::ApiFailed {
+            status,
+            error,
+            last: false,
+        },
+        Some(401 | 403) => RunEvent::AuthFailed {
             message: retry_message(status, &error),
         },
         _ => RunEvent::System {
@@ -160,18 +187,30 @@ fn result(raw: Value) -> RunEvent {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let message = text(&raw, "result");
-    match raw.get("api_error_status").and_then(Value::as_i64) {
-        Some(429) => {
-            return RunEvent::RateLimited {
-                kind: None,
-                resets_at: None,
+    let lower = message.to_lowercase();
+    let status = raw.get("api_error_status").and_then(Value::as_i64);
+    if status == Some(429) {
+        return RunEvent::RateLimited {
+            kind: None,
+            resets_at: None,
+        };
+    }
+    let signed_out = AUTH_PHRASES.iter().any(|p| lower.contains(p));
+    // The CLI's own end after an API error: an outage or an account error is the last failure.
+    if is_error && raw.get("terminal_reason").and_then(Value::as_str) == Some("api_error") {
+        let error = text(&raw, "error");
+        if outage(status, &error) && !signed_out {
+            return RunEvent::ApiFailed {
+                status,
+                error,
+                last: true,
             };
         }
-        Some(401 | 403) => return RunEvent::AuthFailed { message },
-        _ => {}
     }
-    let lower = message.to_lowercase();
-    if is_error && AUTH_PHRASES.iter().any(|p| lower.contains(p)) {
+    if matches!(status, Some(401 | 403)) {
+        return RunEvent::AuthFailed { message };
+    }
+    if is_error && signed_out {
         return RunEvent::AuthFailed { message };
     }
     RunEvent::Result {
@@ -192,6 +231,11 @@ mod tests {
     const AUTH: &[u8] = include_bytes!("../tests/fixtures/streams/auth_failure.jsonl");
     const REJECTED: &[u8] = include_bytes!("../tests/fixtures/streams/rate_limit_rejected.jsonl");
     const R429: &[u8] = include_bytes!("../tests/fixtures/streams/result_429.jsonl");
+    const OUTAGE_529: &[u8] = include_bytes!("../tests/fixtures/streams/outage_529.jsonl");
+    const OUTAGE_NO_RESPONSE: &[u8] =
+        include_bytes!("../tests/fixtures/streams/outage_no_response.jsonl");
+    const INVALID_REQUEST: &[u8] =
+        include_bytes!("../tests/fixtures/streams/invalid_request.jsonl");
 
     fn lines(data: &[u8]) -> Vec<&[u8]> {
         data.split(|b| *b == b'\n')
@@ -272,7 +316,9 @@ mod tests {
 
     #[test]
     fn other_system_and_user_events_are_typed() {
-        let sys = parse_line(br#"{"type":"system","subtype":"api_retry","attempt":1}"#);
+        let sys = parse_line(
+            br#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":400}"#,
+        );
         assert!(matches!(&sys, RunEvent::System { subtype, .. } if subtype == "api_retry"));
         let compacted = parse_line(br#"{"type":"system","subtype":"compact_boundary"}"#);
         assert!(matches!(compacted, RunEvent::System { .. }));
@@ -391,19 +437,142 @@ mod tests {
         );
     }
 
-    // AC: TU-03.6
+    fn retry_line(status: &str, error: &str) -> String {
+        format!(
+            r#"{{"type":"system","subtype":"api_retry","attempt":1,"error_status":{status},"error":"{error}"}}"#
+        )
+    }
+
+    fn api_failed(status: Option<i64>, error: &str, last: bool) -> RunEvent {
+        RunEvent::ApiFailed {
+            status,
+            error: error.to_owned(),
+            last,
+        }
+    }
+
+    // AC: TU-05.4
     #[test]
-    fn a_retry_after_a_server_error_stays_a_system_event() {
-        for status in ["500", "502", "529", "null"] {
-            let line = format!(
-                r#"{{"type":"system","subtype":"api_retry","attempt":1,"error_status":{status},"error":"overloaded"}}"#
-            );
-            let event = parse_line(line.as_bytes());
+    fn a_retry_after_an_outage_is_an_api_failure() {
+        for (status, want) in [
+            ("529", Some(529)),
+            ("500", Some(500)),
+            ("503", Some(503)),
+            ("408", Some(408)),
+            ("null", None),
+        ] {
+            let event = parse_line(retry_line(status, "overloaded").as_bytes());
+            assert_eq!(event, api_failed(want, "overloaded", false), "{status}");
+        }
+        let without_status = br#"{"type":"system","subtype":"api_retry","attempt":1}"#;
+        assert_eq!(parse_line(without_status), api_failed(None, "", false));
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn a_retry_after_an_error_of_the_worker_stays_a_system_event() {
+        for status in ["400", "404", "413", "422"] {
+            let event = parse_line(retry_line(status, "invalid_request").as_bytes());
             assert!(
                 matches!(&event, RunEvent::System { subtype, .. } if subtype == "api_retry"),
                 "{status}: {event:?}"
             );
         }
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn a_429_and_a_failed_sign_in_keep_their_own_events() {
+        let limited = parse_line(retry_line("429", "rate_limit").as_bytes());
+        assert!(
+            matches!(limited, RunEvent::RateLimited { .. }),
+            "{limited:?}"
+        );
+        for status in ["401", "403"] {
+            let event = parse_line(retry_line(status, "authentication_failed").as_bytes());
+            assert!(
+                matches!(event, RunEvent::AuthFailed { .. }),
+                "{status}: {event:?}"
+            );
+            let plain = parse_line(retry_line(status, "forbidden").as_bytes());
+            assert!(
+                matches!(plain, RunEvent::AuthFailed { .. }),
+                "{status}: {plain:?}"
+            );
+        }
+        // No status and the sign-in's own error: still the sign-in, not an outage.
+        let by_name = parse_line(retry_line("null", "authentication_failed").as_bytes());
+        assert!(
+            matches!(by_name, RunEvent::AuthFailed { .. }),
+            "{by_name:?}"
+        );
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn an_account_or_configuration_error_is_an_api_failure_whatever_its_status() {
+        for (status, error) in [
+            ("403", "billing_error"),
+            ("400", "billing_error"),
+            ("403", "account_on_hold"),
+            ("403", "oauth_org_not_allowed"),
+            ("404", "model_not_found"),
+            ("400", "model_not_found"),
+        ] {
+            let event = parse_line(retry_line(status, error).as_bytes());
+            assert_eq!(
+                event,
+                api_failed(status.parse().ok(), error, false),
+                "{status} {error}"
+            );
+        }
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn the_result_of_an_outage_is_the_last_api_failure() {
+        let outage = lines(OUTAGE_529);
+        let events: Vec<RunEvent> = outage.iter().map(|l| parse_line(l)).collect();
+        assert_eq!(events[1], api_failed(Some(529), "server_error", false));
+        assert_eq!(events[2], api_failed(Some(529), "server_error", false));
+        assert_eq!(events[4], api_failed(Some(529), "", true), "{events:?}");
+        let silent: Vec<RunEvent> = lines(OUTAGE_NO_RESPONSE)
+            .iter()
+            .map(|l| parse_line(l))
+            .collect();
+        assert_eq!(silent[2], api_failed(None, "unknown", false));
+        assert_eq!(silent[5], api_failed(None, "", true), "{silent:?}");
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn an_invalid_request_is_the_worker_s_and_stays_a_result() {
+        let events: Vec<RunEvent> = lines(INVALID_REQUEST)
+            .iter()
+            .map(|l| parse_line(l))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e, RunEvent::ApiFailed { .. })),
+            "{events:?}"
+        );
+        assert!(matches!(
+            events.last(),
+            Some(RunEvent::Result { is_error: true, .. })
+        ));
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn the_cli_s_own_message_is_not_a_real_one() {
+        let recorded: Vec<RunEvent> = lines(OUTAGE_NO_RESPONSE)
+            .iter()
+            .map(|l| parse_line(l))
+            .collect();
+        let real: Vec<bool> = recorded.iter().map(RunEvent::is_real).collect();
+        // The recorded real message is the second line, the `<synthetic>` one the fifth.
+        assert_eq!(real, [false, true, false, false, false, false]);
     }
 
     // AC: TU-03.6

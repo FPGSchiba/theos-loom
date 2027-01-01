@@ -296,6 +296,39 @@ fn a_run_loom_stopped_starts_again_without_using_the_retry() {
     assert_eq!(steps(vec![s]), vec![start("S1", Role::Refiner, 2)]);
 }
 
+// Until the holds of spec P05 §11.3, a run Loom's fault ended acts like an interrupted one: same
+// attempt, no retry used, and it counts in the row of five.
+// AC: TU-05.4
+#[test]
+fn a_run_that_loom_s_fault_ended_keeps_its_attempt_and_counts_in_the_row_of_five() {
+    use crate::fault::Place;
+    let fault = || {
+        not_counted(NotCounted::Fault {
+            place: Place::Claude,
+        })
+    };
+    let refining = || story("S1", "E").story_at(StoryStatus::Refining);
+    let one = refining()
+        .run(1, Role::Refiner, 1, failed("check failed"))
+        .run(2, Role::Refiner, 2, fault());
+    assert_eq!(steps(vec![one]), vec![start("S1", Role::Refiner, 2)]);
+    let mut mixed = refining();
+    for n in 1..=4 {
+        let why = if n % 2 == 0 {
+            fault()
+        } else {
+            not_counted(NotCounted::Interrupted)
+        };
+        mixed = mixed.run(n, Role::Refiner, 1, why);
+    }
+    assert_eq!(
+        steps(vec![mixed.clone()]),
+        vec![start("S1", Role::Refiner, 1)]
+    );
+    let got = steps(vec![mixed.run(5, Role::Refiner, 1, fault())]);
+    assert!(matches!(got.as_slice(), [Step::Block { .. }]), "{got:?}");
+}
+
 // A step that Loom itself keeps interrupting would spend without end while nobody watches.
 // AC: TU-05.4
 #[test]

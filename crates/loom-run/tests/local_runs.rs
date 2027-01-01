@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use loom_core::fault::Place;
 use loom_core::run::{CapKind, RawStreamStore, RunEvent, RunId, StopCause, StreamKind, TokenKind};
 use loom_run::caps::Caps;
 use loom_run::config::{KitRef, RunSpec};
@@ -789,4 +790,152 @@ async fn a_hung_version_fails_the_run() {
     assert_eq!(ended(&events), &StopCause::Failed { exit_code: None });
     assert_eq!(handle.join().await, StopCause::Failed { exit_code: None });
     world.end().await;
+}
+
+/// Line `n` (from 0) of a stream fixture.
+fn fixture_line(name: &str, n: usize) -> String {
+    std::fs::read_to_string(fixture(name))
+        .expect("the fixture")
+        .lines()
+        .nth(n)
+        .expect("the line")
+        .to_owned()
+}
+
+impl World {
+    /// A launcher for the fake CLI, replaying `lines`.
+    fn replay_lines(&self, lines: &[String]) -> LocalLauncher {
+        let file = self.tmp.path().join("stream.jsonl");
+        std::fs::write(&file, lines.join("\n") + "\n").expect("write the stream");
+        self.fake()
+            .with_env("FAKE_MODE", "replay")
+            .with_env("FAKE_STREAM", file.display().to_string())
+    }
+}
+
+/// What a run of the fake CLI ended with, for one row of the outage table.
+async fn cause_of(
+    launcher: impl Fn(&World) -> LocalLauncher,
+    caps: Caps,
+    prices: bool,
+) -> StopCause {
+    let world = World::new().await;
+    let prices = prices.then(|| book(FAIR_PRICES));
+    let (_, events, cause) = world
+        .run(
+            launcher(&world),
+            with_caps(world.spec.clone(), caps),
+            prices,
+        )
+        .await;
+    assert_eq!(ended(&events), &cause);
+    world.end().await;
+    cause
+}
+
+fn claude_outage(worked: bool) -> impl Fn(&StopCause) -> bool {
+    move |cause| {
+        matches!(
+            cause,
+            StopCause::Loom { fault, worked: w }
+                if fault.place == Place::Claude && *w == worked
+        )
+    }
+}
+
+// How the worker's end is told (spec P05 §11.6): an outage is Loom's, anything after a real
+// message is the worker's.
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outage_is_told_apart_from_the_worker_s_failure() {
+    let retry = fixture_line("outage_529.jsonl", 1);
+    let real = fixture_line("normal_run.jsonl", 1);
+
+    let cause = cause_of(
+        |w| w.replay("outage_529.jsonl").with_env("FAKE_EXIT", "1"),
+        Caps::default(),
+        false,
+    )
+    .await;
+    assert!(claude_outage(false)(&cause), "outage_529: {cause:?}");
+
+    let cause = cause_of(
+        |w| {
+            w.replay("outage_no_response.jsonl")
+                .with_env("FAKE_EXIT", "1")
+        },
+        Caps::default(),
+        false,
+    )
+    .await;
+    assert!(claude_outage(true)(&cause), "outage_no_response: {cause:?}");
+
+    // A real message after the retry: the CLI went on, so what follows is the worker's.
+    let cause = cause_of(
+        |w| {
+            w.replay_lines(&[retry.clone(), real.clone()])
+                .with_env("FAKE_EXIT", "1")
+        },
+        Caps::default(),
+        false,
+    )
+    .await;
+    assert_eq!(cause, StopCause::Failed { exit_code: Some(1) });
+
+    let cause = cause_of(
+        |w| w.replay("invalid_request.jsonl").with_env("FAKE_EXIT", "1"),
+        Caps::default(),
+        false,
+    )
+    .await;
+    assert_eq!(cause, StopCause::Failed { exit_code: Some(1) });
+
+    // The wall-time cap while the last answer was an outage.
+    let caps = Caps {
+        wall_time: Some(Duration::from_secs(2)),
+        ..Caps::default()
+    };
+    let cause = cause_of(
+        |w| {
+            w.replay_lines(std::slice::from_ref(&retry))
+                .with_env("FAKE_THEN", "sleep")
+        },
+        caps,
+        false,
+    )
+    .await;
+    assert!(claude_outage(false)(&cause), "wall time: {cause:?}");
+
+    // The spend cap is the worker's: it spent too much.
+    let caps = Caps {
+        spend_usd: Some(0.001),
+        ..Caps::default()
+    };
+    let cause = cause_of(
+        |w| {
+            w.replay_lines(&[retry.clone(), real.clone()])
+                .with_env("FAKE_THEN", "sleep")
+        },
+        caps,
+        true,
+    )
+    .await;
+    assert_eq!(cause, StopCause::Cap(CapKind::Spend));
+}
+
+// The rate limit and the sign-in keep their causes when an outage came first.
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_failure_after_an_outage_stays_a_sign_in_failure() {
+    let lines = [
+        fixture_line("outage_529.jsonl", 1),
+        fixture_line("auth_failure.jsonl", 1),
+    ];
+    let cause = cause_of(
+        |w| w.replay_lines(&lines).with_env("FAKE_EXIT", "1"),
+        Caps::default(),
+        false,
+    )
+    .await;
+    assert_eq!(cause, StopCause::AuthFailed);
 }

@@ -74,6 +74,11 @@ pub fn outcome(cause: &StopCause, verdict: Option<&[String]>, escalated: bool) -
         StopCause::Cancelled => RunOutcome::NotCounted {
             why: NotCounted::Interrupted,
         },
+        StopCause::Loom { fault, .. } => RunOutcome::NotCounted {
+            why: NotCounted::Fault {
+                place: fault.place.clone(),
+            },
+        },
     }
 }
 
@@ -113,7 +118,8 @@ pub(super) enum Progress<'a> {
 /// nobody watches.
 const INTERRUPTIONS: usize = 5;
 
-/// The interrupted runs `of_role` ends with. A wait for the account (rate limit, sign-in) neither
+/// The interrupted runs `of_role` ends with, those Loom's fault ended too (until the holds of
+/// spec P05 §11.3 take over, a fault that stays must not start paid runs without end). A wait for the account (rate limit, sign-in) neither
 /// counts nor breaks the row.
 fn interrupted_last<'a>(of_role: &[&'a RunFact]) -> Vec<&'a RunFact> {
     let mut row: Vec<&RunFact> = of_role
@@ -122,10 +128,12 @@ fn interrupted_last<'a>(of_role: &[&'a RunFact]) -> Vec<&'a RunFact> {
         .copied()
         .take_while(|r| matches!(r.outcome, RunOutcome::NotCounted { .. }))
         .filter(|r| {
-            r.outcome
-                == RunOutcome::NotCounted {
-                    why: NotCounted::Interrupted,
+            matches!(
+                r.outcome,
+                RunOutcome::NotCounted {
+                    why: NotCounted::Interrupted | NotCounted::Fault { .. }
                 }
+            )
         })
         .collect();
     row.reverse();
@@ -147,7 +155,9 @@ pub(super) fn progress(runs: &[RunFact], role: Role, now: i64) -> Progress<'_> {
             NotCounted::RateLimited {
                 resets_at: Some(at),
             } if now < *at => Progress::Wait,
-            NotCounted::Interrupted if interrupted_last(&of_role).len() >= INTERRUPTIONS => {
+            NotCounted::Interrupted | NotCounted::Fault { .. }
+                if interrupted_last(&of_role).len() >= INTERRUPTIONS =>
+            {
                 let runs = interrupted_last(&of_role);
                 let ids: Vec<String> = runs.iter().map(|r| r.id.to_string()).collect();
                 Progress::GivenUp {
@@ -159,9 +169,10 @@ pub(super) fn progress(runs: &[RunFact], role: Role, now: i64) -> Progress<'_> {
                     runs,
                 }
             }
-            NotCounted::RateLimited { .. } | NotCounted::AuthFailed | NotCounted::Interrupted => {
-                Progress::Start(last.attempt)
-            }
+            NotCounted::RateLimited { .. }
+            | NotCounted::AuthFailed
+            | NotCounted::Interrupted
+            | NotCounted::Fault { .. } => Progress::Start(last.attempt),
         },
         RunOutcome::Failed { .. } => {
             let step_starts = of_role
@@ -200,6 +211,7 @@ fn failed_twice_note(role: Role, runs: &[&RunFact]) -> String {
 #[cfg(test)]
 mod tests {
     use super::outcome;
+    use crate::fault::{Fault, Place};
     use crate::reconcile::{NotCounted, RunOutcome};
     use crate::run::{CapKind, StopCause};
 
@@ -316,6 +328,25 @@ mod tests {
                 why: NotCounted::Interrupted
             }
         );
+    }
+
+    // A run Loom's fault ended is not the worker's failure, with findings or without.
+    // AC: TU-05.4
+    #[test]
+    fn a_run_that_loom_s_fault_ended_is_not_counted() {
+        let cause = StopCause::Loom {
+            fault: Fault::new(Place::Claude, "API outage"),
+            worked: true,
+        };
+        let want = RunOutcome::NotCounted {
+            why: NotCounted::Fault {
+                place: Place::Claude,
+            },
+        };
+        assert_eq!(outcome(&cause, None, false), want);
+        let findings = found(&["no pull request"]);
+        assert_eq!(outcome(&cause, Some(&findings), false), want);
+        assert_eq!(outcome(&cause, Some(&[]), false), want);
     }
 
     // AC: TU-05.4

@@ -131,6 +131,17 @@ pub enum RunEvent {
         /// The CLI's message.
         message: String,
     },
+    /// The API answered with an error the CLI retries, or gave up on (spec P05 §11.6): an
+    /// outage, or an account or configuration error. An answer after it clears it, see
+    /// [`RunEvent::is_real`].
+    ApiFailed {
+        /// The HTTP status, `None` when there was no response.
+        status: Option<i64>,
+        /// The error kind the CLI names, empty when it names none.
+        error: String,
+        /// Whether this is the CLI's result, not a retry.
+        last: bool,
+    },
     /// The final `result` event.
     Result {
         /// The subtype.
@@ -170,6 +181,18 @@ pub enum RunEvent {
     },
 }
 
+impl RunEvent {
+    /// Whether this is a real assistant message: one the model wrote. When the CLI gives up it
+    /// writes a message of its own, with the model `<synthetic>`; that one is not real.
+    #[must_use]
+    pub fn is_real(&self) -> bool {
+        matches!(self, Self::Assistant { model, .. } if model != SYNTHETIC_MODEL)
+    }
+}
+
+/// The model of the messages the CLI writes itself.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -186,6 +209,7 @@ mod tests {
     use super::super::stop::CapKind;
     use super::super::usage::TokenKind;
     use super::*;
+    use crate::fault::{Fault, Place};
 
     #[test]
     fn every_event_round_trips_through_json() {
@@ -238,6 +262,22 @@ mod tests {
             RunEvent::AuthFailed {
                 message: "m".into(),
             },
+            RunEvent::ApiFailed {
+                status: Some(529),
+                error: "overloaded".into(),
+                last: false,
+            },
+            RunEvent::ApiFailed {
+                status: None,
+                error: String::new(),
+                last: true,
+            },
+            RunEvent::RunEnded {
+                cause: StopCause::Loom {
+                    fault: Fault::new(Place::Claude, "API outage"),
+                    worked: true,
+                },
+            },
             RunEvent::Result {
                 subtype: "success".into(),
                 is_error: false,
@@ -265,6 +305,28 @@ mod tests {
             let back: RunEvent = serde_json::from_str(&json).unwrap();
             assert_eq!(back, event, "{json}");
         }
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn only_a_message_the_model_wrote_is_real() {
+        let assistant = |model: &str| RunEvent::Assistant {
+            message_id: "id".into(),
+            model: model.into(),
+            usage: None,
+            raw: json!({}),
+        };
+        assert!(assistant("claude-haiku-5-5").is_real());
+        assert!(!assistant("<synthetic>").is_real());
+        assert!(!RunEvent::User { raw: json!({}) }.is_real());
+        assert!(
+            !RunEvent::ApiFailed {
+                status: None,
+                error: String::new(),
+                last: false
+            }
+            .is_real()
+        );
     }
 
     #[test]

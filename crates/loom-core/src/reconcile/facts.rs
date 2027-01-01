@@ -2,6 +2,7 @@
 
 use crate::component::{ComponentStatus, RunPurpose};
 use crate::decider::{IntakeVerdict, SlicingVerdict};
+use crate::fault::Place;
 use crate::kit::Role;
 use crate::run::RunId;
 use crate::state::{ItemRef, ItemStatus};
@@ -118,7 +119,7 @@ pub enum RunOutcome {
 }
 
 /// Why a run's end isn't counted as a failure (R-e).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotCounted {
     /// The plan's rate limit was hit; no new run before `resets_at`.
     RateLimited {
@@ -129,6 +130,11 @@ pub enum NotCounted {
     AuthFailed,
     /// Loom stopped or crashed under the run.
     Interrupted,
+    /// A fault of Loom's ended the run (spec P05 §11.6), not the worker's.
+    Fault {
+        /// Where it happened.
+        place: Place,
+    },
 }
 
 /// A pull request of an item.

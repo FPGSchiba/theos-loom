@@ -7,6 +7,7 @@
 
 pub mod component;
 pub mod decider;
+pub mod fault;
 pub mod kit;
 pub mod reconcile;
 pub mod run;
