@@ -24,7 +24,7 @@ create table runs (
     captured_at timestamptz,
     closed_at timestamptz,
     build_log jsonb,                      -- the capture's dispatch log, for the next implementer
-    worked boolean                        -- of a stop cause of Loom's: a real assistant message came
+    worked boolean                        -- the worker had begun: a real assistant message came
 );
 create index runs_item on runs (project, kind, key, started_at);
 create index runs_open on runs (started_at) where ended_at is null;

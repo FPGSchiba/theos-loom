@@ -137,6 +137,8 @@ pub struct Ended {
     /// Whether nothing of its session is left running. When it could not be stopped, its worker may
     /// still write into the run's directory ([`crate::remove_run_tree`]).
     pub stopped: bool,
+    /// Whether a real assistant message had come: the worker had begun to work.
+    pub worked: bool,
 }
 
 /// The handle of a started run.
@@ -176,6 +178,7 @@ impl RunHandle {
                 },
                 // Nobody stopped the session.
                 stopped: false,
+                worked: true,
             }
         })
     }

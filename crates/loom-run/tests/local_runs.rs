@@ -542,7 +542,9 @@ async fn a_cancelled_run_ends_as_cancelled() {
     }
 
     assert_eq!(ended(&events), &StopCause::Cancelled);
-    assert_eq!(handle.join().await, StopCause::Cancelled);
+    let end = handle.ended().await;
+    assert_eq!(end.cause, StopCause::Cancelled);
+    assert!(end.stopped && !end.worked, "no message had come: {end:?}");
     assert!(!world.data_dir().join("runs").join(id.to_string()).exists());
     world.end().await;
 }
@@ -968,6 +970,30 @@ async fn a_lost_container_after_the_first_message_is_the_host_fault_with_the_wor
     assert_eq!(fault.place, Place::Host);
     assert!(fault.what.contains("the container is lost"), "{fault}");
     assert!(worked);
+    world.end().await;
+}
+
+// Whatever ends a run, the runner says whether its worker had begun: a cancel after the first message
+// stopped paid work.
+// AC: TU-05.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_cancelled_after_its_first_message_had_begun_to_work() {
+    let world = World::new().await;
+    let launcher = world
+        .replay("normal_run.jsonl")
+        .with_env("FAKE_THEN", "sleep");
+    let runner = Runner::new(config(&world.data_dir()), launcher, world.store(), None);
+    let (handle, mut rx) = runner.start(world.spec.clone()).expect("start");
+    while let Some(event) = rx.recv().await {
+        if matches!(event, RunEvent::Assistant { .. }) {
+            handle.cancel();
+        }
+    }
+
+    let end = handle.ended().await;
+
+    assert_eq!(end.cause, StopCause::Cancelled);
+    assert!(end.worked, "{end:?}");
     world.end().await;
 }
 

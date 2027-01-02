@@ -1,9 +1,12 @@
-//! The run row: start, end, and the reads of the runs of an item.
+//! The run row: start, end, the stages after it, and the reads of the runs of an item.
+
+use std::collections::HashSet;
 
 use loom_core::kit::Role;
 use loom_core::run::{RunId, StopCause};
 use loom_core::state::{ItemKind, ItemRef};
 use serde_json::Value;
+use sqlx::postgres::PgQueryResult;
 use sqlx::types::Json;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -47,6 +50,9 @@ pub struct RunEnd {
     pub image_id: Option<String>,
     /// The branch's head commit at the end.
     pub head_commit: Option<String>,
+    /// Whether the worker had begun to work, as the runner knows it: a real assistant message had
+    /// come (spec P05 §11.5 counts only such runs).
+    pub worked: bool,
 }
 
 /// A run that ended on the plan's rate limit.
@@ -107,8 +113,7 @@ pub struct RunRow {
     pub closed_at: Option<OffsetDateTime>,
     /// The capture's dispatch log (a JSON array), for the next implementer of the attempt.
     pub build_log: Option<Value>,
-    /// For a run Loom's fault ended: whether a real assistant message had come. `None` for any
-    /// other end.
+    /// Whether the worker had begun to work when the run ended; `None` while it is open.
     pub worked: Option<bool>,
 }
 
@@ -189,6 +194,14 @@ impl RawRun {
     }
 }
 
+/// A stage of `run` was written: its record is there.
+fn one(run: RunId, stored: &PgQueryResult) -> Result<(), StoreError> {
+    if stored.rows_affected() == 0 {
+        return Err(StoreError::NoSuchRun { run });
+    }
+    Ok(())
+}
+
 impl RunStore {
     /// Records a run that starts and returns its start time, taken from the database clock so it
     /// orders against `state_events.at` (which `runs_of` compares it with).
@@ -221,7 +234,6 @@ impl RunStore {
 
     /// Records how a run ended and returns its end time, taken from the database clock like
     /// [`RunStore::start`]'s, so that [`RunStore::auth_failed_since`] compares times of one clock.
-    /// `worked` is stored here, from a stop cause of Loom's, so it cannot differ from the cause.
     /// An unknown run ends nothing and gives `None`.
     ///
     /// # Errors
@@ -241,16 +253,7 @@ impl RunStore {
         .bind(&end.cli_version)
         .bind(&end.image_id)
         .bind(&end.head_commit)
-        .bind(match &end.stop_cause {
-            StopCause::Loom { worked, .. } => Some(*worked),
-            StopCause::Completed
-            | StopCause::Failed { .. }
-            | StopCause::Cancelled
-            | StopCause::Cap(_)
-            | StopCause::NoPrice { .. }
-            | StopCause::RateLimited { .. }
-            | StopCause::AuthFailed => None,
-        })
+        .bind(end.worked)
         .fetch_optional(&self.pool)
         .await?;
         Ok(ended.map(|(ended_at,)| ended_at))
@@ -390,14 +393,14 @@ impl RunStore {
     /// replaces them.
     ///
     /// # Errors
-    /// Database errors.
+    /// [`StoreError::NoSuchRun`] for a run without a record; database errors.
     pub async fn captured(
         &self,
         run: RunId,
         head: &str,
         build_log: &Value,
     ) -> Result<(), StoreError> {
-        sqlx::query(
+        let stored = sqlx::query(
             "update runs set captured_at = now(), head_commit = $2, build_log = $3 where id = $1",
         )
         .bind(run.0)
@@ -405,19 +408,58 @@ impl RunStore {
         .bind(build_log)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        one(run, &stored)
+    }
+
+    /// Records that the worker's clone could not be captured, and why: the cause the run ends with
+    /// from now on and the verdict that names the capture. The run is closed in the same write, as
+    /// nothing of it is left to do.
+    ///
+    /// # Errors
+    /// [`StoreError::NoSuchRun`] for a run without a record; database errors.
+    pub async fn capture_failed(
+        &self,
+        run: RunId,
+        cause: &StopCause,
+        verdict: &Value,
+    ) -> Result<(), StoreError> {
+        let stored = sqlx::query(
+            "update runs set stop_cause = $2, verdict = $3, closed_at = coalesce(closed_at, now()) \n             where id = $1",
+        )
+        .bind(run.0)
+        .bind(Json(cause))
+        .bind(verdict)
+        .execute(&self.pool)
+        .await?;
+        one(run, &stored)
     }
 
     /// Closes a run: nothing is missing after it, so its data may go. Closing twice keeps the
     /// first time.
     ///
     /// # Errors
-    /// Database errors.
+    /// [`StoreError::NoSuchRun`] for a run without a record; database errors.
     pub async fn close(&self, run: RunId) -> Result<(), StoreError> {
-        sqlx::query("update runs set closed_at = coalesce(closed_at, now()) where id = $1")
-            .bind(run.0)
-            .execute(&self.pool)
-            .await?;
+        let stored =
+            sqlx::query("update runs set closed_at = coalesce(closed_at, now()) where id = $1")
+                .bind(run.0)
+                .execute(&self.pool)
+                .await?;
+        one(run, &stored)
+    }
+
+    /// Closes every ended run that is not in `keep`. A run without an end stays open.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn close_all_but(&self, keep: &HashSet<RunId>) -> Result<(), StoreError> {
+        let keep: Vec<Uuid> = keep.iter().map(|run| run.0).collect();
+        sqlx::query(
+            "update runs set closed_at = now() \n             where ended_at is not null and closed_at is null and id <> all ($1)",
+        )
+        .bind(keep)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

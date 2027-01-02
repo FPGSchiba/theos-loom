@@ -140,6 +140,7 @@ async fn a_run_reads_back_equal_with_events_calls_and_end() {
         cli_version: Some("2.0".into()),
         image_id: Some("img".into()),
         head_commit: Some("head".into()),
+        worked: true,
     };
     let ended = store.end(run.id, &end).await.unwrap().unwrap();
 
@@ -239,6 +240,7 @@ async fn open_lists_runs_without_an_end() {
                 cli_version: None,
                 image_id: None,
                 head_commit: None,
+                worked: true,
             },
         )
         .await
@@ -297,6 +299,7 @@ fn end_completed() -> RunEnd {
         cli_version: None,
         image_id: None,
         head_commit: None,
+        worked: true,
     }
 }
 
@@ -581,6 +584,7 @@ async fn the_latest_rate_limit_is_the_last_run_that_ended_on_one() {
         cli_version: None,
         image_id: None,
         head_commit: None,
+        worked: true,
     };
     let first = new_run("ED-1");
     store.start(&first).await.unwrap();
@@ -624,6 +628,7 @@ async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
         cli_version: None,
         image_id: None,
         head_commit: None,
+        worked: true,
     };
     assert!(!store.auth_failed_since(at(0)).await.unwrap());
     store
@@ -854,33 +859,101 @@ async fn the_stages_after_the_end_are_recorded_and_read_back() {
     db.drop_db().await.unwrap();
 }
 
+// AC: TU-05.4
 #[tokio::test]
-async fn worked_is_stored_only_for_a_stop_cause_of_loom_s() {
+async fn whether_the_worker_had_begun_is_stored_for_every_end() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    for (key, stop_cause) in [
+        ("ED-1", StopCause::Completed),
+        ("ED-2", StopCause::Cancelled),
+        ("ED-3", StopCause::AuthFailed),
+    ] {
+        for worked in [true, false] {
+            let run = new_run(key);
+            store.start(&run).await.unwrap();
+            assert_eq!(store.get(run.id).await.unwrap().unwrap().worked, None);
+            let end = RunEnd {
+                stop_cause: stop_cause.clone(),
+                worked,
+                ..end_completed()
+            };
+            store.end(run.id, &end).await.unwrap();
+            let row = store.get(run.id).await.unwrap().unwrap();
+            assert_eq!(row.worked, Some(worked), "{stop_cause:?}");
+        }
+    }
+    db.drop_db().await.unwrap();
+}
+
+// A stage that is written nowhere would be lost in silence.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_stage_of_a_run_without_a_record_is_an_error() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = RunId::new();
+    let none = serde_json::json!([]);
+    for said in [
+        store.captured(run, "abc", &none).await,
+        store
+            .capture_failed(run, &StopCause::Completed, &none)
+            .await,
+        store.close(run).await,
+    ] {
+        assert!(
+            matches!(&said, Err(loom_store::StoreError::NoSuchRun { run: of }) if *of == run),
+            "{said:?}"
+        );
+    }
+    db.drop_db().await.unwrap();
+}
+
+// The verdict that names the capture and the end of the run are one write: a crash cannot leave a
+// run that passed for its item and has no data.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_whose_capture_failed_is_closed_with_its_cause_and_its_verdict() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());
     let run = new_run("ED-1");
     ended(&store, &run).await.unwrap();
-    assert_eq!(store.get(run.id).await.unwrap().unwrap().worked, None);
-    let run = new_run("ED-2");
-    store.start(&run).await.unwrap();
-    let cause = StopCause::Loom {
-        fault: loom_core::fault::Fault::new(loom_core::fault::Place::Claude, "outage"),
-        worked: false,
-    };
+    let before = store.get(run.id).await.unwrap().unwrap();
+    let cause = StopCause::Failed { exit_code: None };
+    let verdict = serde_json::json!({"failures": [{"check": "capture", "what": "capture: no"}]});
+
     store
-        .end(
-            run.id,
-            &RunEnd {
-                stop_cause: cause,
-                ..end_completed()
-            },
-        )
+        .capture_failed(run.id, &cause, &verdict)
         .await
         .unwrap();
-    assert_eq!(
-        store.get(run.id).await.unwrap().unwrap().worked,
-        Some(false)
-    );
+
+    let row = store.get(run.id).await.unwrap().unwrap();
+    assert_eq!(row.stop_cause, Some(cause));
+    assert_eq!(row.verdict, Some(verdict));
+    assert!(row.closed_at.is_some() && row.captured_at.is_none());
+    assert_eq!(row.ended_at, before.ended_at, "its end stays");
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn every_ended_run_but_the_kept_ones_is_closed() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let (kept, other, open) = (new_run("ED-1"), new_run("ED-2"), new_run("ED-3"));
+    ended(&store, &kept).await.unwrap();
+    ended(&store, &other).await.unwrap();
+    store.start(&open).await.unwrap();
+
+    store
+        .close_all_but(&std::collections::HashSet::from([kept.id]))
+        .await
+        .unwrap();
+
+    for (run, closed) in [(&kept, false), (&other, true), (&open, false)] {
+        let row = store.get(run.id).await.unwrap().unwrap();
+        assert_eq!(row.closed_at.is_some(), closed, "{}", row.key);
+    }
     db.drop_db().await.unwrap();
 }
 

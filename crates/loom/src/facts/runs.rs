@@ -1,7 +1,6 @@
 //! The runs of an item as the reconciler sees them (R-e).
 
 use loom_core::reconcile::{NotCounted, RunFact, RunOutcome, outcome};
-use loom_core::run::StopCause;
 use loom_core::state::{ItemKind, ItemRef};
 use loom_store::runs::RunRow;
 use time::OffsetDateTime;
@@ -37,33 +36,11 @@ pub(super) async fn of(cx: &Cx<'_>, item: &ItemRef) -> Result<Vec<RunFact>, Fact
             attempt: row.attempt,
             outcome: outcome_of(cx, &row).await?,
             ended_at: row.ended_at.map(OffsetDateTime::unix_timestamp),
-            worked: worked(&row),
+            // An end always says it; an open record without one counts as if it had.
+            worked: row.worked.unwrap_or(true),
         });
     }
     Ok(facts)
-}
-
-/// Whether the run's worker had begun to work, so that the run cost something. Only a fault of Loom's
-/// records it. A sign-in fails before the worker can begin; any other run is taken to have cost
-/// something, so that what Loom spends unattended stays bounded (spec P05 §11.5).
-fn worked(row: &RunRow) -> bool {
-    // Its work was lost after it ended.
-    if row.interrupted_at.is_some() {
-        return true;
-    }
-    match &row.stop_cause {
-        Some(StopCause::Loom { worked, .. }) => *worked,
-        Some(StopCause::AuthFailed) => false,
-        Some(
-            StopCause::Completed
-            | StopCause::Failed { .. }
-            | StopCause::Cancelled
-            | StopCause::Cap(_)
-            | StopCause::NoPrice { .. }
-            | StopCause::RateLimited { .. },
-        )
-        | None => true,
-    }
 }
 
 /// How a stored run ended. A record without an end that does not run in this server was left by

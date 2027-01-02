@@ -62,6 +62,8 @@ pub(super) async fn recover(sweep: &Sweep, runs: &RunStore) -> Result<(), Reconc
                 cli_version: None,
                 image_id: None,
                 head_commit: None,
+                // Nobody knows any more, so it counts as if it had (as a run whose task failed).
+                worked: true,
             },
         )
         .await?;

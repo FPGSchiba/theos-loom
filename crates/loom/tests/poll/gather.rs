@@ -219,6 +219,7 @@ fn end(cause: StopCause, verdict: Option<&Report>) -> RunEnd {
         cli_version: None,
         image_id: None,
         head_commit: None,
+        worked: true,
     }
 }
 
@@ -963,54 +964,43 @@ async fn a_run_tells_when_it_ended_and_whether_its_worker_had_begun() -> TestRes
     let env = Env::new().await?;
     let target = story("SH-5");
     env.walk(&target, &[StoryState::Queued]).await?;
-    let fault = |worked| StopCause::Loom {
-        fault: Fault::new(Place::Host, "podman lost it"),
-        worked,
-    };
-    // Only a fault of Loom's records it. Of the other ends Loom counts, all but a failed sign-in
-    // came after the worker had begun, or it is not known: then the run counts.
-    let ends = [
-        (fault(true), true),
-        (fault(false), false),
-        (StopCause::Cancelled, true),
-        (
-            StopCause::NoPrice {
-                model: "m".to_owned(),
-            },
-            true,
-        ),
-        (StopCause::AuthFailed, false),
+    let causes = [
+        StopCause::Loom {
+            fault: Fault::new(Place::Host, "podman lost it"),
+            worked: true,
+        },
+        StopCause::Cancelled,
+        StopCause::NoPrice {
+            model: "m".to_owned(),
+        },
+        StopCause::AuthFailed,
     ];
-    for (cause, _) in &ends {
-        let run = new_run(&target, Role::Refiner, 1);
-        env.stores.runs.start(&run).await?;
-        let ended = env
-            .stores
-            .runs
-            .end(run.id, &end(cause.clone(), None))
-            .await?
-            .ok_or("no run")?;
-        let facts = env.facts().await?;
-        let last = item!(&facts, "SH-5").runs.last().ok_or("no run")?;
-        assert_eq!(last.ended_at, Some(ended.unix_timestamp()), "{cause:?}");
+    let mut want = Vec::new();
+    for cause in causes {
+        for worked in [true, false] {
+            let run = new_run(&target, Role::Refiner, 1);
+            env.stores.runs.start(&run).await?;
+            let over = RunEnd {
+                worked,
+                ..end(cause.clone(), None)
+            };
+            let ended = env.stores.runs.end(run.id, &over).await?.ok_or("no run")?;
+            // Losing its work afterwards changes nothing of what it cost.
+            env.stores.runs.interrupt(run.id).await?;
+            want.push((Some(ended.unix_timestamp()), worked));
+        }
     }
-    // Its work was lost, whatever its own end said.
-    let lost = new_run(&target, Role::Refiner, 1);
-    env.stores.runs.start(&lost).await?;
-    env.stores
-        .runs
-        .end(lost.id, &end(fault(false), None))
-        .await?;
-    env.stores.runs.interrupt(lost.id).await?;
+    // A record without an end, of a server that is gone: it is not known, so it counts.
+    let left = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&left).await?;
+    want.push((None, true));
 
     let facts = env.facts().await?;
-    let got: Vec<bool> = item!(&facts, "SH-5")
+    let got: Vec<(Option<i64>, bool)> = item!(&facts, "SH-5")
         .runs
         .iter()
-        .map(|r| r.worked)
+        .map(|r| (r.ended_at, r.worked))
         .collect();
-    let mut want: Vec<bool> = ends.iter().map(|(_, worked)| *worked).collect();
-    want.push(true);
     assert_eq!(got, want);
     env.finish().await
 }

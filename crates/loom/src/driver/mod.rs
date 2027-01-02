@@ -306,7 +306,11 @@ where
         let cancel = handle.canceller();
         let joined = handle.ended();
         tokio::pin!(joined);
-        let Ended { cause, stopped } = tokio::select! {
+        let Ended {
+            cause,
+            stopped,
+            worked,
+        } = tokio::select! {
             ended = &mut joined => ended,
             () = self.stopping.cancelled() => {
                 cancel.cancel();
@@ -319,7 +323,9 @@ where
             events::Seen::default()
         });
         let state = shared.take();
-        let finished = self.finish(run, &shared.plan, &cause, &seen, &state).await;
+        let finished = self
+            .finish(run, &shared.plan, &cause, worked, &seen, &state)
+            .await;
         cleanup(state).await;
         if finished.is_err() || !self.config.keep_run_dirs {
             // By the run's id, not by what the preparation noted: a run that failed before its
@@ -339,6 +345,7 @@ where
         run: RunId,
         plan: &RunPlan,
         cause: &StopCause,
+        worked: bool,
         seen: &events::Seen,
         state: &State,
     ) -> Result<RunResult, DriverError> {
@@ -388,7 +395,8 @@ where
         }
         // The end is stored before anything that can fail: a run whose end is not stored stays
         // open, and an open record of this server reads as running for ever. Its verdict follows.
-        self.end_run(run, &cause, seen, head.clone()).await?;
+        self.end_run(run, &cause, worked, seen, head.clone())
+            .await?;
         let calls = self.runs.calls(run).await?;
         let escalated = calls.iter().any(DeciderCall::escalated);
         let report = match (&captured, failed) {
@@ -432,6 +440,7 @@ where
         &self,
         run: RunId,
         cause: &StopCause,
+        worked: bool,
         seen: &events::Seen,
         head: Option<String>,
     ) -> Result<(), DriverError> {
@@ -444,6 +453,7 @@ where
                     cli_version: seen.cli_version.clone(),
                     image_id: seen.image_id.clone(),
                     head_commit: head,
+                    worked,
                 },
             )
             .await?;

@@ -15,7 +15,8 @@ It stores:
 - run records (P05, `runs`): `RunStore` stores a run's inputs (prompt, brief, mount hashes), its
   events, its end with the verdict and stop cause, the decider calls of the run and the pull
   requests it opened (`prs`). Runs are facts (T6): an interrupted run is marked with
-  `interrupted_at`, its cause and verdict are never overwritten. From `0004_runs.sql` and
+  `interrupted_at`, its cause and verdict are never overwritten. The stages after the end
+  (`captured_at`, the verdict, `closed_at`) are written one by one. From `0004_runs.sql` and
   `0007_run_interrupted.sql`;
 - decider verdicts (`verdicts`, `0005`, `0006`): `VerdictStore` keeps the intake and slicing-review
   verdicts and the merge commits of Loom's own slicing PRs, which the reconciler reads;

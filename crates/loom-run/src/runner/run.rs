@@ -139,7 +139,11 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             cause = self.steps() => cause,
         };
         let stopped = self.end(&cause).await;
-        Ended { cause, stopped }
+        Ended {
+            cause,
+            stopped,
+            worked: self.worked,
+        }
     }
 
     /// Sends an event to the caller; a caller that stopped listening is not an error. The
