@@ -557,6 +557,25 @@ async fn cleanup(state: State) {
 mod tests {
     use super::*;
 
+    // AC: TU-05.4
+    #[test]
+    fn a_run_that_was_never_recorded_says_why_by_its_end() {
+        let fault = Fault::new(Place::Repository { repo: "o/n".into() }, "the clone failed");
+        let loom_s = StopCause::Loom {
+            fault: fault.clone(),
+            worked: false,
+        };
+        let told = never_recorded(&loom_s);
+        assert!(matches!(told, DriverError::Prepare(f) if f == fault));
+        assert!(matches!(
+            never_recorded(&StopCause::Cancelled),
+            DriverError::Cancelled
+        ));
+        // A worker cannot have ended before it was prepared: whatever that is, it is Loom's own.
+        let odd = never_recorded(&StopCause::Completed);
+        assert!(matches!(odd, DriverError::Prepare(f) if f.place == Place::Host));
+    }
+
     // Umbrella 3.2: the planning token reads the planning repo and nothing else.
     #[test]
     fn a_slicer_s_repository_is_read_with_the_planning_token_and_every_other_with_the_workers() {

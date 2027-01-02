@@ -401,3 +401,34 @@ async fn a_finish_in_a_repository_the_component_left_waits_as_its_item() -> Res<
     assert_eq!(sb.l.holds().await?, []);
     sb.finish().await
 }
+
+// The loop outlives a pass that the database fails: the next one decides again.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_pass_that_fails_does_not_end_the_loop() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    hold_due(&l, &[Place::Host], StepKind::Start).await?;
+    refuse(&l, 1, "holds", "update").await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
+    let cancel = CancellationToken::new();
+    // Its first pass fails: it cannot write the try. The timer is an hour away.
+    let running = tokio::spawn({
+        let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
+        async move { rec.run(cancel).await }
+    });
+
+    eventually("a run after a pass that failed", || async {
+        rec.trigger();
+        Ok(!l.runs(&l.story()).await?.is_empty())
+    })
+    .await?;
+
+    let (asked,): (i64,) = sqlx::query_as("select last_value from refusals")
+        .fetch_one(l.rig.db.pool())
+        .await?;
+    assert!(asked > 1, "a pass was refused and another one went on");
+    cancel.cancel();
+    tokio::time::timeout(PATIENCE, running).await???;
+    l.finish().await
+}

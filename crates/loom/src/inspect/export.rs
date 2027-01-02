@@ -73,3 +73,38 @@ fn of_gate(error: GateError) -> InspectError {
         | GateError::TooLarge(_) => InspectError::Config(error.to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use loom_run::git::GitError;
+
+    use super::*;
+    use crate::git_auth::AuthError;
+
+    // AC: TU-05.4
+    #[test]
+    fn an_export_s_error_keeps_what_it_says_of_the_host_and_the_time() {
+        let no_git = || GitError::Spawn {
+            command: "git".into(),
+            source: std::io::Error::other("no git"),
+        };
+        let disk = GateError::Io {
+            path: "p".into(),
+            source: std::io::Error::other("disk"),
+        };
+        let slow = of_gate(GateError::OutOfTime("slow".into()));
+        assert!(matches!(slow, InspectError::OutOfTime(why) if why == "slow"));
+        assert!(matches!(
+            of_gate(GateError::Git(no_git())),
+            InspectError::Git(GitError::Spawn { .. })
+        ));
+        assert!(matches!(
+            of_gate(GateError::Auth(AuthError::Git(no_git()))),
+            InspectError::Auth(_)
+        ));
+        assert!(matches!(of_gate(disk), InspectError::Io { .. }));
+        // What git said of its own objects does not read: Loom's repository is broken.
+        let broken = of_gate(GateError::BadRevision("-x".into()));
+        assert!(matches!(broken, InspectError::Config(_)), "{broken:?}");
+    }
+}

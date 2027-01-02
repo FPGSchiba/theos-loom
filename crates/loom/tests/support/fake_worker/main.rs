@@ -50,24 +50,43 @@ pub struct Ctx {
     pub report: Report,
 }
 
+/// Ends the process with `code` and skips what would run at its exit, where it can. Loom kills the CLI as
+/// soon as the transcript says enough (a limit, a failed sign-in), and under coverage an instrumented
+/// process writes its profile at its exit: one that is killed meanwhile leaves half a profile, which spoils
+/// the whole measurement.
+#[cfg(unix)]
+fn leave(code: u8) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    let mut shell = std::process::Command::new("sh");
+    // `exec` comes back only when there is no shell.
+    let _ = shell.args(["-c", &format!("exit {code}")]).exec();
+    ExitCode::from(code)
+}
+
+/// As on Unix, without the haste: no worker runs here.
+#[cfg(not(unix))]
+fn leave(code: u8) -> ExitCode {
+    ExitCode::from(code)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("update") => stream::out("Up to date (fake)\n").map(|()| ExitCode::SUCCESS),
-        Some("--version") => stream::out("9.9.9 (Fake)\n").map(|()| ExitCode::SUCCESS),
-        Some("hostile") => arm_only(&args[1..]).map(|()| ExitCode::SUCCESS),
+        Some("update") => stream::out("Up to date (fake)\n").map(|()| 0),
+        Some("--version") => stream::out("9.9.9 (Fake)\n").map(|()| 0),
+        Some("hostile") => arm_only(&args[1..]).map(|()| 0),
         Some("-p") => prompt(args),
         _ => Err(format!("unknown arguments {args:?}")),
     };
     match result {
-        Ok(code) => code,
+        Ok(code) => leave(code),
         Err(message) => {
             // Nothing more can be done when stderr is gone.
             let _ = std::io::Write::write_all(
                 &mut std::io::stderr().lock(),
                 format!("fake_claude: {message}\n").as_bytes(),
             );
-            ExitCode::from(1)
+            leave(1)
         }
     }
 }
@@ -91,7 +110,8 @@ fn var(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} is not set"))
 }
 
-fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
+/// Plays the run; returns the code to exit with.
+fn prompt(args: Vec<String>) -> Result<u8, String> {
     let mut stdin = String::new();
     std::io::stdin()
         .read_to_string(&mut stdin)
@@ -107,7 +127,7 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         for line in &script.first_lines {
             stream::line(line)?;
         }
-        return Ok(ExitCode::from(1));
+        return Ok(1);
     }
     let mut ctx = Ctx {
         report: Report::new(role, &args, &stdin, &brief),
@@ -119,7 +139,7 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         ctx.report.write()?;
         stream::say("failing, as scripted")?;
         stream::result(true)?;
-        return Ok(ExitCode::from(1));
+        return Ok(1);
     }
     let fails_late = ctx.script.fails_after_first(&role.to_string())?;
     match role {
@@ -179,15 +199,15 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         for line in &ctx.script.last_lines {
             stream::line(line)?;
         }
-        return Ok(ExitCode::from(1));
+        return Ok(1);
     }
     if fails_late {
         ctx.report.write()?;
         stream::say("failing after the work, as scripted")?;
         stream::result(true)?;
-        return Ok(ExitCode::from(1));
+        return Ok(1);
     }
     ctx.report.write()?;
     stream::result(false)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(0)
 }

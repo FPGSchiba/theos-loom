@@ -147,10 +147,10 @@ impl RunDriver for Gate {
         self.inner.running()
     }
 
-    /// A held run goes on into the driver, which cancels it.
+    /// Every held run goes on into the driver, which cancels it.
     fn stop(&self) {
         self.inner.stop();
-        self.release.add_permits(1);
+        self.release.add_permits(100);
     }
 }
 

@@ -1716,3 +1716,55 @@ async fn a_store_s_error_in_the_preparation_is_told_by_its_type() -> Res<()> {
     );
     rig.finish().await
 }
+
+// Loom's own repository of the component is broken when the run is to start: no worker is paid, nothing is
+// recorded, and the fault is the repository's.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_base_that_cannot_be_pinned_stops_the_run_before_it_starts() -> Res<()> {
+    let rig = Rig::new().await?;
+    let inspection = rig.driver.inspection("shop/web").await?;
+    std::fs::write(inspection.path().join("config"), "[core]\n\tbare = no\n")?;
+
+    let failed = rig.run(rig.world.plan(Role::Refiner, 1, Vec::new())).await;
+
+    let error = failed.expect_err("its base cannot be pinned");
+    assert!(prepare_error(&error, "pin the run's base"), "{error}");
+    let repository = Place::Repository {
+        repo: "shop/web".into(),
+    };
+    assert_eq!(prepare_place(&error), &repository);
+    assert_eq!(rig.runs.open().await?.len(), 0);
+    assert!(!rig.world.file("report.json").exists());
+    rig.finish().await
+}
+
+// The disk does not give up what an earlier capture left: the host's fault, and the run is captured once it
+// does.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_capture_folder_that_cannot_be_cleared_is_the_host_s_fault() -> Res<()> {
+    let rig = Rig::new().await?;
+    let run = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?
+        .run;
+    let captures = rig.world.data.join("captures");
+    std::fs::write(&captures, "no folder")?;
+    let row = rig.recorded(run).await?;
+
+    let failed = rig.driver.settle(&row).await;
+
+    assert!(
+        matches!(&failed, Err(DriverError::Settle(f)) if f.place == Place::Host),
+        "{failed:?}"
+    );
+    std::fs::remove_file(&captures)?;
+    let settled = rig.driver.settle(&row).await?;
+    assert!(
+        matches!(&settled, Settled::Judged(r) if r.passed()),
+        "{settled:?}"
+    );
+    rig.finish().await
+}

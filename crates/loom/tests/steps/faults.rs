@@ -370,3 +370,84 @@ async fn a_decider_that_fails_and_does_not_answer_is_held_itself() -> Res<()> {
     told(&l, vec![(failed(), &merge, Some(Place::Decider))]).await;
     l.finish().await
 }
+
+// GitHub is away: each step's fault is at the repository that the step works in, and a step that works in
+// none, or in one that nobody can tell, waits alone.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_step_s_failure_is_told_at_the_repository_it_works_in() -> Res<()> {
+    let l = Loop::new().await?;
+    let (finish, merge) = two_steps(&l).await?;
+    let (epic, story) = (l.epic(), l.story());
+    let run = l.last_run(&story).await?;
+    l.deps
+        .stores
+        .runs
+        .pr(COMPONENT_SLUG, 7, &story, run)
+        .await?;
+    let start = |item: &ItemRef, role| Step::StartRun {
+        item: item.clone(),
+        role,
+        attempt: 1,
+    };
+    let poll = |pr| Step::PollPr {
+        item: story.clone(),
+        pr,
+    };
+    let retry = Step::Retry {
+        item: story.clone(),
+        role: Role::Refiner,
+        failed: run,
+    };
+    let block = Step::Block {
+        item: story.clone(),
+        runs: Vec::new(),
+        note: "n".into(),
+    };
+    let intake = Step::IntakeEpic { epic: epic.clone() };
+    let review = Step::ReviewSlicing { epic, pr: 1 };
+    l.github_is_away(true)?;
+    let planning = || Some(repository(PLANNING_SLUG));
+    let component = || Some(repository(COMPONENT_SLUG));
+    let alone = || Some(own(&l.story()));
+    let rows = [
+        (&intake, planning()),
+        (&review, planning()),
+        (&merge, planning()),
+        (&start(&l.epic(), Role::Slicer), planning()),
+        (&start(&story, Role::Refiner), component()),
+        (&retry, component()),
+        (&finish, component()),
+        (&poll(7), component()),
+        (&poll(8), alone()),
+        (&block, alone()),
+    ];
+    for (step, place) in rows {
+        let found = fault::of(&gh_failed(), step, &l.deps).await;
+        assert_eq!(found.map(|f| f.place), place, "{step:?}");
+    }
+    l.finish().await
+}
+
+// The kit's URL is the configuration's: no run can start, and the message does not repeat the URL.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_kit_without_a_repository_name_is_the_host_s_fault() -> Res<()> {
+    let mut l = Loop::new().await?;
+    l.queued().await?;
+    l.deps.settings.kit.repository = "secret".into();
+    let start = Step::StartRun {
+        item: l.story(),
+        role: Role::Refiner,
+        attempt: 1,
+    };
+
+    let failed = loom::step::execute(&l.deps, &start).await;
+
+    let error = failed.err().ok_or("it started")?;
+    let found = fault::of(&error, &start, &l.deps).await.ok_or("no fault")?;
+    assert_eq!(found.place, Place::Host);
+    assert!(!found.what.contains("secret"), "{}", found.what);
+    assert_eq!(l.runs(&l.story()).await?.len(), 0);
+    l.finish().await
+}

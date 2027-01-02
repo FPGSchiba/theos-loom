@@ -82,6 +82,15 @@ fn of_read(error: ReadError) -> Result<String, StepError> {
 mod tests {
     use super::*;
 
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn a_thread_that_dies_while_it_reads_is_the_machine_s_fault() {
+        let reading = tokio::spawn(std::future::pending::<()>());
+        reading.abort();
+        let error = reading.await.expect_err("it was aborted");
+        assert!(matches!(not_done(error), StepError::Io { .. }));
+    }
+
     // A scratch folder that is gone is the disk's: it must not block an epic for ever.
     // AC: TU-05.4
     #[tokio::test]
