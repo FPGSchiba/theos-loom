@@ -372,7 +372,8 @@ fn of_inspect(error: &InspectError, repo: &str) -> Failure {
         | InspectError::Config(_)
         | InspectError::Refused(_)
         | InspectError::Name(_)
-        | InspectError::HostGit { .. } => Failure::loom(faults::inspect(error, repo)),
+        | InspectError::HostGit { .. }
+        | InspectError::OutOfTime(_) => Failure::loom(faults::inspect(error, repo)),
     }
 }
 

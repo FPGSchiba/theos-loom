@@ -90,7 +90,8 @@ fn is_broken(error: &InspectError) -> bool {
         | InspectError::Auth(_)
         | InspectError::Bundle(_)
         | InspectError::Rejected(_)
-        | InspectError::Refused(_) => false,
+        | InspectError::Refused(_)
+        | InspectError::OutOfTime(_) => false,
     }
 }
 

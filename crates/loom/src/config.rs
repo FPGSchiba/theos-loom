@@ -171,6 +171,7 @@ impl CaptureSection {
                 .map_or(defaults.timeout, Duration::from_secs),
             max_bundle_bytes: self.max_bundle_bytes.unwrap_or(defaults.max_bundle_bytes),
             max_log_bytes: self.max_log_bytes.unwrap_or(defaults.max_log_bytes),
+            export_time: defaults.export_time,
         };
         let max_document_bytes = self
             .max_document_bytes

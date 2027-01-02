@@ -1663,6 +1663,43 @@ async fn a_slicing_too_big_to_export_fails_its_check_and_blocks_its_finish() -> 
     l.finish().await
 }
 
+// The verdict wrote the same snapshot out before, so a finish that runs out of time for it is a slow
+// host: tried again, never a block. At the verdict it is the worker's tree that takes too long (R-am).
+// AC: TU-05.4, TU-05.6
+#[tokio::test]
+async fn an_export_past_its_time_fails_the_verdict_and_never_blocks_the_finish() -> Res<()> {
+    let limits = loom_run::capture::CaptureLimits::default();
+    let no_time = loom_run::capture::CaptureLimits {
+        export_time: std::time::Duration::ZERO,
+        ..limits
+    };
+    let mut l = Loop::limited(no_time).await?;
+    l.slicing().await?;
+    let slow = l.rig.run(l.rig.world.slicing_plan()).await?;
+    let report = slow.report.ok_or("no verdict")?;
+    assert!(
+        matches!(report.failures.as_slice(), [one] if one.what.contains("did not end within")),
+        "{report:?}"
+    );
+    l.restart(limits);
+    let passed = l.rig.run(l.rig.world.slicing_plan()).await?;
+    assert!(passed.passed(), "{:?}", passed.report);
+
+    l.restart(no_time);
+    let late = finished(&l, passed.run).await;
+
+    assert!(
+        matches!(&late, Err(StepError::Inspect(e)) if e.to_string().contains("did not end within")),
+        "{late:?}"
+    );
+    assert_eq!(l.state(&l.epic()).await?, "slicing");
+    l.restart(limits);
+    finished(&l, passed.run).await?;
+    assert!(has_branch(&l.rig.world.planning_remote, "loom/slice-SH-1"));
+    assert_eq!(l.state(&l.epic()).await?, "slicing");
+    l.finish().await
+}
+
 #[tokio::test]
 async fn a_slicing_pull_request_that_is_already_open_is_reused_after_a_crash() -> Res<()> {
     let l = Loop::new().await?;

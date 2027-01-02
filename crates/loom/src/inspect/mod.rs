@@ -160,6 +160,9 @@ pub enum InspectError {
     /// (H4). The step blocks the item with this.
     #[error("{0}")]
     Refused(String),
+    /// An export did not end within its time ([`InspectRepo::export`]).
+    #[error("the export took too long: {0}")]
+    OutOfTime(String),
     /// A repository name, rev or branch that Loom does not pass to git.
     #[error("invalid {0}")]
     Name(String),

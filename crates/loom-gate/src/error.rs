@@ -73,10 +73,13 @@ pub enum GateError {
         /// The cap.
         cap: u64,
     },
-    /// A tree to export holds more bytes or files than its caps allow, or a read of what the data
-    /// decides the size of ran past its time.
+    /// A tree to export holds more bytes or files than its caps allow, or a listing of commits or
+    /// paths is over its bound or its time.
     #[error("the tree is too large to export: {0}")]
     TooLarge(String),
+    /// An export did not end within its time: a tree that takes too long, or a host that is slow.
+    #[error("the tree was not exported in time: {0}")]
+    OutOfTime(String),
 }
 
 /// A `.loom/` file that is missing or does not meet its format: it names the file, and the key or

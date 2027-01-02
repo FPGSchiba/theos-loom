@@ -34,7 +34,8 @@ pub(super) fn inspect(error: &InspectError, repo: &str) -> Fault {
         InspectError::Git(e) | InspectError::Auth(AuthError::Git(e)) => git(e, repo),
         InspectError::Auth(AuthError::MissingToken { .. })
         | InspectError::Io { .. }
-        | InspectError::HostGit { .. } => Place::Host,
+        | InspectError::HostGit { .. }
+        | InspectError::OutOfTime(_) => Place::Host,
         InspectError::Bundle(_)
         | InspectError::Rejected(_)
         | InspectError::Config(_)
@@ -134,6 +135,7 @@ mod tests {
             ),
             (InspectError::Config("c".into()), repository("o/n")),
             (InspectError::Git(no_git()), Place::Host),
+            (InspectError::OutOfTime("slow".into()), Place::Host),
             (InspectError::Auth(token()), Place::Host),
         ] {
             let text = error.to_string();

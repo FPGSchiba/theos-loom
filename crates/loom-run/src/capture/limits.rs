@@ -14,6 +14,8 @@ pub(super) const MAX_ENTRIES: usize = 64;
 pub struct CaptureLimits {
     /// The capture's wall time, from the start of its container or process; past it, its container (or process) is killed.
     pub timeout: Duration,
+    /// How long one export of a captured tree into a folder may take (`loom::inspect`).
+    pub export_time: Duration,
     /// The most `run.bundle` may hold.
     pub max_bundle_bytes: u64,
     /// The most each log's copy may hold; a longer log is cut.
@@ -21,10 +23,11 @@ pub struct CaptureLimits {
 }
 
 impl Default for CaptureLimits {
-    /// 120 s, a 1 GiB bundle and 16 MiB per log (R-ab).
+    /// 120 s, 300 s per export, a 1 GiB bundle and 16 MiB per log (R-ab).
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(120),
+            export_time: Duration::from_secs(300),
             max_bundle_bytes: 1024 * 1024 * 1024,
             max_log_bytes: 16 * 1024 * 1024,
         }
@@ -50,6 +53,7 @@ mod tests {
     fn the_total_is_the_bundle_the_logs_and_the_manifest() {
         let limits = CaptureLimits {
             timeout: Duration::from_secs(1),
+            export_time: Duration::from_secs(1),
             max_bundle_bytes: 1000,
             max_log_bytes: 10,
         };

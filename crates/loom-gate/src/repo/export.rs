@@ -75,10 +75,11 @@ impl Checkout {
     ///
     /// # Errors
     /// What the tree itself causes: [`GateError::TooLarge`] when it holds more files or bytes than
-    /// `caps` allow (nothing is written then) or takes longer than `caps.time`,
+    /// `caps` allow (nothing is written then),
     /// [`GateError::BadPath`] for a tracked path that is not a relative path inside `into` or is too
     /// long for this file system, [`GateError::PathClash`] when two tracked paths are one file on
-    /// it. Any other [`GateError`] when git fails or a file can't be written.
+    /// it. [`GateError::OutOfTime`] when it takes longer than `caps.time`, which a slow host causes
+    /// too. Any other [`GateError`] when git fails or a file can't be written.
     pub async fn export_tree(
         &self,
         commit: &str,
@@ -108,7 +109,7 @@ impl Checkout {
         tokio::time::timeout(caps.time, self.stream(&entries, &sizes, &targets, caps))
             .await
             .map_err(|_| {
-                GateError::TooLarge(format!("the export did not end within {:?}", caps.time))
+                GateError::OutOfTime(format!("the export did not end within {:?}", caps.time))
             })?
     }
 
@@ -127,7 +128,7 @@ impl Checkout {
         match git::run_capped_bounded(Some(self.path()), &args, caps.git(), bound).await {
             Ok(Bounded::Complete(listing)) => Ok(listing),
             Ok(Bounded::Over) => Err(too_many()),
-            Err(git::GitError::TimedOut { limit, .. }) => Err(GateError::TooLarge(format!(
+            Err(git::GitError::TimedOut { limit, .. }) => Err(GateError::OutOfTime(format!(
                 "its listing did not end within {limit:?}"
             ))),
             Err(other) => Err(other.into()),
@@ -152,7 +153,7 @@ impl Checkout {
         .await
         .map_err(|error| match error {
             git::GitError::TimedOut { limit, .. } => {
-                GateError::TooLarge(format!("its files were not counted within {limit:?}"))
+                GateError::OutOfTime(format!("counting its files did not end within {limit:?}"))
             }
             other => other.into(),
         })?;

@@ -985,10 +985,7 @@ async fn a_repository_that_lost_an_object_is_not_the_bundle_s_fault_and_the_swee
     let mut world = World::new().await;
     let lines = |changed: usize| -> String {
         let lines: Vec<String> = (0..500).map(|n| format!("{n} {}", n == changed)).collect();
-        lines.join(
-            "
-",
-        )
+        lines.join("\n")
     };
     let commit = |lines: String| {
         std::fs::write(world.src.join("long.txt"), lines).expect("write");

@@ -30,8 +30,10 @@ use loom_run::capture::manifest::is_sha;
 use loom_run::capture::{Capture, CaptureError};
 use loom_run::check::{CheckError, PlanTree, PrView, RepoView, Rev, validate_repo_path};
 
+use tempfile::TempDir;
+
 use super::failed;
-use crate::inspect::{InspectRepo, RunRefs};
+use crate::inspect::{InspectError, InspectRepo, RunRefs};
 
 /// The caps a [`CapturedView`] reads under: the server's `[capture]` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,28 +119,29 @@ impl CapturedView {
 
     /// The same view with the snapshot, and the base it is judged against, each exported into a
     /// folder of Loom's ([`InspectRepo::export`]), for the slicer check to read as planning trees. A
-    /// snapshot whose content cannot be written out (over the caps, a path that is too long) is the
+    /// snapshot whose content cannot be written out (over the caps or the time, a path too long) is the
     /// check's failure, not an error.
     ///
     /// # Errors
     /// [`CheckError`] when a folder cannot be made or git cannot export a tree, and for a base whose
     /// content cannot be written out: that is not the worker's.
     pub async fn with_plan_tree(mut self) -> Result<Self, CheckError> {
-        self.plan = Some(match self.exported(&self.refs.snapshot).await? {
-            Ok(tree) => Ok(tree),
-            Err(e) => Err(format!(
-                "the snapshot cannot be read as a planning tree: {e}"
+        self.plan = Some(match self.repo.export(&self.refs.snapshot).await {
+            Ok(Ok(dir)) => Ok(tree_in(dir)),
+            // What takes too long here is the worker's tree (ruling R-am).
+            Ok(Err(why)) | Err(InspectError::OutOfTime(why)) => Err(format!(
+                "the snapshot cannot be read as a planning tree: {why}"
             )),
+            Err(error) => return Err(failed::of_inspect(error)),
         });
-        let base = self.exported(&self.capture.manifest.base).await?;
-        self.base_plan = Some(base.map_err(CheckError::Git)?);
+        if matches!(self.plan, Some(Err(_))) {
+            // The check fails with that alone and compares nothing with the base.
+            return Ok(self);
+        }
+        let base = self.repo.export(&self.capture.manifest.base).await;
+        let base = base.map_err(failed::of_inspect)?.map_err(CheckError::Git)?;
+        self.base_plan = Some(tree_in(base));
         Ok(self)
-    }
-
-    /// The commit `rev` in a folder of its own. The inner error is one of the commit's content.
-    async fn exported(&self, rev: &str) -> Result<Result<PlanTree, String>, CheckError> {
-        let written = self.repo.export(rev).await.map_err(failed::of_inspect)?;
-        Ok(written.map(|dir| PlanTree::owning(dir.path().to_owned(), Arc::new(dir))))
     }
 
     fn sha(&self, rev: Rev) -> &str {
@@ -293,6 +296,11 @@ impl RepoView for CapturedView {
             .clone()
             .ok_or(CheckError::NotLoaded("the base's planning tree"))
     }
+}
+
+/// The planning tree in the scratch folder `dir`, which goes with its last reader.
+fn tree_in(dir: TempDir) -> PlanTree {
+    PlanTree::owning(dir.path().to_owned(), Arc::new(dir))
 }
 
 /// The paths of a `-z` listing.

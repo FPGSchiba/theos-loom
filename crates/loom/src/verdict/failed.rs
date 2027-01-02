@@ -38,6 +38,11 @@ pub(super) fn of_inspect(error: InspectError) -> CheckError {
             what: format!("cannot {what} {}", path.display()),
             source,
         },
+        // Only the base's: what of the run's own tree takes too long is found before.
+        InspectError::OutOfTime(_) => CheckError::Io {
+            what: "the base".to_owned(),
+            source: std::io::Error::new(std::io::ErrorKind::TimedOut, error.to_string()),
+        },
         InspectError::HostGit { .. } => CheckError::NotRun(error.to_string()),
         InspectError::Bundle(_)
         | InspectError::Rejected(_)
@@ -51,7 +56,7 @@ pub(super) fn of_gate(error: GateError) -> CheckError {
     match error {
         GateError::Git(e) => of_git(e),
         GateError::Auth(e) => of_auth(e),
-        GateError::TooLarge(why) => CheckError::TooLarge(why),
+        GateError::TooLarge(why) | GateError::OutOfTime(why) => CheckError::TooLarge(why),
         GateError::FileTooLarge { .. }
         | GateError::PathClash { .. }
         | GateError::BadPath { .. } => CheckError::TooLarge(error.to_string()),
@@ -140,7 +145,8 @@ mod tests {
             path: "p".into(),
             source: disk(),
         };
-        for error in [of_inspect(io), of_gate(gate_io)] {
+        let slow_base = of_inspect(InspectError::OutOfTime("slow".into()));
+        for error in [of_inspect(io), of_gate(gate_io), slow_base] {
             assert!(matches!(error, CheckError::Io { .. }), "{error:?}");
         }
         for error in [
