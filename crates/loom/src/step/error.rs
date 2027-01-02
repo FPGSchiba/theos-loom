@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::driver::DriverError;
 use crate::github::GithubError;
 use crate::inspect::InspectError;
-use crate::poll::PollError;
+use crate::poll::{PlanningError, PollError};
 
 /// A step could not be done.
 #[derive(Debug, Error)]
@@ -36,7 +36,10 @@ pub enum StepError {
     /// The planning repo could not be polled.
     #[error(transparent)]
     Poll(#[from] PollError),
-    /// The planning repo could not be read or keyed.
+    /// Loom's clone of the planning repo could not be read.
+    #[error("Loom's clone of the planning repo: {0}")]
+    Clone(#[from] PlanningError),
+    /// The planning repo's content is not what the step needs.
     #[error("planning repo: {0}")]
     Plan(String),
     /// A repository URL that git would read as an option.

@@ -27,6 +27,7 @@ const QUESTION_LIMIT: Duration = Duration::from_secs(20);
 #[derive(Clone, Debug)]
 pub struct Remote {
     auth: GitAuth,
+    question_limit: Duration,
 }
 
 impl Remote {
@@ -34,24 +35,30 @@ impl Remote {
     /// the machine is set up with).
     #[must_use]
     pub fn ambient() -> Self {
-        Self {
-            auth: GitAuth::ambient(),
-        }
+        Self::signed_in(GitAuth::ambient())
     }
 
     /// A remote that Loom signs in to with the token in the environment variable `var`, read on
     /// every call.
     #[must_use]
     pub fn with_token_var(var: impl Into<String>) -> Self {
-        Self {
-            auth: GitAuth::with_token_var(var),
-        }
+        Self::signed_in(GitAuth::with_token_var(var))
     }
 
     /// A remote that Loom signs in to as `auth` says.
     #[must_use]
     pub fn signed_in(auth: GitAuth) -> Self {
-        Self { auth }
+        Self {
+            auth,
+            question_limit: QUESTION_LIMIT,
+        }
+    }
+
+    /// Waits at most `limit` for the answer to [`Remote::reachable`] instead of 20 seconds (tests).
+    #[must_use]
+    pub fn with_question_limit(mut self, limit: Duration) -> Self {
+        self.question_limit = limit;
+        self
     }
 
     /// Reads variables through `source` instead of the process environment (tests).
@@ -120,7 +127,8 @@ impl Remote {
             return false;
         }
         let args = ["ls-remote", "--", url, "HEAD"].map(OsStr::new);
-        self.auth.network(None, &args, QUESTION_LIMIT).await.is_ok()
+        let asked = self.auth.network(None, &args, self.question_limit);
+        asked.await.is_ok()
     }
 
     /// Fetches the branch `branch` of `url` and the commit `wanted` into the inspection repository

@@ -5,6 +5,9 @@
 //! refuses what an item asks of it. After such a failure, also one the driver met, this asks once more
 //! for something harmless of that repository. If it works, the fault is the item's: no other item has to
 //! wait for it.
+//!
+//! **Refused or away?** The store is the same: a database that is away has no place, and every step would
+//! fail on it. A move that it refuses, or an item it does not know, is the item's.
 
 use std::time::Duration;
 
@@ -14,24 +17,27 @@ use loom_core::reconcile::Step;
 use loom_core::state::{ItemKind, ItemRef};
 use loom_plan::ReadError;
 use loom_run::git::GitError;
+use loom_store::StoreError;
 
 use super::{ComponentRepo, StepDeps, StepError, start};
 use crate::driver::{DriverError, faults};
 use crate::github::GithubError;
+use crate::inspect::InspectError;
 use crate::poll::PollError;
 
 /// How long opening Loom's own inspection repository may take for the question: another step may hold
 /// its lock, and a repository that is busy is not broken.
 const OPEN_LIMIT: Duration = Duration::from_secs(5);
 
-/// The fault of `error`, which `step` ended with. `None` when there is none to hold: the database has no
-/// place, and a run that the server's shutdown cancelled is no fault.
+/// The fault of `error`, which `step` ended with. `None` when there is none to hold: a database that fails
+/// has no place, and a run that the server's shutdown cancelled is no fault.
 pub async fn of(error: &StepError, step: &Step, deps: &StepDeps) -> Option<Fault> {
     let item = item_of(step);
     let place = match error {
-        StepError::Store(_) => return None,
+        StepError::Store(error) => of_store(error, item)?,
         StepError::Driver(error) => return of_driver(error, step, deps).await,
-        StepError::MissingToken { .. } | StepError::Io { .. } => Place::Host,
+        // Loom's clone is a folder of this machine. Every start reads it, so it is no story's own matter.
+        StepError::MissingToken { .. } | StepError::Io { .. } | StepError::Clone(_) => Place::Host,
         StepError::Github(error) => match error {
             GithubError::MissingToken { .. } | GithubError::Spawn { .. } => Place::Host,
             GithubError::Failed { .. }
@@ -42,11 +48,26 @@ pub async fn of(error: &StepError, step: &Step, deps: &StepDeps) -> Option<Fault
             GitError::Failed { .. } | GitError::TimedOut { .. } => ask(step, deps).await,
             GitError::Spawn { .. } | GitError::WorkerClone { .. } => Place::Host,
         },
-        StepError::Inspect(error) => {
-            let repo = repository(step, deps).await;
-            let slug = repo.map(|repo| repo.slug).unwrap_or_default();
-            asked(faults::inspect(error, &slug), step, deps).await.place
-        }
+        // A tree that takes too long is the worker's, or the one its merge would make: no reason to stop
+        // the others.
+        StepError::Inspect(InspectError::OutOfTime(_))
+        | StepError::Plan(_)
+        | StepError::ItemGone { .. }
+        | StepError::Run { .. }
+        | StepError::NoPullRequest { .. }
+        | StepError::NotMerged { .. }
+        | StepError::StaleBranch { .. } => place_of(item),
+        StepError::Inspect(error) => match repository(step, deps).await {
+            Some(own) => {
+                let fault = faults::inspect(error, &own.slug);
+                asked(fault, step, deps).await.place
+            }
+            None => match faults::inspect(error, "").place {
+                // Nobody can tell which one, and nobody else waits for a guess.
+                Place::Repository { .. } => place_of(item),
+                known => known,
+            },
+        },
         StepError::Poll(error) => {
             let fault = of_poll(error, &deps.planning_repo);
             asked(fault, step, deps).await.place
@@ -66,12 +87,6 @@ pub async fn of(error: &StepError, step: &Step, deps: &StepDeps) -> Option<Fault
                 component: item.component.clone(),
             },
         },
-        StepError::Plan(_)
-        | StepError::ItemGone { .. }
-        | StepError::Run { .. }
-        | StepError::NoPullRequest { .. }
-        | StepError::NotMerged { .. }
-        | StepError::StaleBranch { .. } => place_of(item),
     };
     Some(Fault::new(place, error.to_string()))
 }
@@ -84,7 +99,35 @@ async fn of_driver(error: &DriverError, step: &Step, deps: &StepDeps) -> Option<
             Some(asked(fault.clone(), step, deps).await)
         }
         DriverError::Start(error) => Some(Fault::new(Place::Host, error.to_string())),
-        DriverError::Store(_) | DriverError::Record(_) | DriverError::Cancelled => None,
+        DriverError::Store(source) => {
+            let place = of_store(source, item_of(step))?;
+            Some(Fault::new(place, error.to_string()))
+        }
+        DriverError::Record { source, .. } => {
+            let place = of_store(source, item_of(step))?;
+            Some(Fault::new(place, error.to_string()))
+        }
+        DriverError::Cancelled => None,
+    }
+}
+
+/// The place of a store's `error` in a step of `item`; `None` for a database that failed.
+fn of_store(error: &StoreError, item: &ItemRef) -> Option<Place> {
+    match error {
+        StoreError::Database(_) | StoreError::Migrate(_) | StoreError::Testing(_) => None,
+        StoreError::Illegal(_)
+        | StoreError::KindMismatch { .. }
+        | StoreError::IdempotencyMismatch { .. }
+        | StoreError::IdentityMismatch { .. }
+        | StoreError::Conflict { .. }
+        | StoreError::UnknownEpic { .. }
+        | StoreError::Corrupt { .. }
+        | StoreError::Diverged { .. }
+        | StoreError::StoryOpen { .. }
+        | StoreError::NoSuchStory { .. }
+        | StoreError::NoSuchRun { .. }
+        | StoreError::NotEnded { .. }
+        | StoreError::Json(_) => Some(place_of(item)),
     }
 }
 

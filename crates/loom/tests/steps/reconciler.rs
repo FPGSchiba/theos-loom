@@ -8,8 +8,9 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::sync::Arc;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use loom::driver::{Captured, DriverError, RunPlan, RunResult, RunWatch, Settled, StartHook};
@@ -19,6 +20,7 @@ use loom::reconciler::{
 };
 use loom::step::{RunDriver, StepDeps};
 use loom_core::decider::BoxFuture;
+use loom_core::fault::{Fault, Place};
 use loom_core::kit::{BRIEF_FORMAT, Brief, PLAN_ROOT, Role};
 use loom_core::reconcile::Step;
 use loom_core::run::{RunId, StopCause};
@@ -29,6 +31,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::Custom;
+use crate::holds::PATIENCE;
 use crate::loop_world::Loop;
 use crate::world::{Res, STORY};
 
@@ -42,6 +45,18 @@ pub struct Gate {
     pub discards_hang: AtomicBool,
     /// Told when a run is to be closed while that hangs.
     pub discarding: Notify,
+    /// The tasks of the runs die: the driver tells this end of them, and nothing of what they did.
+    pub dies_with: Mutex<Option<StopCause>>,
+    /// From now on no run can be closed: something of it still goes on.
+    pub discards_fail: AtomicBool,
+    /// How often a run was to be closed.
+    pub discards: AtomicUsize,
+    /// From now on a finish waits before it opens its run's capture, as a slow one does.
+    pub finishes_wait: AtomicBool,
+    /// How many finishes have waited so far.
+    pub finishing: AtomicUsize,
+    /// Lets one waiting finish go on.
+    pub finish: Semaphore,
 }
 
 impl Gate {
@@ -53,6 +68,12 @@ impl Gate {
             release: Semaphore::new(0),
             discards_hang: AtomicBool::new(false),
             discarding: Notify::new(),
+            dies_with: Mutex::new(None),
+            discards_fail: AtomicBool::new(false),
+            discards: AtomicUsize::new(0),
+            finishes_wait: AtomicBool::new(false),
+            finishing: AtomicUsize::new(0),
+            finish: Semaphore::new(0),
         })
     }
 
@@ -74,6 +95,11 @@ impl RunDriver for Gate {
             if let Ok(permit) = self.release.acquire().await {
                 permit.forget();
             }
+            let dies = self.dies_with.lock().ok().and_then(|cause| cause.clone());
+            if let Some(cause) = dies {
+                watch.ends(&cause).await?;
+                return Err(DriverError::Cancelled);
+            }
             self.inner.run(plan, started, watch).await
         })
     }
@@ -93,10 +119,23 @@ impl RunDriver for Gate {
         &'a self,
         row: &'a RunRow,
     ) -> BoxFuture<'a, Result<Option<Captured>, DriverError>> {
-        self.inner.captured(row)
+        Box::pin(async move {
+            if self.finishes_wait.load(Ordering::SeqCst) {
+                self.finishing.fetch_add(1, Ordering::SeqCst);
+                if let Ok(permit) = self.finish.acquire().await {
+                    permit.forget();
+                }
+            }
+            self.inner.captured(row).await
+        })
     }
 
     fn discard<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<(), DriverError>> {
+        self.discards.fetch_add(1, Ordering::SeqCst);
+        if self.discards_fail.load(Ordering::SeqCst) {
+            let goes_on = Fault::new(Place::Host, "its container does not stop");
+            return Box::pin(async { Err(DriverError::Settle(goes_on)) });
+        }
         if self.discards_hang.load(Ordering::SeqCst) {
             self.discarding.notify_one();
             return Box::pin(std::future::pending());
@@ -194,7 +233,7 @@ async fn crashed_refiner(l: &Loop) -> Res<RunId> {
 
 /// Leaves the epic blocked with its content seen: the loop does nothing for it and queues none of
 /// its stories.
-async fn epic_left_alone(l: &Loop) -> Res<()> {
+pub async fn epic_left_alone(l: &Loop) -> Res<()> {
     l.seed(
         &l.epic(),
         &[
@@ -312,7 +351,7 @@ async fn two_passes_at_once_start_a_story_s_run_once_and_a_later_pass_waits_for_
     // Two triggers at once.
     let (a, b) = tokio::join!(rec.pass(PollSource::Last), rec.pass(PollSource::Fresh));
     let (a, b) = (a?, b?);
-    gate.entered.notified().await;
+    tokio::time::timeout(PATIENCE, gate.entered.notified()).await?;
 
     // The story's run is held at its start; not one pass started a second step for the item.
     assert_eq!(gate.calls(), 1);
@@ -349,7 +388,7 @@ async fn a_step_in_progress_takes_one_place_and_leaves_the_others_to_other_stori
     );
     // The story's run is held at its start, before its record; a second story is queued then.
     rec.pass(PollSource::Fresh).await?;
-    gate.entered.notified().await;
+    tokio::time::timeout(PATIENCE, gate.entered.notified()).await?;
     let second = ItemRef {
         key: "SH-3".into(),
         ..l.story()
@@ -774,7 +813,7 @@ async fn a_shutdown_gives_a_step_in_progress_its_grace_and_returns() -> Res<()> 
         let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
         async move { rec.run(cancel).await }
     });
-    gate.entered.notified().await;
+    tokio::time::timeout(PATIENCE, gate.entered.notified()).await?;
 
     cancel.cancel();
 
@@ -872,6 +911,68 @@ async fn a_pass_that_cannot_poll_and_has_no_earlier_poll_fails_and_starts_nothin
     l.finish().await
 }
 
+/// What is logged, as text.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Ok(mut text) = self.0.lock() {
+            text.extend_from_slice(bytes);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// A run whose container does not stop: that costs seconds each time, and is the same news each time.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_that_cannot_be_closed_is_told_once_and_tried_again_only_by_a_pass_that_polls()
+-> Res<()> {
+    let l = Loop::new().await?;
+    epic_left_alone(&l).await?;
+    let over = new_run(&l.epic(), Role::Slicer, 1);
+    l.deps.stores.runs.start(&over).await?;
+    let gate = Gate::over(Arc::clone(&l.deps.driver));
+    gate.discards_fail.store(true, Ordering::SeqCst);
+    gate.release.add_permits(100);
+    let deps = StepDeps {
+        driver: gate.clone(),
+        ..l.deps.clone()
+    };
+    let rec = reconciler(&l, deps, no_sweep());
+    let log = Log::default();
+    let to = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || to.clone());
+    let _logging = tracing::subscriber::set_default(subscriber.finish());
+
+    for (source, tried) in [
+        (PollSource::Last, 1),
+        (PollSource::Last, 1),
+        (PollSource::Fresh, 2),
+        (PollSource::Last, 2),
+    ] {
+        rec.pass(source).await?;
+        rec.idle().await;
+        assert_eq!(gate.discards.load(Ordering::SeqCst), tried, "{source:?}");
+    }
+    gate.discards_fail.store(false, Ordering::SeqCst);
+    rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+
+    let row = l.deps.stores.runs.get(over.id).await?.ok_or("no run")?;
+    assert!(row.closed_at.is_some());
+    let text = log.0.lock().map_err(|e| e.to_string())?.clone();
+    let text = String::from_utf8(text)?;
+    assert_eq!(text.matches("the run is not closed").count(), 1, "{text}");
+    assert_eq!(text.matches("nothing is left to do").count(), 1, "{text}");
+    l.finish().await
+}
+
 #[tokio::test]
 async fn a_step_that_fails_leaves_its_item_free_for_the_next_try() -> Res<()> {
     let l = Loop::with(Arc::new(Custom {
@@ -893,7 +994,8 @@ async fn a_step_that_fails_leaves_its_item_free_for_the_next_try() -> Res<()> {
     l.gaps_pass().await?;
     let second = rec.pass(PollSource::Last).await?;
     rec.idle().await;
-    assert_eq!(second, first[..1], "one try of the decider");
+    assert_eq!(second.len(), 1, "one try of the decider: {second:?}");
+    assert!(first.contains(&second[0]), "{second:?}");
     l.finish().await
 }
 

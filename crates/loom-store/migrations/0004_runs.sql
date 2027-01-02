@@ -77,6 +77,7 @@ create table holds (
     what text not null,
     since bigint not null,
     tries integer not null check (tries >= 1),
+    failures integer not null,            -- with the id: whether the hold is as somebody read it
     next_try bigint,                      -- null waits for a restart
     reset_known boolean not null default false, -- next_try is a rate limit's known reset
     holds_back text[] not null default '{}',

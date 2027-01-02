@@ -6,7 +6,6 @@
 //! reads the run's record and decides (`settle`, `retry`, or the same start again).
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use loom_core::decider::DeciderError;
 use loom_core::fault::{Fault, Place};
@@ -18,9 +17,6 @@ use loom_run::config::KitRef;
 use super::{StepDeps, StepError, leftovers, transition};
 use crate::component_repo::slug_of;
 use crate::driver::{DriverError, Reached, RunPlan, RunWatch, StartHook};
-
-/// How long the decider may take to say that it is there.
-const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 /// The state an item is in while a worker of `role` works on it.
 fn working_state(role: Role) -> Target {
@@ -41,10 +37,11 @@ pub(super) fn branch_of(role: Role, item: &ItemRef) -> String {
 
 /// Asks the decider whether it is there; one that does not say so in time is not.
 pub(super) async fn ask_decider(deps: &StepDeps) -> Result<(), DeciderError> {
-    tokio::time::timeout(ANSWER_LIMIT, deps.decider.available())
+    let limit = deps.settings.answer_limit;
+    tokio::time::timeout(limit, deps.decider.available())
         .await
         .unwrap_or_else(|_| {
-            let what = format!("no answer within {ANSWER_LIMIT:?}");
+            let what = format!("no answer within {limit:?}");
             Err(DeciderError::Unavailable(what))
         })
 }
@@ -152,7 +149,6 @@ fn move_hook(deps: &StepDeps, item: &ItemRef, role: Role) -> StartHook {
             transition::apply(&deps, &item, working_state(role), Cause::RunStarted { run })
                 .await
                 .map(drop)
-                .map_err(|e| e.to_string())
         })
     })
 }

@@ -99,11 +99,15 @@ App is checked, and only then the database, the network and the containers are r
 - **Holds** (§11.2, §11.3): a step that fails for Loom's reasons blocks nothing. `step/fault.rs` tells
   the place of its fault from the typed error; when a repository failed, it asks once more whether that
   repository works, and if it does the fault is the item's. `reconciler/holding.rs` is the one place that
-  writes holds: each try is written before its step runs, a start's holds end as soon as the worker got
-  past their places (`driver/follow.rs`), and what a run's end makes wait (a rate limit, a failed
-  sign-in, a missing price, an outage) is written before that end is stored. A planning repo that cannot
-  be polled is held too, and the pass goes on from the last poll (`reconciler/polling.rs`). A fault that
-  a shutdown caused is none.
+  writes holds, and says by which rule they are moved, counted and ended: each try is written before its
+  step runs, a start's holds end as soon as the worker got past their places (`driver/follow.rs`), and what
+  a run's end makes wait (a rate limit, a failed sign-in, a missing price, an outage) is written before that
+  end is stored. A step that fails for its own item or component ends the other holds it tried, but the
+  account's: one item that is refused for good must not keep a shared place held. A planning repo that
+  cannot be polled is held too, and the pass goes on from the last poll (`reconciler/polling.rs`). A fault
+  that a shutdown caused is none.
+- **One server per database.** Holds and open run records name no server and are read without the project:
+  a second server on the same database would end the first one's runs as interrupted.
 - **Whose failure it is** is told by the typed error, never by a message: what a worker's data causes
   (a bundle git refuses, a tree over its caps or with a path that is too long, a read that ran past
   its time) is a finding of that run, once; anything else is a fault at a place (`driver/faults.rs`,
@@ -231,7 +235,8 @@ decider and the pinned kit, one run at a time, until the story `SB-2` has its pu
 restored planning tree (the fixture itself is unchanged), so only `SB-2` and `SB-3` start worker
 runs; `SB-2`'s epic `SB-1` gets its intake first, a decider call that spends no Claude usage. Once
 `SB-3` is `active` the test marks it `loom: paused` on `main`, so no refiner of its new stories is
-paid for.
+paid for. It stops at once when Loom holds a place that every run shares (the host, the account, the
+decider, a repository), and says which and why, so that no paid run is repeated against it.
 
 ## `loom plan check <path>`
 

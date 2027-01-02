@@ -5,6 +5,9 @@
 //! poll. The poll waits for every hold on the planning repo, and for its own hold on the host, as long as
 //! they are not due. Once they are, it goes, whoever else tries the same place: reading the planning repo
 //! may be what ends the other step, as when Jann drops its epic.
+//!
+//! No other step polls, so nobody but the next poll ends its holds. One that git took as far as the
+//! planning repo got past the host, whose hold would stop every start: that one ends then.
 
 use std::sync::Arc;
 
@@ -13,6 +16,7 @@ use loom_core::reconcile::holds::{Hold, StepKind};
 use loom_store::holds::NextTry;
 
 use super::holding::Holding;
+use super::told::without_credentials;
 use super::{PollSource, ReconcilerError};
 use crate::poll::Poll;
 use crate::step::{StepDeps, fault};
@@ -44,14 +48,16 @@ pub(super) async fn poll(
         return Ok(last);
     }
     holds.retain(|hold| hold.kind == StepKind::Poll);
-    let mut tried = Vec::with_capacity(holds.len());
     for hold in &holds {
-        tried.push(holding.tries(hold, now).await?);
+        if !holding.tries(hold, now).await? {
+            tracing::debug!(place = %hold.place, "the hold has changed; the next poll looks again");
+            return Ok(last);
+        }
     }
     let error = match deps.poller.poll().await {
         Ok(poll) => {
-            for hold in &tried {
-                holding.works(hold, StepKind::Poll).await?;
+            for hold in &holds {
+                holding.ends(hold).await?;
             }
             return Ok(Some(poll));
         }
@@ -59,14 +65,20 @@ pub(super) async fn poll(
     };
     if !holding.is_stopping() {
         let fault = fault::of_poll(&error, &deps.planning_repo);
-        let carried = tried.iter().find(|hold| hold.place == fault.place);
+        let its_try = holds.iter().any(|hold| hold.place == fault.place);
         holding
-            .write(&fault, StepKind::Poll, NextTry::Gap, carried)
+            .write(&fault, StepKind::Poll, NextTry::Gap, its_try)
             .await?;
+        if fault.place == planning {
+            for hold in holds.iter().filter(|hold| hold.place != planning) {
+                holding.ends(hold).await?;
+            }
+        }
     }
     if last.is_none() {
         return Err(error.into());
     }
+    let error = without_credentials(&error.to_string());
     tracing::warn!(%error, "the planning repo cannot be polled; the pass goes on from the last poll");
     Ok(last)
 }

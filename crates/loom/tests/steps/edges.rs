@@ -57,7 +57,7 @@ async fn a_component_s_repository_is_read_from_its_component_toml() -> Res<()> {
         .find("web")
         .await;
     assert!(
-        matches!(unreadable, Err(StepError::Plan(_))),
+        matches!(unreadable, Err(StepError::Clone(_))),
         "{unreadable:?}"
     );
     l.finish().await

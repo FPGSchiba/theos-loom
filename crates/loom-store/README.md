@@ -22,9 +22,11 @@ It stores:
   `0007_run_interrupted.sql`;
 - decider verdicts (`verdicts`, `0005`, `0006`): `VerdictStore` keeps the intake and slicing-review
   verdicts and the merge commits of Loom's own slicing PRs, which the reconciler reads;
-- holds (`holds`, `0004`): `HoldStore` keeps what is held, since when and until when. `fail` counts a try
-  that failed, `hold` makes a place wait at least until a time without counting, `end` ends a hold, which
-  stays as history;
+- holds (`holds`, `0004`): `HoldStore` keeps what is held, since when and until when. Both `fail` and
+  `hold` write a failure, and the later next try wins. A new hold starts at one try with either; on an open
+  one `fail` counts a try and `hold` does not. `rest` makes an item wait without a failure. `tried` and `end`
+  change a hold only while it is as the caller read it: the same row, without another failure. An ended hold
+  stays as history. Holds and runs name no server: one database serves one.
 - `SeenStore`: the content hash of each item the poller has seen (`seen`).
 
 It implements the storage traits of `loom_core::run`: `PgRawStreamStore` (`RawStreamStore`) and

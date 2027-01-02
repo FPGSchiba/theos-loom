@@ -34,14 +34,17 @@ use crate::sandbox::{
 };
 use crate::world::{MAIN, Res};
 
-/// Everything but the epic with a story.
-const ONLY_THE_STORY: [&str; 3] = [WITHOUT_STORIES, BACKLOG_FILE, REVIEW];
-/// Everything but the epic without stories.
-const ONLY_THE_BARE_EPIC: [&str; 3] = [WITH_STORY, BACKLOG_FILE, REVIEW];
-/// Everything but the backlog story.
-const ONLY_THE_BACKLOG_STORY: [&str; 2] = ["components/sandbox/initiative-sandbox", REVIEW];
+/// How long a test waits for what comes at once unless something is broken.
+pub const PATIENCE: Duration = Duration::from_mins(2);
 
-fn story() -> ItemRef {
+/// Everything but the epic with a story.
+pub const ONLY_THE_STORY: [&str; 3] = [WITHOUT_STORIES, BACKLOG_FILE, REVIEW];
+/// Everything but the epic without stories.
+pub const ONLY_THE_BARE_EPIC: [&str; 3] = [WITH_STORY, BACKLOG_FILE, REVIEW];
+/// Everything but the backlog story.
+pub const ONLY_THE_BACKLOG_STORY: [&str; 2] = ["components/sandbox/initiative-sandbox", REVIEW];
+
+pub fn story() -> ItemRef {
     Sandbox::story(STORY, Some(EPIC))
 }
 
@@ -55,7 +58,7 @@ fn backlog_story(key: &str) -> String {
 }
 
 /// Adds the ready backlog stories `keys` to the component `component`.
-fn add_stories(sb: &Sandbox, component: &str, keys: &[&str]) -> Res<()> {
+pub fn add_stories(sb: &Sandbox, component: &str, keys: &[&str]) -> Res<()> {
     let files: Vec<(String, String)> = keys
         .iter()
         .map(|key| {
@@ -72,7 +75,7 @@ fn add_stories(sb: &Sandbox, component: &str, keys: &[&str]) -> Res<()> {
 }
 
 /// The only hold there is.
-async fn only_hold(l: &Loop) -> Res<Hold> {
+pub async fn only_hold(l: &Loop) -> Res<Hold> {
     let mut holds = l.holds().await?;
     if holds.len() != 1 {
         return Err(format!("not one hold: {holds:?}").into());
@@ -81,13 +84,13 @@ async fn only_hold(l: &Loop) -> Res<Hold> {
 }
 
 /// Drives until something is held.
-async fn until_held(sb: &Sandbox) -> Res<Hold> {
+pub async fn until_held(sb: &Sandbox) -> Res<Hold> {
     sb.drive_until("a hold", async |s| Ok(!s.l.holds().await?.is_empty()))
         .await?;
     only_hold(&sb.l).await
 }
 
-async fn until_state(sb: &Sandbox, item: &ItemRef, state: &str) -> Res<()> {
+pub async fn until_state(sb: &Sandbox, item: &ItemRef, state: &str) -> Res<()> {
     sb.drive_until(&format!("{} {state}", item.key), async |s| {
         Ok(s.l.state(item).await? == state)
     })
@@ -95,13 +98,13 @@ async fn until_state(sb: &Sandbox, item: &ItemRef, state: &str) -> Res<()> {
 }
 
 /// Every run there is, of any item, oldest first: its item, role and attempt.
-async fn all_runs(l: &Loop) -> Res<Vec<(String, String, i32)>> {
+pub async fn all_runs(l: &Loop) -> Res<Vec<(String, String, i32)>> {
     let all = sqlx::query_as("select key, role, attempt from runs order by started_at, id");
     Ok(all.fetch_all(l.rig.db.pool()).await?)
 }
 
 /// The CLI's own lines when it cannot sign in, before the model said a word.
-fn no_sign_in() -> Value {
+pub fn no_sign_in() -> Value {
     json!({"first_lines": [
         {"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 401,
          "error": "authentication_failed"}
@@ -109,7 +112,7 @@ fn no_sign_in() -> Value {
 }
 
 /// The CLI's lines when the plan's limit is reached, after the work.
-fn limited(resets_at: Option<i64>) -> Value {
+pub fn limited(resets_at: Option<i64>) -> Value {
     json!({"last_lines": [{"type": "rate_limit_event", "rate_limit_info": {
         "status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets_at
     }}]})
@@ -302,7 +305,7 @@ async fn a_launcher_that_is_down_costs_one_start_a_try_and_no_story_its_attempt(
 }
 
 /// Makes the database refuse `what` for the first `n` times: `table`, and the condition on the row.
-async fn refuse(l: &Loop, n: u32, table: &str, on: &str) -> Res<()> {
+pub async fn refuse(l: &Loop, n: u32, table: &str, on: &str) -> Res<()> {
     for sql in [
         // A sequence counts on when the write it refuses is rolled back.
         "create sequence refusals".to_owned(),
@@ -335,9 +338,20 @@ async fn an_end_that_the_database_refuses_twice_is_stored_and_the_next_story_sta
     })
     .await?;
 
+    let (asked,): (i64,) = sqlx::query_as("select last_value from refusals")
+        .fetch_one(sb.l.rig.db.pool())
+        .await?;
+    assert!(asked > 2, "the first two were refused: {asked}");
+    // The run goes on like any other: it is settled and finished.
+    sb.drive_until("the first run closed", async |s| {
+        let runs = s.l.runs(&Sandbox::story(BACKLOG, None)).await?;
+        Ok(runs[0].closed_at.is_some())
+    })
+    .await?;
     let run = &sb.l.runs(&Sandbox::story(BACKLOG, None)).await?[0];
     assert_eq!(run.stop_cause, Some(StopCause::Completed));
     assert!(run.interrupted_at.is_none());
+    assert!(run.captured_at.is_some() && run.verdict.is_some());
     assert_eq!(sb.l.deps.driver.running().len(), 0);
     assert_eq!(sb.l.hold_history().await?, [], "the database has no place");
     sb.finish().await
@@ -386,7 +400,7 @@ async fn an_open_record_nobody_works_on_is_ended_by_the_next_pass_and_takes_no_s
 }
 
 /// The Unix time of the database.
-async fn now(l: &Loop) -> Res<i64> {
+pub async fn now(l: &Loop) -> Res<i64> {
     Ok(l.hold_store().now().await?)
 }
 
@@ -534,7 +548,7 @@ async fn a_step_ends_only_the_holds_it_is_the_try_of() -> Res<()> {
     };
     let rec = reconciler(&l, deps, no_sweep());
     rec.pass(PollSource::Last).await?;
-    gate.entered.notified().await;
+    tokio::time::timeout(PATIENCE, gate.entered.notified()).await?;
     let fault = Fault::new(Place::Host, "the disk is full");
     let (store, now) = (l.hold_store(), now(&l).await?);
     store
@@ -574,7 +588,7 @@ async fn a_hold_that_was_made_to_wait_longer_outlasts_the_try_that_was_on_its_wa
         };
         let rec = reconciler(&l, deps, no_sweep());
         rec.pass(PollSource::Last).await?;
-        gate.entered.notified().await;
+        tokio::time::timeout(PATIENCE, gate.entered.notified()).await?;
         let limit = Fault::new(Place::Claude, "the limit");
         let (known, now) = (NextTry::At(reset), now(&l).await?);
         store.hold(&limit, StepKind::Start, known, now).await?;
@@ -612,7 +626,7 @@ async fn a_try_is_written_before_its_step_and_without_it_no_step_starts() -> Res
     assert_eq!(l.runs(&l.story()).await?.len(), 0);
 
     let steps = rec.pass(PollSource::Last).await?;
-    gate.entered.notified().await;
+    tokio::time::timeout(PATIENCE, gate.entered.notified()).await?;
     // The step has done nothing yet.
     assert!(steps.iter().any(|s| matches!(s, Step::StartRun { .. })));
     let hold = only_hold(&l).await?;
@@ -644,6 +658,29 @@ async fn no_run_starts_while_the_decider_is_away() -> Res<()> {
     sb.l.gaps_pass().await?;
     until_state(&sb, &story(), "refined").await?;
     assert_eq!(sb.l.holds().await?, []);
+    sb.finish().await
+}
+
+// It takes the question and never says a word: that is no reason to wait for ever.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_decider_that_never_says_whether_it_is_there_is_held() -> Res<()> {
+    let decider = Arc::new(Custom::default());
+    let asked: Arc<dyn Decider> = decider.clone();
+    let mut sb = Sandbox::deciding(&ONLY_THE_STORY, asked).await?;
+    sb.l.deps.settings.answer_limit = Duration::from_millis(200);
+    let sb = sb.with_gaps(1);
+    decider.silent.store(true, Ordering::SeqCst);
+
+    let hold = tokio::time::timeout(PATIENCE, until_held(&sb)).await??;
+
+    assert_eq!((hold.place, hold.kind), (Place::Decider, StepKind::Start));
+    assert!(
+        hold.what.contains("no answer within 200ms"),
+        "{}",
+        hold.what
+    );
+    assert_eq!(all_runs(&sb.l).await?, []);
     sb.finish().await
 }
 
@@ -744,27 +781,27 @@ async fn an_intake_that_cannot_poll_holds_the_intakes_of_the_planning_repo() -> 
     sb.finish().await
 }
 
+/// Leaves `story` refining, with three refiners in a row that Loom ended.
+pub async fn cut_off_three_runs(l: &Loop, story: &ItemRef) -> Res<()> {
+    let refining = [StoryState::Queued, StoryState::Refining].map(Target::Story);
+    l.seed(story, &refining).await?;
+    let runs = &l.deps.stores.runs;
+    for _ in 0..3 {
+        let run = new_run(story, Role::Refiner, 1);
+        runs.start(&run).await?;
+        runs.cut_off(run.id).await?;
+        runs.close(run.id).await?;
+    }
+    Ok(())
+}
+
 // The rest of an item whose runs Loom keeps ending is its own hold: told once, kept over a restart.
 // AC: TU-05.4
 #[tokio::test]
 async fn an_item_s_rest_is_one_hold_that_no_pass_counts_up_and_a_restart_keeps() -> Res<()> {
     let mut sb = Sandbox::new(&ONLY_THE_BACKLOG_STORY).await?.with_gaps(1);
     let item = Sandbox::story(BACKLOG, None);
-    sb.l.seed(
-        &item,
-        &[
-            Target::Story(StoryState::Queued),
-            Target::Story(StoryState::Refining),
-        ],
-    )
-    .await?;
-    let runs = &sb.l.deps.stores.runs;
-    for _ in 0..3 {
-        let run = new_run(&item, Role::Refiner, 1);
-        runs.start(&run).await?;
-        runs.cut_off(run.id).await?;
-        runs.close(run.id).await?;
-    }
+    cut_off_three_runs(&sb.l, &item).await?;
 
     sb.drive(3).await?;
 
@@ -818,7 +855,7 @@ async fn a_step_that_fails_while_the_server_stops_writes_no_hold() -> Res<()> {
         let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
         async move { rec.run(cancel).await }
     });
-    gate.entered.notified().await;
+    tokio::time::timeout(PATIENCE, gate.entered.notified()).await?;
     // The start's clone fails, as git does when Ctrl-C reaches it too.
     let gone = moved(&l.rig.world.component)?;
 

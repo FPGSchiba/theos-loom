@@ -77,6 +77,8 @@ pub struct GatherInput<'a> {
     pub holds: &'a HoldStore,
     /// The runs the driver works on now; an open record not in it has lost its run.
     pub running_here: &'a HashSet<RunId>,
+    /// How many slots are taken: by those runs, and by the steps that start one.
+    pub running: usize,
     /// The items that had a step in progress before anything else of this pass was read.
     pub in_flight: &'a HashSet<(ItemKind, String)>,
     /// How many runs may run at once (R-d).
@@ -142,7 +144,7 @@ pub async fn gather(stores: &Stores, input: &GatherInput<'_>) -> Result<Facts, F
     }
     Ok(Facts {
         items,
-        running: input.running_here.len(),
+        running: input.running,
         max_runs: input.max_runs,
         now: input.now,
         holds: input.holds.current().await?,

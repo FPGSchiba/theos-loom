@@ -3,7 +3,7 @@
 use loom_core::decider::BoxFuture;
 
 use super::StepError;
-use crate::poll::PlanningClone;
+use crate::poll::{PlanningClone, PlanningError};
 
 pub use crate::component_repo::ComponentRepo;
 
@@ -34,14 +34,13 @@ impl ComponentRepos for PlanningRepos {
             let id = component.to_owned();
             self.clone
                 .with(move |clone| read_component(clone, &id))
-                .await
-                .map_err(|e| StepError::Plan(e.to_string()))?
+                .await?
         })
     }
 }
 
 fn read_component(clone: &std::path::Path, id: &str) -> Result<ComponentRepo, StepError> {
-    let repo = loom_plan::read(clone).map_err(|e| StepError::Plan(e.to_string()))?;
+    let repo = loom_plan::read(clone).map_err(PlanningError::from)?;
     ComponentRepo::of(&repo, id).map_err(|reason| StepError::Component {
         component: id.to_owned(),
         reason,

@@ -137,6 +137,8 @@ pub(super) fn repository(repo: &str) -> Place {
 /// A hold after one failure.
 pub(super) fn hold(place: Place, kind: StepKind, next_try: Option<i64>) -> Hold {
     Hold {
+        id: 1,
+        failures: 1,
         place,
         kind,
         what: "broken".to_owned(),

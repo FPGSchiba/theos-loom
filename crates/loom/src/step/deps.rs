@@ -2,6 +2,7 @@
 //! of the loop. The server builds one [`StepDeps`] and hands it to [`super::execute`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use loom_core::decider::Decider;
 use loom_core::kit::Role;
@@ -53,6 +54,9 @@ pub struct Identity {
     pub email: String,
 }
 
+/// How long the decider may take to say that it is there.
+pub const ANSWER_LIMIT: Duration = Duration::from_mins(1);
+
 /// The values of the loop's configuration that steps read.
 #[derive(Debug, Clone)]
 pub struct StepSettings {
@@ -64,6 +68,8 @@ pub struct StepSettings {
     pub model: Option<String>,
     /// Who Loom's own commits are by; `None` leaves it to git's configuration.
     pub identity: Option<Identity>,
+    /// How long the decider may take to say that it is there: [`ANSWER_LIMIT`], but in tests.
+    pub answer_limit: Duration,
 }
 
 /// Everything a step reaches. Cloning it clones handles, not the things behind them.

@@ -44,7 +44,7 @@ use loom_core::reconcile::Step;
 
 use crate::driver::{RunWatch, Unwatched};
 
-pub use deps::{Identity, RoleCaps, StepDeps, StepSettings};
+pub use deps::{ANSWER_LIMIT, Identity, RoleCaps, StepDeps, StepSettings};
 pub use driver_port::RunDriver;
 pub use error::StepError;
 pub use remote::Remote;

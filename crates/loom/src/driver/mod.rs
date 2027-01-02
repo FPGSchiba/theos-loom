@@ -76,9 +76,9 @@ pub use spec::{ENV_LOG, ENV_SOCKET, Placement, Settings};
 
 /// What a caller does at the moment a run has its id and its files and is about to be recorded
 /// and started: the step moves its item into the role's working state with the run's id as the
-/// cause. When it fails the run does not start and [`Driver::run_with`] fails with
-/// [`DriverError::Prepare`].
-pub type StartHook = Box<dyn FnOnce(RunId) -> BoxFuture<'static, Result<(), String>> + Send>;
+/// cause. When the store fails or refuses it, the run does not start and [`Driver::run_with`] fails with
+/// [`DriverError::Record`].
+pub type StartHook = Box<dyn FnOnce(RunId) -> BoxFuture<'static, Result<(), StoreError>> + Send>;
 
 /// One run to make.
 #[derive(Debug, Clone)]
@@ -138,10 +138,15 @@ pub enum DriverError {
     /// The run's record could not be read, or written after the run ended.
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The run's record could not be written while it was prepared: the database has no place
-    /// (spec P05 §11.2), so this is no [`DriverError::Prepare`] fault.
-    #[error("the run's record could not be written: {0}")]
-    Record(String),
+    /// The store failed while the run was prepared, or refused its start: what that is the fault of depends
+    /// on its error, as the database has no place (spec P05 §11.2).
+    #[error("{what}: {source}")]
+    Record {
+        /// What was being done.
+        what: &'static str,
+        /// The store's error.
+        source: Arc<StoreError>,
+    },
     /// The driver was stopped before the run was prepared.
     #[error("the run was cancelled before it was prepared")]
     Cancelled,
@@ -367,9 +372,9 @@ where
         let recorded = state.recorded;
         cleanup(state).await;
         if !recorded {
-            // Nothing of it is of use, also for debugging. By the run's id, not by what the preparation
-            // noted: a run that failed before its launcher was asked (a bad spec, a failed clone) has
-            // noted nothing.
+            // Nothing of it is of use, not for debugging either, so `keep_run_dirs` does not keep it. It is
+            // found by the run's id: a run that failed before its launcher was asked (a bad spec, a failed
+            // clone) has noted no folder.
             let dir = run_dir(&self.config, run);
             capture::remove_folder(&dir, stopped, "run directory").await;
             self.remove_data(run, &shared.plan.repo_slug).await;
@@ -496,7 +501,10 @@ where
 fn unprepared(state: &State, cause: &StopCause) -> DriverError {
     match &state.error {
         Some(PrepareError::Fault(fault)) => DriverError::Prepare(fault.clone()),
-        Some(PrepareError::Record(why)) => DriverError::Record(why.clone()),
+        Some(PrepareError::Record { what, source }) => DriverError::Record {
+            what,
+            source: Arc::clone(source),
+        },
         None => never_recorded(cause),
     }
 }

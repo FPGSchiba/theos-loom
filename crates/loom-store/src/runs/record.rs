@@ -369,8 +369,8 @@ impl RunStore {
     }
 
     /// Records that the capture of an ended run is stored (spec P05 §11.4): the captured head of
-    /// its branch, the sha-256 of its bundle and its dispatch log (a JSON array), at the database's time. Storing it again
-    /// replaces them.
+    /// its branch, the sha-256 of its bundle and its dispatch log (a JSON array), at the database's time.
+    /// Storing it again replaces them.
     ///
     /// # Errors
     /// [`StoreError::NoSuchRun`] for a run without a record; database errors.

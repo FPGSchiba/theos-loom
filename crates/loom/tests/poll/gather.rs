@@ -85,6 +85,7 @@ impl Env {
             kit_repo: Some(KIT),
             holds: &self.holds,
             running_here: running,
+            running: running.len(),
             in_flight: &HashSet::new(),
             max_runs: 1,
             now,
@@ -945,8 +946,8 @@ async fn a_stored_hold_is_a_fact_until_it_ends() -> TestResult {
         .holds
         .fail(&host, StepKind::Settle, NextTry::Gap, 900)
         .await?;
-    assert_eq!(env.facts().await?.holds, vec![hold]);
-    env.holds.end(&Place::Host, StepKind::Settle).await?;
+    assert_eq!(env.facts().await?.holds, vec![hold.clone()]);
+    assert!(env.holds.end(&hold).await?);
     assert_eq!(env.facts().await?.holds, vec![]);
     env.finish().await
 }

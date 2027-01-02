@@ -27,8 +27,8 @@ impl InspectRepo {
     ///
     /// # Errors
     /// [`InspectError::OutOfTime`] when it took too long: whoever asks knows whether the content was
-    /// written out in time before. Any other [`InspectError`] for what says nothing of the content: the disk, a git that does not run, a
-    /// repository that lost the commit.
+    /// written out in time before. Any other [`InspectError`] for what says nothing of the content: the
+    /// disk, a git that does not run, a repository that lost the commit.
     pub async fn export(&self, rev: &str) -> Result<Result<TempDir, String>, InspectError> {
         let folder = tempfile::tempdir().map_err(InspectError::io(
             "make a scratch folder in",

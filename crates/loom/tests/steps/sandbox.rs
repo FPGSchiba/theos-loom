@@ -16,7 +16,7 @@ use std::time::Duration;
 use loom::facts::Stores;
 use loom::poll::{PollConfig, Poller, clone_path};
 use loom::reconciler::{PollSource, Reconciler, ReconcilerConfig, no_sweep, workspace_sweep};
-use loom::step::{Identity, PlanningRepos, Remote, RoleCaps, StepDeps, StepSettings};
+use loom::step::{ANSWER_LIMIT, Identity, PlanningRepos, Remote, RoleCaps, StepDeps, StepSettings};
 use loom_core::decider::Decider;
 use loom_core::state::{ItemKind, ItemRef};
 use loom_run::capture::CaptureLimits;
@@ -224,6 +224,7 @@ impl Sandbox {
                     name: "Loom Test".into(),
                     email: "loom@example.test".into(),
                 }),
+                answer_limit: ANSWER_LIMIT,
             },
         };
         let config = config(NO_GAPS);

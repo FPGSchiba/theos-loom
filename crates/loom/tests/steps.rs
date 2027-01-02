@@ -14,6 +14,10 @@ mod edges;
 mod faults;
 #[path = "steps/holds.rs"]
 mod holds;
+#[path = "steps/holds_end.rs"]
+mod holds_end;
+#[path = "steps/holds_written.rs"]
+mod holds_written;
 #[path = "steps/hostile_clone.rs"]
 mod hostile_clone;
 #[path = "steps/loop_fake.rs"]
@@ -65,6 +69,10 @@ struct Custom {
     intake_down: bool,
     /// The decider is away: it does not say that it is there.
     away: AtomicBool,
+    /// The decider never answers the question whether it is there.
+    silent: AtomicBool,
+    /// The next intake finds the decider away.
+    misses_an_intake: AtomicBool,
     /// The epic whose intake makes the decider fail.
     chokes_on: Option<String>,
     /// The verdict on every backlog story's intake, instead of the stand-in's.
@@ -73,6 +81,9 @@ struct Custom {
 
 impl Decider for Custom {
     fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>> {
+        if self.silent.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
         let there = if self.away.load(Ordering::SeqCst) {
             Err(DeciderError::Unavailable("gone home".into()))
         } else {
@@ -132,7 +143,7 @@ impl Decider for Custom {
         epic: &'a ItemRef,
         ctx: &'a DeciderContext,
     ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
-        if self.intake_down {
+        if self.intake_down || self.misses_an_intake.swap(false, Ordering::SeqCst) {
             return Box::pin(async { Err(DeciderError::Unavailable("down".into())) });
         }
         if self.chokes_on.as_ref() == Some(&epic.key) {

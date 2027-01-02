@@ -28,7 +28,7 @@ where
         end: &RunEnd,
         watch: &dyn RunWatch,
     ) -> Result<(), DriverError> {
-        self.until_it_works(run, || watch.ends(&end.stop_cause, end.worked))
+        self.until_it_works(run, || watch.ends(&end.stop_cause))
             .await?;
         let stored = self.until_it_works(run, || self.runs.end(run, end)).await?;
         watch.ended();

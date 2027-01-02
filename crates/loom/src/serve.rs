@@ -39,7 +39,9 @@ use crate::github::Gh;
 use crate::poll::{PollConfig, PollError, Poller, clone_path};
 use crate::reconciler::{Reconciler, ReconcilerConfig, ReconcilerError, Sweep};
 use crate::state_sync::{StateSync, SyncConfig, SyncError, SystemClock};
-use crate::step::{Identity, PlanningRepos, Remote, RunDriver, StepDeps, StepSettings};
+use crate::step::{
+    ANSWER_LIMIT, Identity, PlanningRepos, Remote, RunDriver, StepDeps, StepSettings,
+};
 use crate::whole_clone::{self, CloneSpec};
 
 /// What `loom serve` says when the configuration has no decider (spec R-b).
@@ -466,6 +468,7 @@ where
             caps: config.caps,
             model: config.model.clone(),
             identity: config.identity.clone(),
+            answer_limit: ANSWER_LIMIT,
         },
     };
     let reconciler = Reconciler::new(deps, &pool, ReconcilerConfig::of(config), sweep);

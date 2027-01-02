@@ -8,16 +8,19 @@
 //! what has run, is known from the driver's set of runs and the records (`running`). Before its first pass
 //! the loop recovers from a restart (`recovery`).
 //!
-//! A step that fails for Loom's reasons makes its place a hold, and blocks nothing (`holding`).
+//! A step that fails for Loom's reasons makes its place a hold, and blocks nothing (`holding`, `attempt`).
 //!
 //! Unix only, like the steps and the driver it runs.
 
+mod attempt;
 mod flight;
 mod holding;
 mod polling;
 mod recovery;
+mod run_end;
 mod running;
 mod stopping;
+mod told;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,9 +38,10 @@ use crate::facts::{FactsError, GatherInput, gather};
 use crate::poll::PollError;
 use crate::step::{StepDeps, fault};
 use flight::Flights;
-use holding::Holding;
+use holding::{Holding, Tries};
 use running::Closing;
 use stopping::Stopping;
+use told::without_credentials;
 
 pub use recovery::{Sweep, no_sweep, workspace_sweep};
 
@@ -110,7 +114,7 @@ pub struct Reconciler {
     closing: Closing,
     /// Whether the server stops.
     stopping: Stopping,
-    /// Woken when a step ends.
+    /// Woken when a step ends, or when a hold ends while its step goes on.
     wake: Arc<Notify>,
 }
 
@@ -127,9 +131,14 @@ impl Reconciler {
     /// A reconciler over `deps`, whose holds are in `pool`.
     #[must_use]
     pub fn new(deps: StepDeps, pool: &PgPool, config: ReconcilerConfig, sweep: Sweep) -> Self {
-        let stopping = Stopping::default();
+        let (stopping, wake) = (Stopping::default(), Arc::<Notify>::default());
         Self {
-            holding: Holding::new(pool.clone(), config.poll_interval, stopping.clone()),
+            holding: Holding::new(
+                pool.clone(),
+                config.poll_interval,
+                stopping.clone(),
+                Arc::clone(&wake),
+            ),
             kit_repo: slug_of(&deps.settings.kit.repository),
             deps,
             config,
@@ -138,7 +147,7 @@ impl Reconciler {
             passing: tokio::sync::Mutex::default(),
             closing: Closing::default(),
             stopping,
-            wake: Arc::default(),
+            wake,
         }
     }
 
@@ -188,6 +197,7 @@ impl Reconciler {
                 break;
             }
             if let Err(error) = self.pass(source).await {
+                let error = without_credentials(&error.to_string());
                 tracing::warn!(%error, "a pass of the reconciler failed");
             }
             source = tokio::select! {
@@ -239,6 +249,7 @@ impl Reconciler {
         // hold, when its end asked for one, is written.
         let starting = self.flights.starting();
         let here = self.deps.driver.running();
+        let running = running::slots_taken(&starting, &here);
         let input = GatherInput {
             poll: &poll,
             project: &self.deps.project,
@@ -246,12 +257,12 @@ impl Reconciler {
             kit_repo: self.kit_repo.as_deref(),
             holds: self.holding.store(),
             running_here: &here,
+            running,
             in_flight: &in_flight,
             max_runs: self.config.max_runs,
             now: self.holding.store().now().await?,
         };
-        let mut facts = gather(&self.deps.stores, &input).await?;
-        facts.running = running::slots_taken(&starting, &here);
+        let facts = gather(&self.deps.stores, &input).await?;
         let decision = decide(&facts);
         for w in decision.waiting.iter().filter(|w| !waited.contains(w)) {
             tracing::info!(epic = %w.epic.key, waits_for = %w.holder.epic, pr = ?w.holder.pr, "the epic is sliced once the other slicing is merged or closed");
@@ -260,12 +271,12 @@ impl Reconciler {
         if self.stopping.is_on() {
             return Ok(Vec::new());
         }
-        self.holding.settle(&decision, &facts).await?;
-        Ok(self.start(&decision, &facts))
+        let tries = self.holding.settle(&decision, &facts).await?;
+        Ok(self.start(&decision, &tries, &facts))
     }
 
     /// Starts the steps of a pass, each in a task of its own.
-    fn start(&self, decision: &Decision, facts: &Facts) -> Vec<Step> {
+    fn start(&self, decision: &Decision, tries: &Tries, facts: &Facts) -> Vec<Step> {
         let mut started = Vec::new();
         for step in &decision.steps {
             let item = fault::item_of(step);
@@ -273,7 +284,10 @@ impl Reconciler {
                 tracing::debug!(item = %item.key, "a step of the item is in progress; skipped");
                 continue;
             };
-            let attempt = self.holding.attempt(step, decision, facts, flight.slot());
+            let Some(attempt) = self.holding.attempt(step, tries, facts, flight.slot()) else {
+                tracing::debug!(item = %item.key, "a hold that the step would try has changed; skipped");
+                continue;
+            };
             let (deps, wake, task) = (self.deps.clone(), Arc::clone(&self.wake), step.clone());
             tokio::spawn(async move {
                 let news = Arc::new(attempt).make(&deps, &task).await;

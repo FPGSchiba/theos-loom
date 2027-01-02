@@ -93,6 +93,11 @@ impl FromStr for StepKind {
 /// A place that is held back, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
+    /// The store's number of it. A place that breaks again after its hold ended gets another one.
+    pub id: i64,
+    /// How often a step has failed at the place since the hold began, whether it was a try of it or not.
+    /// With `id` it tells whether the hold is still the one that somebody read.
+    pub failures: u32,
     /// The place that is broken.
     pub place: Place,
     /// The kind of step that failed, the only one that tries again.
@@ -101,7 +106,7 @@ pub struct Hold {
     pub what: String,
     /// When the first failure was, as Unix seconds.
     pub since: i64,
-    /// How many failures, from 1.
+    /// How many failures, from 1, as the gaps count them: after the first one only a try's.
     pub tries: u32,
     /// When the next try is due, as Unix seconds; `None` waits for a restart.
     pub next_try: Option<i64>,

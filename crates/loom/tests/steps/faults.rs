@@ -4,12 +4,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use loom::driver::DriverError;
 use loom::github::GithubError;
 use loom::inspect::InspectError;
-use loom::poll::PollError;
+use loom::poll::{PlanningError, PollError};
 use loom::step::{Remote, StepDeps, StepError, fault};
 use loom_core::decider::DeciderError;
 use loom_core::fault::{Fault, Place};
@@ -17,9 +19,12 @@ use loom_core::kit::Role;
 use loom_core::reconcile::Step;
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
+use loom_plan::ReadError;
 use loom_run::git::GitError;
+use loom_run::runner::RunError;
 use loom_store::StoreError;
 
+use crate::Custom;
 use crate::loop_world::{COMPONENT_SLUG, Loop, PLANNING_SLUG};
 use crate::reconciler::new_run;
 use crate::world::{Res, STORY};
@@ -86,7 +91,7 @@ fn no_git() -> GitError {
 async fn an_error_of_a_step_is_told_at_the_place_its_type_names() -> Res<()> {
     let l = Loop::new().await?;
     let (finish, merge) = two_steps(&l).await?;
-    let gone = || StoreError::NoSuchRun { run: RunId::new() };
+    let away = || StoreError::Database(sqlx::Error::PoolClosed);
     let var = || String::from("T");
     let no_gh = GithubError::Spawn {
         command: "gh pr view".into(),
@@ -101,14 +106,15 @@ async fn an_error_of_a_step_is_told_at_the_place_its_type_names() -> Res<()> {
     };
     let kit = || repository("shop/kit");
     let host = || Some(Place::Host);
+    let no_disk = Fault::new(Place::Host, "no space left");
     let no_podman = Fault::new(Place::Host, "no podman");
     let no_kit = Fault::new(kit(), "no such version");
     told(
         &l,
         vec![
-            (gone().into(), &finish, None),
-            (DriverError::from(gone()).into(), &finish, None),
-            (DriverError::Record("away".into()).into(), &finish, None),
+            (away().into(), &finish, None),
+            (DriverError::from(away()).into(), &finish, None),
+            (not_recorded(away()), &finish, None),
             (DriverError::Cancelled.into(), &finish, None),
             (StepError::MissingToken { var: var() }, &finish, host()),
             (
@@ -127,10 +133,26 @@ async fn an_error_of_a_step_is_told_at_the_place_its_type_names() -> Res<()> {
             (no_gh.into(), &finish, host()),
             (no_git().into(), &finish, host()),
             (
-                InspectError::OutOfTime("slow".into()).into(),
+                DriverError::Start(RunError::NoRuntime).into(),
                 &finish,
                 host(),
             ),
+            (
+                GitError::WorkerClone {
+                    command: "git log".into(),
+                    path: "w".into(),
+                }
+                .into(),
+                &finish,
+                host(),
+            ),
+            (PlanningError::NotWhole.into(), &finish, host()),
+            (
+                PlanningError::Read(ReadError::NoLoomToml("p".into())).into(),
+                &finish,
+                host(),
+            ),
+            (DriverError::Prepare(no_disk).into(), &finish, host()),
             (PollError::Git(no_git()).into(), &merge, host()),
             (DriverError::Settle(no_podman).into(), &finish, host()),
             (
@@ -153,6 +175,18 @@ async fn an_error_of_a_step_is_told_at_the_place_its_type_names() -> Res<()> {
     l.finish().await
 }
 
+/// A store that failed, or refused, while a run was prepared.
+fn not_recorded(source: StoreError) -> StepError {
+    let what = "the run was not allowed to start";
+    let source = Arc::new(source);
+    DriverError::Record { what, source }.into()
+}
+
+/// An export that ran into its time limit.
+fn slow_tree() -> StepError {
+    InspectError::OutOfTime("slow".into()).into()
+}
+
 // The repositories of the loop answer, and so does the decider: what fails there was refused.
 // AC: TU-05.4
 #[tokio::test]
@@ -168,6 +202,12 @@ async fn what_a_place_that_works_refuses_is_the_item_s() -> Res<()> {
         limit,
     };
     let refused = Fault::new(repository(PLANNING_SLUG), "refused");
+    let unknown = || StoreError::NoSuchRun { run: RunId::new() };
+    // No run of it is recorded, so nobody can tell which repository it is about.
+    let lost = Step::Finish {
+        item: l.story(),
+        run: RunId::new(),
+    };
     let unreadable = GithubError::Unreadable {
         command: gh(),
         reason: "no JSON".into(),
@@ -205,6 +245,14 @@ async fn what_a_place_that_works_refuses_is_the_item_s() -> Res<()> {
             (PollError::Git(slow()).into(), &merge, epic()),
             (InspectError::Git(slow()).into(), &finish, story()),
             (InspectError::Refused("no".into()).into(), &merge, epic()),
+            (InspectError::Refused("no".into()).into(), &lost, story()),
+            // The tree is the worker's, and its merge's.
+            (slow_tree(), &finish, story()),
+            (slow_tree(), &merge, epic()),
+            // The store answered: it refused this item's move, or does not know its run.
+            (unknown().into(), &finish, story()),
+            (DriverError::from(unknown()).into(), &finish, story()),
+            (not_recorded(unknown()), &merge, epic()),
             (DriverError::Settle(refused).into(), &merge, epic()),
             (DeciderError::Failed("no".into()).into(), &merge, epic()),
             (StepError::Plan("no branch".into()), &merge, epic()),
@@ -279,23 +327,46 @@ async fn the_question_whether_a_repository_answers_has_a_time_limit_of_its_own()
     assert!(l.deps.gh.reachable(COMPONENT_SLUG).await);
     let calls = l.gh_calls_of("api")?;
     assert_eq!(calls, [["api", "repos/shop/web", "--silent"]]);
-    let hangs = l
-        .deps
-        .gh
-        .clone()
-        .with_env("FAKE_GH_HANG", "1")
-        .with_limit(Duration::from_millis(300));
-    let asked = std::time::Instant::now();
-    assert!(!hangs.reachable(COMPONENT_SLUG).await);
-    assert!(asked.elapsed() < Duration::from_secs(20));
+    // The call itself may take two minutes, and the fake waits for ten.
+    let (moment, soon) = (Duration::from_millis(300), Duration::from_mins(1));
+    let hangs = l.deps.gh.clone().with_env("FAKE_GH_HANG", "1");
+    let hangs = hangs.with_question_limit(moment);
+    let answer = tokio::time::timeout(soon, hangs.reachable(COMPONENT_SLUG)).await;
+    assert!(!answer?);
 
     let (remote, url) = (
         Remote::ambient(),
         l.rig.world.component.display().to_string(),
     );
     assert!(remote.reachable(&url).await);
+    // A git host that takes the connection and never says a word.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let at = format!("http://{}/shop/web.git", silent.local_addr()?);
+    let impatient = remote.clone().with_question_limit(moment);
+    let answer = tokio::time::timeout(soon, impatient.reachable(&at)).await;
+    assert!(!answer?);
+    let reached = tokio::time::timeout(soon, silent.accept()).await?;
+    assert!(reached.is_ok(), "git never asked it");
     for bad in ["/nowhere.git", "--upload-pack=x", ""] {
         assert!(!remote.reachable(bad).await, "{bad}");
     }
+    l.finish().await
+}
+
+// The call failed, and the decider does not say that it is there either: it is away for everybody.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_decider_that_fails_and_does_not_answer_is_held_itself() -> Res<()> {
+    let decider = Arc::new(Custom::default());
+    let l = Loop::with(decider.clone()).await?;
+    let merge = Step::MergeSlicing {
+        epic: l.epic(),
+        pr: 1,
+    };
+    let failed = || StepError::from(DeciderError::Failed("out of ideas".into()));
+    told(&l, vec![(failed(), &merge, Some(own(&l.epic())))]).await;
+
+    decider.away.store(true, Ordering::SeqCst);
+    told(&l, vec![(failed(), &merge, Some(Place::Decider))]).await;
     l.finish().await
 }

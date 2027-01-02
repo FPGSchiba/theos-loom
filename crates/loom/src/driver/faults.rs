@@ -56,6 +56,7 @@ pub(super) fn remote(error: &StepError, repo: &str) -> Fault {
         StepError::MissingToken { .. } | StepError::Io { .. } => Place::Host,
         // The remote's own (a URL git would read as an option), or nothing a read of it gives.
         StepError::Plan(_)
+        | StepError::Clone(_)
         | StepError::BadUrl(_)
         | StepError::StaleBranch { .. }
         | StepError::Store(_)

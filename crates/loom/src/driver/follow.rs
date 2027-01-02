@@ -25,14 +25,9 @@ pub trait RunWatch: Send + Sync {
     /// The run got this far; told once for each.
     fn reached(&self, what: Reached) -> BoxFuture<'_, ()>;
 
-    /// The run ended for `cause`, and its record does not say so yet; `worked` is whether the model had
-    /// written anything. The end is stored only once this has worked, so that whatever the cause makes
-    /// wait is written first. Told again after an error.
-    fn ends<'a>(
-        &'a self,
-        cause: &'a StopCause,
-        worked: bool,
-    ) -> BoxFuture<'a, Result<(), StoreError>>;
+    /// The run ended for `cause`, and its record does not say so yet. The end is stored only once this has
+    /// worked, so that whatever the cause makes wait is written first. Told again after an error.
+    fn ends<'a>(&'a self, cause: &'a StopCause) -> BoxFuture<'a, Result<(), StoreError>>;
 
     /// The run's end is stored.
     fn ended(&self);
@@ -49,11 +44,7 @@ impl RunWatch for Unwatched {
         Box::pin(async {})
     }
 
-    fn ends<'a>(
-        &'a self,
-        _cause: &'a StopCause,
-        _worked: bool,
-    ) -> BoxFuture<'a, Result<(), StoreError>> {
+    fn ends<'a>(&'a self, _cause: &'a StopCause) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
     }
 

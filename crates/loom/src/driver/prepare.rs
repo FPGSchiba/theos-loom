@@ -21,6 +21,7 @@ use loom_run::fault_of;
 use loom_run::kit::Kit;
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, Session};
 use loom_run::workspace::{mirror_path, run_dir};
+use loom_store::StoreError;
 use loom_store::runs::{NewRun, RunInputs, RunRepo, RunStore};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
@@ -44,10 +45,15 @@ pub(super) enum PrepareError {
     /// A fault of Loom's at a place.
     #[error("{}", .0.what)]
     Fault(Fault),
-    /// The database refused to record the run (a start hook, the run's record). It has no place
-    /// (spec P05 §11.2, decision D-i): the driver returns it apart from a fault.
-    #[error("{0}")]
-    Record(String),
+    /// The store failed or refused to record the run (a start hook, the run's record). Whether that has a
+    /// place depends on its error (spec P05 §11.2), so the driver returns it apart from a fault.
+    #[error("{what}: {source}")]
+    Record {
+        /// What was being done.
+        what: &'static str,
+        /// The store's error.
+        source: Arc<StoreError>,
+    },
 }
 
 impl PrepareError {
@@ -56,9 +62,12 @@ impl PrepareError {
     }
 }
 
-/// Adds what was being done to a database error.
-fn record<E: Display>(what: &'static str) -> impl FnOnce(E) -> PrepareError {
-    move |e| PrepareError::Record(format!("{what}: {e}"))
+/// Adds what was being done to an error of the store.
+fn record(what: &'static str) -> impl FnOnce(StoreError) -> PrepareError {
+    move |source| PrepareError::Record {
+        what,
+        source: Arc::new(source),
+    }
 }
 
 /// Adds what was being done to an error that is the host's: a disk, a socket, a git of this
@@ -361,10 +370,10 @@ impl<L: Launcher + 'static> Launcher for PrepLauncher<L> {
             Err(error) => {
                 self.shared.fail(&error, run);
                 Err(match error {
-                    PrepareError::Fault(fault) => LaunchError::Fault(fault),
+                    PrepareError::Fault(ref fault) => LaunchError::Fault(fault.clone()),
                     // No place to name: the runner tells the run's end as the host's, and the
                     // driver reads the state, not that cause.
-                    PrepareError::Record(why) => LaunchError::Other(why),
+                    PrepareError::Record { .. } => LaunchError::Other(error.to_string()),
                 })
             }
         }

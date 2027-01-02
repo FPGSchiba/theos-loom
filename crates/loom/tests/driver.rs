@@ -26,6 +26,7 @@ use loom_core::run::{RunEvent, StopCause};
 use loom_core::state::{ItemKind, ItemRef};
 use loom_run::capture::LocalCapturer;
 use loom_run::prices::PriceBook;
+use loom_store::StoreError;
 use serde_json::json;
 use support::stand_in::StandIn;
 use world::{BARE_KIT, Broken, EPIC, Ran, Res, Rig, STORY, failing, git};
@@ -680,9 +681,14 @@ async fn an_end_that_cannot_be_stored_is_tried_again_and_a_stop_loses_nothing() 
     let run = rig.driver.run(rig.world.plan(Role::Refiner, 1, Vec::new()));
     let watching = async {
         // The worker writes its report when it is done, and then its end is refused again and again.
-        while !rig.world.file("report.json").exists() {
+        let report = rig.world.file("report.json");
+        for _ in 0..1200 {
+            if report.exists() {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        assert!(report.exists(), "the worker did not get to its end");
         tokio::time::sleep(Duration::from_secs(1)).await;
         let here = rig.driver.running();
         rig.driver.stop();
@@ -1114,13 +1120,13 @@ async fn a_run_that_cannot_be_prepared_is_not_recorded_and_leaves_nothing() -> R
         "{error}"
     );
     let hook: loom::driver::StartHook =
-        Box::new(|_| Box::pin(async { Err("the move was refused".to_owned()) }));
+        Box::new(|run| Box::pin(async move { Err(StoreError::NoSuchRun { run }) }));
     let refused = rig
         .driver
         .run_with(rig.world.plan(Role::Refiner, 1, Vec::new()), Some(hook))
         .await;
     assert!(
-        matches!(refused, Err(DriverError::Record(_))),
+        matches!(refused, Err(DriverError::Record { .. })),
         "{refused:?}"
     );
     let inspection = rig.driver.inspection("shop/web").await?;
@@ -1675,14 +1681,14 @@ async fn a_run_cancelled_before_it_is_prepared_is_a_cancel() -> Res<()> {
     rig.finish().await
 }
 
-// The database has no place (decision D-i): a refused start hook or a record that cannot be written
-// is no `Prepare` fault.
+// A start that the store refuses and a record that the database does not take are told apart: the first is
+// the item's, and the second has no place.
 // AC: TU-05.4
 #[tokio::test]
-async fn a_database_error_in_the_preparation_is_not_a_fault_of_a_place() -> Res<()> {
+async fn a_store_s_error_in_the_preparation_is_told_by_its_type() -> Res<()> {
     let rig = Rig::new().await?;
     let hook: loom::driver::StartHook =
-        Box::new(|_| Box::pin(async { Err("the move was refused".to_owned()) }));
+        Box::new(|run| Box::pin(async move { Err(StoreError::NoSuchRun { run }) }));
 
     let refused = rig
         .driver
@@ -1698,9 +1704,15 @@ async fn a_database_error_in_the_preparation_is_not_a_fault_of_a_place() -> Res<
         .expect_err("no record can be written");
 
     assert!(
-        matches!(&refused, DriverError::Record(why) if why.contains("refused")),
+        matches!(&refused, DriverError::Record { source, .. }
+            if matches!(**source, StoreError::NoSuchRun { .. })),
         "{refused}"
     );
-    assert!(matches!(unwritten, DriverError::Record(_)), "{unwritten}");
+    assert!(refused.to_string().contains("not allowed to start"));
+    assert!(
+        matches!(&unwritten, DriverError::Record { source, .. }
+            if matches!(**source, StoreError::Database(_))),
+        "{unwritten}"
+    );
     rig.finish().await
 }

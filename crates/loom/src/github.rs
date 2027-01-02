@@ -95,6 +95,7 @@ pub struct Gh {
     source: EnvSource,
     home: PathBuf,
     limit: Duration,
+    question_limit: Duration,
 }
 
 impl std::fmt::Debug for Gh {
@@ -119,6 +120,7 @@ impl Gh {
             source: Arc::new(|name| std::env::var(name).ok()),
             home: std::env::temp_dir().join("loom-gh"),
             limit: LIMIT,
+            question_limit: QUESTION_LIMIT,
         }
     }
 
@@ -134,6 +136,13 @@ impl Gh {
     #[must_use]
     pub fn with_limit(mut self, limit: Duration) -> Self {
         self.limit = limit;
+        self
+    }
+
+    /// Waits at most `limit` for the answer to [`Gh::reachable`] instead of 20 seconds (tests).
+    #[must_use]
+    pub fn with_question_limit(mut self, limit: Duration) -> Self {
+        self.question_limit = limit;
         self
     }
 
@@ -171,7 +180,7 @@ impl Gh {
     /// Whether GitHub answers about `repo` (`owner/name`) now: `gh api repos/<repo>`, under a time limit
     /// of its own.
     pub async fn reachable(&self, repo: &str) -> bool {
-        let asking = self.clone().with_limit(self.limit.min(QUESTION_LIMIT));
+        let asking = self.clone().with_limit(self.limit.min(self.question_limit));
         let path = format!("repos/{repo}");
         asking.run(&["api", &path, "--silent"]).await.is_ok()
     }

@@ -15,7 +15,8 @@ use loom::facts::Stores;
 use loom::github::Gh;
 use loom::poll::{PollConfig, Poller};
 use loom::step::{
-    ComponentRepo, ComponentRepos, Identity, Remote, RoleCaps, StepDeps, StepError, StepSettings,
+    ANSWER_LIMIT, ComponentRepo, ComponentRepos, Identity, Remote, RoleCaps, StepDeps, StepError,
+    StepSettings,
 };
 use loom_core::decider::{BoxFuture, Decider};
 use loom_core::reconcile::holds::Hold;
@@ -195,6 +196,7 @@ impl Loop {
                     name: "Loom Test".into(),
                     email: "loom@example.test".into(),
                 }),
+                answer_limit: ANSWER_LIMIT,
             },
         };
         Ok(Self { rig, deps })

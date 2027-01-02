@@ -2,9 +2,10 @@
 
 use loom_core::run::RunId;
 use loom_core::state::{Actor, Cause, ItemRef, Target};
+use loom_store::StoreError;
 use loom_store::state::MoveRequest;
 
-use super::{StepDeps, StepError};
+use super::StepDeps;
 
 /// The run a cause names, if it names one.
 fn run_of(cause: &Cause) -> Option<RunId> {
@@ -24,13 +25,13 @@ fn run_of(cause: &Cause) -> Option<RunId> {
 /// while a later, separate move to the same state (after an unblock) gets a new one.
 ///
 /// # Errors
-/// [`StepError::Store`] when the store refuses the move or fails.
+/// [`StoreError`] when the store refuses the move or fails.
 pub(super) async fn apply(
     deps: &StepDeps,
     item: &ItemRef,
     to: Target,
     cause: Cause,
-) -> Result<bool, StepError> {
+) -> Result<bool, StoreError> {
     let state = &deps.stores.state;
     let current = state.current(&item.project, item.kind, &item.key).await?;
     if current.is_some_and(|c| c.status.name() == to.name()) {

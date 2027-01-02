@@ -40,9 +40,11 @@ use loom::github::Gh;
 use loom::poll::{PollConfig, Poller, clone_path};
 use loom::reconciler::{PollSource, Reconciler, ReconcilerConfig, no_sweep};
 use loom::run_lookup::StoreRunLookup;
-use loom::step::{Identity, PlanningRepos, Remote, RoleCaps, StepDeps, StepSettings};
+use loom::step::{ANSWER_LIMIT, Identity, PlanningRepos, Remote, RoleCaps, StepDeps, StepSettings};
 use loom_core::decider::{Decider, SlicingVerdict};
+use loom_core::fault::Place;
 use loom_core::kit::{AskKind, DecidedBy, Outcome, Role};
+use loom_core::reconcile::Step;
 use loom_core::state::{Actor, ItemKind, ItemRef};
 use loom_gate::contract::{LocalPr, StoryCriterion, head_tag_ids, judge_local};
 use loom_gate::ports::RunLookup;
@@ -53,6 +55,7 @@ use loom_run::config::{KitRef, RunConfig};
 use loom_run::git::{CLONE_LIMIT, FETCH_LIMIT};
 use loom_run::launcher::PodmanLauncher;
 use loom_store::PgRawStreamStore;
+use loom_store::holds::HoldStore;
 use loom_store::runs::RunStore;
 use loom_store::testing::TestDb;
 use serde_json::Value;
@@ -83,8 +86,14 @@ const AUTO_EPIC: &str = "SB-3";
 /// Its file in the planning repo.
 const AUTO_EPIC_FILE: &str =
     "components/sandbox/initiative-sandbox/tickets/epic-farewell/epic-farewell.md";
-/// The most passes of the reconciler: each starts at most one run (`max_runs` is 1).
+/// The most passes of the reconciler that start something: each starts at most one run (`max_runs` is 1).
 const PASSES: usize = 30;
+/// The most passes that start nothing, each followed by [`PAUSE`]: an item's hold waits for its gap.
+const IDLE_PASSES: usize = 60;
+/// How long the test waits after a pass that started nothing.
+const PAUSE: Duration = Duration::from_secs(30);
+/// What the holds' gaps start at, as on the server.
+const POLL_INTERVAL: Duration = Duration::from_mins(1);
 /// The whole test must end within this, a stuck run included.
 const LIMIT: Duration = Duration::from_hours(3);
 
@@ -365,6 +374,22 @@ async fn survey(stores: &Stores) -> Res<String> {
     Ok(lines.join("; "))
 }
 
+/// Stops the test when a place that every run shares is held: whatever broke there, the next run would be
+/// paid for and would most likely end the same way.
+async fn nothing_shared_is_held(holds: &HoldStore) -> Res<()> {
+    for hold in holds.current().await? {
+        let shared = match hold.place {
+            Place::Host | Place::Claude | Place::Decider | Place::Repository { .. } => true,
+            Place::Component { .. } | Place::Item { .. } => false,
+        };
+        if shared {
+            let (place, kind, what) = (&hold.place, hold.kind, &hold.what);
+            return Err(format!("Loom pauses: {place} is held for {kind}: {what}").into());
+        }
+    }
+    Ok(())
+}
+
 /// The reconciler over the sandbox repos, the Podman launcher and the worker image.
 fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)> {
     let data = tmp.join("data");
@@ -430,14 +455,14 @@ fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)> {
                 name: "Loom Live Test".into(),
                 email: "loom@example.test".into(),
             }),
+            answer_limit: ANSWER_LIMIT,
         },
     };
     let rec = Reconciler::new(
         deps.clone(),
         pool,
         ReconcilerConfig {
-            // The test drives the passes: a hold is due again in the next one.
-            poll_interval: Duration::ZERO,
+            poll_interval: POLL_INTERVAL,
             max_runs: 1,
             shutdown_grace: Duration::from_secs(120),
         },
@@ -469,6 +494,7 @@ async fn live() -> Res<()> {
     let db = TestDb::create().await?;
     let (rec, deps) = reconciler(tmp.path(), &db)?;
     let stores = &deps.stores;
+    let holds = HoldStore::new(db.pool().clone(), POLL_INTERVAL);
     let auto = item(ItemKind::Epic, AUTO_EPIC, "sandbox", None);
 
     // The loop runs by itself; the test only watches: until the story's PR is recorded and the
@@ -476,9 +502,11 @@ async fn live() -> Res<()> {
     // so that no refiner of them is paid for.
     let mut done = false;
     let mut paused = false;
-    for _ in 0..PASSES {
-        rec.pass(PollSource::Fresh).await?;
+    let (mut passes, mut idle) = (0, 0);
+    while passes < PASSES && idle < IDLE_PASSES {
+        let steps = rec.pass(PollSource::Fresh).await?;
         rec.idle().await;
+        nothing_shared_is_held(&holds).await?;
         let has_pr = !stores
             .runs
             .prs_of(PROJECT, ItemKind::Story, STORY)
@@ -493,6 +521,12 @@ async fn live() -> Res<()> {
                 pause(AUTO_EPIC_FILE, tmp.path()).await?;
                 paused = true;
             }
+        }
+        if steps.iter().all(|s| matches!(s, Step::PollPr { .. })) {
+            idle += 1;
+            tokio::time::sleep(PAUSE).await;
+        } else {
+            passes += 1;
         }
     }
     if !done {
