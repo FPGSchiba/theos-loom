@@ -7,6 +7,7 @@ mod single;
 mod slicing;
 mod story;
 mod turns;
+mod two_places;
 
 use uuid::Uuid;
 

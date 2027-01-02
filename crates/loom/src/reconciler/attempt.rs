@@ -109,16 +109,14 @@ impl Attempt {
         Fault::new(self.item.clone(), fault.to_string())
     }
 
-    /// Writes the hold of `fault`. At the step's own item or component it ends the others it carried: no
-    /// other step may be there to do it.
+    /// Writes the hold of `fault`, and ends the others the step carried, but the account's: no other step
+    /// may be there to do it.
     async fn write(&self, fault: &Fault, kind: StepKind, next: NextTry) -> Result<(), StoreError> {
         let its_try = lock(&self.carried).iter().any(|c| c.place == fault.place);
         self.holding.write(fault, kind, next, its_try).await?;
         // It failed there, so nothing that follows ends it.
         lock(&self.carried).retain(|c| c.place != fault.place);
-        if matches!(fault.place, Place::Item { .. } | Place::Component { .. }) {
-            self.end(|place| *place != Place::Claude).await;
-        }
+        self.end(|place| *place != Place::Claude).await;
         Ok(())
     }
 

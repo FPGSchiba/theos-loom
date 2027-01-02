@@ -102,10 +102,10 @@ App is checked, and only then the database, the network and the containers are r
   writes holds, and says by which rule they are moved, counted and ended: each try is written before its
   step runs, a start's holds end as soon as the worker got past their places (`driver/follow.rs`), and what
   a run's end makes wait (a rate limit, a failed sign-in, a missing price, an outage) is written before that
-  end is stored. A step that fails for its own item or component ends the other holds it tried, but the
-  account's: one item that is refused for good must not keep a shared place held. A planning repo that
-  cannot be polled is held too, and the pass goes on from the last poll (`reconciler/polling.rs`). A fault
-  that a shutdown caused is none.
+  end is stored. A step that fails ends the other holds it tried, but the account's: an item that is
+  refused for good, or a repository that is gone for good, must not keep a shared place held. A planning
+  repo that cannot be polled is held too, and the pass goes on from the last poll (`reconciler/polling.rs`).
+  A fault that a shutdown caused is none.
 - **One server per database.** Holds and open run records name no server and are read without the project:
   a second server on the same database would end the first one's runs as interrupted.
 - **Whose failure it is** is told by the typed error, never by a message: what a worker's data causes

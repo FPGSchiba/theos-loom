@@ -6,8 +6,8 @@
 //! they are not due. Once they are, it goes, whoever else tries the same place: reading the planning repo
 //! may be what ends the other step, as when Jann drops its epic.
 //!
-//! No other step polls, so nobody but the next poll ends its holds. One that git took as far as the
-//! planning repo got past the host, whose hold would stop every start: that one ends then.
+//! No other step polls, so nobody but the next poll ends its holds. One that fails ends the other hold it
+//! tried, as every step does (`holding`).
 
 use std::sync::Arc;
 
@@ -69,10 +69,8 @@ pub(super) async fn poll(
         holding
             .write(&fault, StepKind::Poll, NextTry::Gap, its_try)
             .await?;
-        if fault.place == planning {
-            for hold in holds.iter().filter(|hold| hold.place != planning) {
-                holding.ends(hold).await?;
-            }
+        for hold in holds.iter().filter(|hold| hold.place != fault.place) {
+            holding.ends(hold).await?;
         }
     }
     if last.is_none() {

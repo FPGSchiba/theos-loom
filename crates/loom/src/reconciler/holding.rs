@@ -12,10 +12,11 @@
 //! - *Who ends it:* a try that got past the place ([`Holding::ends`]), or a pass that finds no step of its
 //!   kind that needs the place, unless a failure was written since the try began, or since the pass read
 //!   the hold.
-//! - *Who ends it when the try never gets there:* a step that fails at its own item or component ends
-//!   every other hold it carried. Else one item that is refused for good would keep a shared place held for
-//!   ever. Should the place still be broken, the next step there opens the hold again, and has paid nothing.
-//!   Only the account's hold stays: it needs the model's own word, which is paid for.
+//! - *Who ends it when the try never gets there:* a step that fails ends every other hold it carried,
+//!   wherever it failed. Else an item that is refused for good, or a repository that is gone for good, would
+//!   keep a shared place held for ever. Should the place still be broken, the next step there opens the hold
+//!   again, and has paid nothing. Only the account's hold stays: it needs the model's own word, which is
+//!   paid for.
 //!
 //! The order of the writes is what a crash or a database that goes away leaves behind:
 //! 1. [`Holding::settle`], before any step of a pass starts. If it fails, no step starts. If a step never

@@ -1,4 +1,4 @@
-//! Who ends a hold, and who counts its tries (spec P05 §11.3, ruling D-u): every hold has somebody who
+//! Who ends a hold, and who counts its tries (spec P05 §11.3): every hold has somebody who
 //! can end it, whatever one item does, and a slow try loses neither its failure nor its success. Part of
 //! the `steps` test binary (included from `steps.rs`).
 
@@ -22,11 +22,11 @@ use crate::edges::refuse_pushes;
 use crate::faults::{moved, own, repository};
 use crate::holds::{
     ONLY_THE_BACKLOG_STORY, ONLY_THE_BARE_EPIC, ONLY_THE_STORY, PATIENCE, add_stories, all_runs,
-    now, only_hold, until_held,
+    now, only_hold, story, until_held,
 };
 use crate::loop_world::Loop;
 use crate::reconciler::{Gate, epic_left_alone, eventually, reconciler};
-use crate::sandbox::{self, BACKLOG, BARE_EPIC, Sandbox};
+use crate::sandbox::{self, BACKLOG, BACKLOG_FILE, BARE_EPIC, Sandbox, WITHOUT_STORIES};
 use crate::world::Res;
 
 /// A story of no epic that waits for its refiner, in the planning repo and in the store.
@@ -75,8 +75,7 @@ async fn a_push_that_is_refused_for_good_holds_back_its_story_only() -> Res<()> 
     sb.drive(1).await?;
     let away = repository(sandbox::COMPONENT_SLUG);
     let finish = StepKind::Finish;
-    let both = [(refused.clone(), finish, 1), (away, finish, 1)];
-    assert_eq!(held(&sb.l).await?, both);
+    assert_eq!(held(&sb.l).await?, [(away, finish, 1)]);
     fs::rename(gone, &sb.component)?;
     // The disk failed it once as well.
     hold_due(&sb.l, &[Place::Host], finish).await?;
@@ -86,7 +85,7 @@ async fn a_push_that_is_refused_for_good_holds_back_its_story_only() -> Res<()> 
     sb.drive(1).await?;
 
     // Refused again: that is its own matter, and the places it used answered.
-    assert_eq!(held(&sb.l).await?, [(refused, finish, 2)]);
+    assert_eq!(held(&sb.l).await?, [(refused, finish, 1)]);
     assert!(starts(&sb, &other).await?);
     sb.finish().await
 }
@@ -128,8 +127,7 @@ async fn a_merge_that_is_refused_for_good_holds_back_its_epic_only() -> Res<()> 
     sb.drive(1).await?;
     let away = repository(sandbox::PLANNING_SLUG);
     let slicing = StepKind::SlicingPr;
-    let both = [(refused.clone(), slicing, 1), (away, slicing, 1)];
-    assert_eq!(held(&sb.l).await?, both);
+    assert_eq!(held(&sb.l).await?, [(away, slicing, 1)]);
     sb.l.github_is_away(false)?;
     hold_due(&sb.l, &[Place::Host], slicing).await?;
     let other = queue(&sb, "SB-7").await?;
@@ -137,7 +135,7 @@ async fn a_merge_that_is_refused_for_good_holds_back_its_epic_only() -> Res<()> 
     sb.l.gaps_pass().await?;
     sb.drive(1).await?;
 
-    assert_eq!(held(&sb.l).await?, [(refused, slicing, 2)]);
+    assert_eq!(held(&sb.l).await?, [(refused, slicing, 1)]);
     assert!(starts(&sb, &other).await?);
     sb.finish().await
 }
@@ -165,6 +163,81 @@ async fn a_start_that_fails_for_itself_ends_the_host_s_hold_and_never_the_accoun
     );
     assert_eq!(all_runs(&sb.l).await?, []);
     sb.finish().await
+}
+
+// The disk failed one finish, and then that story's repository is gone for good: only what uses it waits.
+// AC: TU-05.4, TU-05.1
+#[tokio::test]
+async fn a_repository_that_is_gone_for_good_does_not_keep_the_host_held() -> Res<()> {
+    let without = [
+        WITHOUT_STORIES,
+        BACKLOG_FILE,
+        "components/sandbox-review/initiative-review",
+    ];
+    let sb = Sandbox::new(&without).await?.with_gaps(1);
+    sb.drive_until("the refiner judged", async |s| {
+        let runs = s.l.runs(&story()).await?;
+        Ok(runs.iter().any(|r| r.verdict.is_some()))
+    })
+    .await?;
+    hold_due(&sb.l, &[Place::Host], StepKind::Finish).await?;
+    moved(&sb.component)?;
+    add_stories(&sb, "sandbox-review", &["SR-5"])?;
+    let other = ItemRef {
+        component: "sandbox-review".into(),
+        ..Sandbox::story("SR-5", None)
+    };
+    sb.l.seed(&other, &[Target::Story(StoryState::Queued)])
+        .await?;
+
+    sb.drive(1).await?;
+
+    let gone = repository(sandbox::COMPONENT_SLUG);
+    assert_eq!(held(&sb.l).await?, [(gone, StepKind::Finish, 1)]);
+    assert!(starts(&sb, &other).await?);
+    sb.finish().await
+}
+
+// The decider was away for an intake, and then the planning repo is: who needs only the decider goes on.
+// AC: TU-05.4
+#[tokio::test]
+async fn an_intake_that_the_planning_repo_fails_does_not_keep_the_decider_held() -> Res<()> {
+    let sb = Sandbox::new(&ONLY_THE_STORY).await?.with_gaps(1);
+    sb.l.deps.poller.poll().await?;
+    hold_due(&sb.l, &[Place::Decider], StepKind::Intake).await?;
+    let gone = moved(&sb.l.rig.world.planning_remote)?;
+
+    sb.rec.pass(PollSource::Last).await?;
+    sb.rec.idle().await;
+
+    let planning = repository(sandbox::PLANNING_SLUG);
+    assert_eq!(held(&sb.l).await?, [(planning, StepKind::Intake, 1)]);
+    fs::rename(gone, &sb.l.rig.world.planning_remote)?;
+    sb.finish().await
+}
+
+// The clone fails before anything is paid, so it says nothing of the account.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_start_that_its_repository_fails_keeps_only_the_account_s_hold() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    let start = StepKind::Start;
+    hold_due(&l, &[Place::Host, Place::Claude], start).await?;
+    let gone = moved(&l.rig.world.component)?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
+
+    rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+
+    let away = repository(crate::loop_world::COMPONENT_SLUG);
+    assert_eq!(
+        held(&l).await?,
+        [(Place::Claude, start, 1), (away, start, 1)]
+    );
+    assert_eq!(all_runs(&l).await?, []);
+    fs::rename(gone, &l.rig.world.component)?;
+    l.finish().await
 }
 
 // The poll is the only step of its kind. Git went to the planning repo, so the host is not what stops it
