@@ -13,8 +13,8 @@ use thiserror::Error;
 use crate::fault::Place;
 
 pub(super) use gate::{Findings, Gate, Leave};
-pub use needs::{Places, needs};
-pub(super) use needs::{item_place, may_need};
+pub use needs::{Places, needs, touches};
+pub(super) use needs::{asks, item_place, may_need};
 
 /// The longest gap between two tries: 15 minutes.
 pub const MAX_GAP_SECS: u64 = 15 * 60;

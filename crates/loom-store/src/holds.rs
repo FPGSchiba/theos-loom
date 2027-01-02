@@ -109,10 +109,7 @@ impl HoldStore {
         .fetch_one(&mut *tx)
         .await?;
         let next_try = match next {
-            NextTry::Gap => {
-                let tries = u32::try_from(tries).unwrap_or(u32::MAX);
-                Some(now.saturating_add(i64::try_from(gap(tries, self.poll)).unwrap_or(i64::MAX)))
-            }
+            NextTry::Gap => Some(self.after_gap(u32::try_from(tries).unwrap_or(u32::MAX), now)),
             NextTry::At(at) => Some(at),
             NextTry::Restart => None,
         };
@@ -125,6 +122,49 @@ impl HoldStore {
         .await?;
         tx.commit().await?;
         hold_of(row)
+    }
+
+    /// Makes sure that the fault's place is held for `kind` at least until `next`: opens a hold, or moves
+    /// the next try of the open one on and gives it this fault's text. An open hold that waits as long or
+    /// longer stays as it is, so the same wait can be told on every pass. This is no try: `tries` stays.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn hold(
+        &self,
+        fault: &Fault,
+        kind: StepKind,
+        next: NextTry,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let (next_try, known) = match next {
+            NextTry::Gap => (Some(self.after_gap(1, now)), false),
+            NextTry::At(at) => (Some(at), true),
+            NextTry::Restart => (None, false),
+        };
+        sqlx::query(
+            "insert into holds (place, kind, what, since, tries, next_try, reset_known) \
+             values ($1, $2, $3, $4, 1, $5, $6) \
+             on conflict (place, kind) where ended_at is null do update set \
+             what = excluded.what, next_try = excluded.next_try, \
+             reset_known = excluded.reset_known \
+             where holds.next_try is not null \
+             and (excluded.next_try is null or excluded.next_try > holds.next_try)",
+        )
+        .bind(fault.place.to_string())
+        .bind(kind.as_str())
+        .bind(text(&fault.what))
+        .bind(now)
+        .bind(next_try)
+        .bind(known)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The time of the next try after `tries` failures, the last one at `now`.
+    fn after_gap(&self, tries: u32, now: i64) -> i64 {
+        now.saturating_add(i64::try_from(gap(tries, self.poll)).unwrap_or(i64::MAX))
     }
 
     /// Ends the open hold of `place` and `kind`, at the database's time; it stays as history.

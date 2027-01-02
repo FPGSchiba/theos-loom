@@ -1,5 +1,6 @@
 //! Which places a step needs (spec P05 §11.2): one table, so that a new step is one line.
 
+use super::{Hold, StepKind};
 use crate::fault::Place;
 use crate::reconcile::facts::ItemFacts;
 use crate::reconcile::step::Step;
@@ -25,9 +26,11 @@ enum Use {
     Kit,
     Component,
     Decider,
+    /// The planning repository, whatever the item.
+    Planning,
 }
 
-/// Everything a step may use.
+/// Everything a start uses.
 const ALL: &[Use] = &[
     Use::Host,
     Use::Claude,
@@ -52,6 +55,26 @@ fn uses(step: &Step) -> Option<&'static [Use]> {
     }
 }
 
+/// What a step touches besides what it needs: it may fail there, but only a hold of its own kind stops
+/// it. So a finish whose push is over does not wait for a missing worker image, and one that the disk
+/// refused does not try again on every pass.
+fn touches_too(step: &Step) -> &'static [Use] {
+    match step {
+        // It reads the content it judges from a poll of its own.
+        Step::IntakeEpic { .. } | Step::IntakeStory { .. } => &[Use::Host, Use::Planning],
+        Step::Finish { .. }
+        | Step::MergeSlicing { .. }
+        | Step::ReviewSlicing { .. }
+        | Step::PollPr { .. } => &[Use::Host],
+        // These need whatever they touch, or only the database.
+        Step::StartRun { .. }
+        | Step::Retry { .. }
+        | Step::Settle { .. }
+        | Step::Block { .. }
+        | Step::Move { .. } => &[],
+    }
+}
+
 /// The places that `step` of `item` needs, each once. A step that needs only the database needs
 /// none.
 #[must_use]
@@ -59,9 +82,50 @@ pub fn needs(step: &Step, item: &ItemFacts, places: &Places) -> Vec<Place> {
     uses(step).map_or_else(Vec::new, |uses| places_of(uses, item, places))
 }
 
-/// Every place that some step of `item` may need.
-pub(in crate::reconcile) fn may_need(item: &ItemFacts, places: &Places) -> Vec<Place> {
-    places_of(ALL, item, places)
+/// Every place where `step` of `item` may fail: those it needs, and those it only touches. A hold that
+/// the step writes anywhere else would stop nobody.
+#[must_use]
+pub fn touches(step: &Step, item: &ItemFacts, places: &Places) -> Vec<Place> {
+    let Some(needed) = uses(step) else {
+        return Vec::new();
+    };
+    let all: Vec<Use> = needed.iter().chain(touches_too(step)).copied().collect();
+    places_of(&all, item, places)
+}
+
+/// The places whose holds decide about `step` of `item`: those it needs, and those it only touches where
+/// a step of its own kind failed.
+pub(in crate::reconcile) fn asks(
+    step: &Step,
+    item: &ItemFacts,
+    places: &Places,
+    holds: &[Hold],
+) -> Vec<Place> {
+    let mut asked = needs(step, item, places);
+    let own = |place: &Place| {
+        let mut holds = holds.iter();
+        holds.any(|hold| Some(hold.kind) == step.kind() && hold.place == *place)
+    };
+    for place in touches(step, item, places) {
+        if !asked.contains(&place) && own(&place) {
+            asked.push(place);
+        }
+    }
+    asked
+}
+
+/// Every place where some step of `item` may fail; of its start only, when that is the `kind`.
+pub(in crate::reconcile) fn may_need(
+    item: &ItemFacts,
+    places: &Places,
+    kind: Option<StepKind>,
+) -> Vec<Place> {
+    let planning: &[Use] = if kind == Some(StepKind::Start) {
+        &[]
+    } else {
+        &[Use::Planning]
+    };
+    places_of(&[ALL, planning].concat(), item, places)
 }
 
 /// The places behind `uses` for `item`, and the item itself.
@@ -93,6 +157,7 @@ fn place_of(used: Use, item: &ItemFacts, places: &Places) -> Option<Place> {
         Use::Kit => places.kit_repo.as_ref().map(repository),
         Use::Component => Some(component()),
         Use::Decider => Some(Place::Decider),
+        Use::Planning => Some(repository(&places.planning_repo)),
     }
 }
 
@@ -108,8 +173,7 @@ pub(in crate::reconcile) fn item_place(item: &ItemFacts) -> Place {
 mod tests {
     use super::*;
     use crate::kit::Role;
-    use crate::reconcile::holds::StepKind;
-    use crate::reconcile::tests::{With, backlog, epic, places, repository, rid, story};
+    use crate::reconcile::tests::{With, backlog, epic, hold, places, repository, rid, story};
     use crate::state::{Cause, StoryState, Target};
 
     fn component() -> Place {
@@ -313,9 +377,52 @@ mod tests {
             (intake, &e),
         ];
         for (step, item) in steps {
-            let (may, needed) = (may_need(item, &places()), needs(&step, item, &places()));
+            let kind = step.kind().filter(|kind| *kind == StepKind::Start);
+            let may = may_need(item, &places(), kind);
+            let needed = touches(&step, item, &places());
             assert!(!needed.is_empty(), "{step:?}");
             assert!(needed.iter().all(|p| may.contains(p)), "{step:?}: {may:?}");
         }
+    }
+
+    // A disk that refuses a finish, or a poll that fails in an intake, is a fault at a place the step
+    // does not need: its hold has to be one that the step asks for.
+    // AC: TU-05.4
+    #[test]
+    fn a_step_asks_for_its_own_kind_s_holds_where_it_only_touches_a_place() {
+        let (s, b) = (story("S1", "E"), backlog("B"));
+        let finish = Step::Finish {
+            item: s.item.clone(),
+            run: rid(1),
+        };
+        let intake = Step::IntakeStory {
+            story: b.item.clone(),
+        };
+        let asked = |step: &Step, item: &ItemFacts, place: Place, kind| {
+            asks(step, item, &places(), &[hold(place, kind, Some(1))])
+        };
+        assert_eq!(
+            touches(&finish, &s, &places()),
+            [repository("o/c"), Place::Host, item_place(&s)]
+        );
+        assert!(asked(&finish, &s, Place::Host, StepKind::Finish).contains(&Place::Host));
+        let others = asked(&finish, &s, Place::Host, StepKind::Start);
+        assert_eq!(others, needs(&finish, &s, &places()));
+        let planning = repository("o/planning");
+        let own = asked(&intake, &b, planning.clone(), StepKind::Intake);
+        assert_eq!(own, [Place::Decider, item_place(&b), planning.clone()]);
+        let others = asked(&intake, &b, planning, StepKind::Poll);
+        assert_eq!(others, [Place::Decider, item_place(&b)]);
+    }
+
+    #[test]
+    fn a_step_that_needs_only_the_database_touches_nothing() {
+        let s = story("S1", "E");
+        let block = Step::Block {
+            item: s.item.clone(),
+            runs: Vec::new(),
+            note: "n".to_owned(),
+        };
+        assert_eq!(touches(&block, &s, &places()), []);
     }
 }

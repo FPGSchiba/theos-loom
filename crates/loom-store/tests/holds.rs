@@ -418,3 +418,73 @@ async fn the_server_s_last_pass_is_recorded_per_project() {
     assert_eq!(status.get("theos").await.unwrap().unwrap(), pass);
     db.drop_db().await.unwrap();
 }
+
+// An item's rest is the same one on every pass, and what its start fails with shares its hold: whoever
+// waits longer says why.
+// AC: TU-05.4
+#[tokio::test]
+async fn the_later_next_try_of_a_hold_wins_and_the_same_one_again_changes_nothing() {
+    let db = TestDb::create().await.unwrap();
+    let holds = store(&db);
+    let only = async || {
+        let mut all = holds.current().await.unwrap();
+        assert_eq!(all.len(), 1);
+        all.remove(0)
+    };
+    let wait = async |what: &str, next, now| {
+        let fault = fault(&item("ED-1"), what);
+        holds
+            .hold(&fault, StepKind::Start, next, now)
+            .await
+            .unwrap();
+    };
+    for now in [100, 160] {
+        wait("rests", NextTry::At(3_700), now).await;
+        let hold = only().await;
+        assert_eq!(
+            (hold.what.as_str(), hold.since, hold.tries, hold.next_try),
+            ("rests", 100, 1, Some(3_700))
+        );
+    }
+    // A gap that is over before, and one that is not.
+    wait("no brief", NextTry::Gap, 200).await;
+    assert_eq!(only().await.what, "rests");
+    wait("no brief", NextTry::Gap, 3_690).await;
+    let hold = only().await;
+    assert_eq!(
+        (hold.what.as_str(), hold.tries, hold.next_try),
+        ("no brief", 1, Some(3_690 + secs(POLL)))
+    );
+    // Nothing is later than a restart.
+    wait("no price", NextTry::Restart, 3_700).await;
+    wait("rests", NextTry::At(i64::MAX), 3_700).await;
+    let hold = only().await;
+    assert_eq!((hold.what.as_str(), hold.next_try), ("no price", None));
+    wait("no sign-in", NextTry::Restart, 3_800).await;
+    assert_eq!(only().await.what, "no price");
+    db.drop_db().await.unwrap();
+}
+
+// AC: TU-05.4
+#[tokio::test]
+async fn a_known_reset_outlasts_a_restart_also_when_another_run_met_the_limit_first() {
+    let db = TestDb::create().await.unwrap();
+    let holds = store(&db);
+    for (what, next) in [("limit", NextTry::Gap), ("reset", NextTry::At(9_000))] {
+        let fault = fault(&Place::Claude, what);
+        holds
+            .hold(&fault, StepKind::Start, next, 100)
+            .await
+            .unwrap();
+    }
+    holds.after_restart(200).await.unwrap();
+    let next: Vec<_> = holds
+        .current()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|h| h.next_try)
+        .collect();
+    assert_eq!(next, [Some(9_000)]);
+    db.drop_db().await.unwrap();
+}

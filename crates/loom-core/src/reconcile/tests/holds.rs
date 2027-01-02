@@ -487,3 +487,45 @@ fn a_start_and_a_settle_that_hold_each_other_s_places_both_try_in_one_pass() {
         assert_eq!(got.over, []);
     }
 }
+
+// The disk refused the finish: it waits like any other, and whoever does not need the host for it goes on.
+// AC: TU-05.4
+#[test]
+fn a_finish_waits_for_its_own_hold_on_the_host_and_not_for_a_start_s() {
+    let items = vec![passed("S1")];
+    let held_by = |kind, next_try| vec![hold(Place::Host, kind, Some(next_try))];
+
+    let waits = decide(&wide(items.clone(), held_by(StepKind::Finish, 1001)));
+    assert_eq!(waits.steps, []);
+    assert_eq!(waits.over, [], "its try is still to come");
+    assert_eq!(
+        waits.held,
+        [(Place::Host, StepKind::Finish, "S1".to_owned())]
+    );
+
+    let due = decide(&wide(items.clone(), held_by(StepKind::Finish, 1000)));
+    assert_eq!(went(&due), [("S1", StepKind::Finish)]);
+    assert_eq!(due.tried, [(Place::Host, StepKind::Finish)]);
+
+    let other = decide(&wide(items, held_by(StepKind::Start, 1001)));
+    assert_eq!(went(&other), [("S1", StepKind::Finish)]);
+}
+
+// An intake polls for itself; while it does, what it may be trying is not over.
+// AC: TU-05.4
+#[test]
+fn an_intake_s_hold_on_the_planning_repo_stays_while_the_intake_is_in_progress() {
+    let planning = hold(repository("o/planning"), StepKind::Intake, Some(1060));
+    let busy = story("S1", "E").with(|i| {
+        i.item.epic = None;
+        i.in_flight = true;
+    });
+    let got = decide(&wide(vec![busy.clone()], vec![planning.clone()]));
+    assert_eq!(got.over, []);
+
+    let waits = decide(&wide(
+        vec![busy.with(|i| i.in_flight = false)],
+        vec![planning],
+    ));
+    assert_eq!((waits.steps, waits.over), (vec![], vec![]));
+}

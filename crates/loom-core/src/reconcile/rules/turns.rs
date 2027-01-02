@@ -7,7 +7,7 @@ use super::{Later, SlicingHolder, Waiting, may_run};
 use crate::fault::Place;
 use crate::reconcile::Decision;
 use crate::reconcile::facts::{Facts, ItemFacts, Mark, RunFact, RunOutcome};
-use crate::reconcile::holds::{Findings, Gate, Leave, StepKind, item_place, may_need, needs};
+use crate::reconcile::holds::{Findings, Gate, Leave, StepKind, asks, item_place, may_need};
 use crate::reconcile::row::Rest;
 use crate::reconcile::step::Step;
 
@@ -103,7 +103,8 @@ impl Turns<'_, '_> {
         } else {
             return;
         };
-        self.gate.busy(kind, &may_need(item, &self.facts.places));
+        self.gate
+            .busy(kind, &may_need(item, &self.facts.places, kind));
     }
 
     /// What the item's step would try if it had its turn now.
@@ -118,7 +119,7 @@ impl Turns<'_, '_> {
                 Wish::Start(_) | Wish::Slicer(_) | Wish::Limited | Wish::Rest(_) => return None,
             };
             match step.kind() {
-                Some(kind) => self.gate.look(kind, &needs(step, item, &self.facts.places)),
+                Some(kind) => self.gate.look(kind, &self.asks(step, item)),
                 None => Some(Leave::default()),
             }
         };
@@ -192,13 +193,17 @@ impl Turns<'_, '_> {
         })
     }
 
+    fn asks(&self, step: &Step, item: &ItemFacts) -> Vec<Place> {
+        asks(step, item, &self.facts.places, &self.facts.holds)
+    }
+
     /// The one way past the holds: what the step tries, or `None` when it is held. A step that needs
     /// only the database has no kind, and nothing stops it.
     fn leave(&mut self, item: &ItemFacts, step: &Step) -> Option<Leave> {
         match step.kind() {
             Some(kind) => {
-                let needed = needs(step, item, &self.facts.places);
-                self.gate.ask(kind, &needed, &item.item.key)
+                let asked = self.asks(step, item);
+                self.gate.ask(kind, &asked, &item.item.key)
             }
             None => Some(Leave::default()),
         }

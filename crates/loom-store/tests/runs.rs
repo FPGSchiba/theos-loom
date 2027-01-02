@@ -1013,3 +1013,30 @@ async fn a_call_the_decider_could_not_answer_reads_back_as_unanswered() {
     );
     db.drop_db().await.unwrap();
 }
+
+// Whoever finds the record may be late: the run's own end, stored a moment before, stays as it is.
+// AC: TU-05.4
+#[tokio::test]
+async fn only_a_run_without_an_end_is_cut_off_and_reads_as_interrupted() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let (left, done) = (new_run("ED-1"), new_run("ED-2"));
+    store.start(&left).await.unwrap();
+    ended(&store, &done).await.unwrap();
+    let before = store.get(done.id).await.unwrap();
+
+    assert!(store.cut_off(left.id).await.unwrap());
+    assert!(!store.cut_off(left.id).await.unwrap(), "it has ended now");
+    assert!(!store.cut_off(done.id).await.unwrap());
+    assert!(!store.cut_off(RunId::new()).await.unwrap());
+
+    let row = store.get(left.id).await.unwrap().unwrap();
+    assert!(row.ended_at.is_some() && row.interrupted_at.is_some());
+    // Nobody knows whether its worker had begun, so it counts as if it had.
+    assert_eq!(
+        (row.stop_cause, row.worked, row.closed_at),
+        (Some(StopCause::Cancelled), Some(true), None)
+    );
+    assert_eq!(store.get(done.id).await.unwrap(), before);
+    db.drop_db().await.unwrap();
+}

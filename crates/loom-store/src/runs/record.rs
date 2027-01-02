@@ -305,6 +305,23 @@ impl RunStore {
         one(run, &stored)
     }
 
+    /// Ends a run that nobody works on any more as interrupted, in one write: cancelled, and, as nobody
+    /// knows, as if its worker had begun. Returns whether it did: a run that has an end keeps it.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn cut_off(&self, run: RunId) -> Result<bool, StoreError> {
+        let cut = sqlx::query(
+            "update runs set ended_at = now(), worked = true, stop_cause = $2, \
+             interrupted_at = coalesce(interrupted_at, now()) where id = $1 and ended_at is null",
+        )
+        .bind(run.0)
+        .bind(Jsonb(&StopCause::Cancelled))
+        .execute(&self.pool)
+        .await?;
+        Ok(cut.rows_affected() > 0)
+    }
+
     /// One run; `None` when unknown.
     ///
     /// # Errors
