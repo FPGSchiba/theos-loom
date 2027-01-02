@@ -59,7 +59,8 @@ pub enum CaptureError {
     /// as an option).
     #[error("invalid request: {0}")]
     Spec(String),
-    /// The capture did not end within its time; it was killed and removed.
+    /// The capture did not end within its time, counted from its container's start; it was killed and
+    /// removed.
     #[error("did not end within {0:?}")]
     Timeout(Duration),
     /// Something of the worker's container still runs; the capture never starts beside it (H8).

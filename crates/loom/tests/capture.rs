@@ -456,7 +456,8 @@ mod podman {
             .expect_err("a timeout");
 
         assert!(matches!(error, CaptureError::Timeout(_)), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(30));
+        // Before its 600 s. The start has up to 120 s of its own, which a busy host may need.
+        assert!(started.elapsed() < Duration::from_secs(30 + 120));
         assert!(containers(world.run).is_empty(), "the container is removed");
     }
 

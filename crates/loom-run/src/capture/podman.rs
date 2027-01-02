@@ -35,12 +35,16 @@ const CLEANUP_LIMIT: Duration = Duration::from_secs(10);
 /// The most of its output Podman keeps for a capture (conmon truncates the log file there):
 /// what the worker's configuration prints can't fill the host's disk.
 const LOG_MAX: &str = "1mb";
+/// How long Podman may take to start the container: Loom's own time, as the worker's begins once it
+/// runs. Long enough for a busy host, and for an image that is pulled first.
+const START_LIMIT: Duration = Duration::from_secs(120);
 /// The lines of the container's stderr read for an error message.
 const STDERR_LINES: usize = 50;
 /// The bytes of them read at most.
 const STDERR_BYTES: u64 = 16 * 1024;
 /// How long past the capture's own timeout Podman kills the container by itself, should Loom
-/// no longer be there to do it (a dropped capture).
+/// no longer be there to do it (a dropped capture). Podman counts from the container's start, so a
+/// slow start takes nothing of it, and it never cuts the worker's time short.
 const BACKSTOP: Duration = Duration::from_secs(10);
 
 /// Runs `loom kit capture` in a locked-down container of `image` (the worker image in
@@ -50,6 +54,8 @@ pub struct PodmanCapturer {
     podman: Podman,
     image: String,
     volumes: Vec<String>,
+    /// [`START_LIMIT`], but in a test.
+    start_limit: Duration,
 }
 
 impl PodmanCapturer {
@@ -61,6 +67,7 @@ impl PodmanCapturer {
             podman: Podman::new(program),
             image: image.into(),
             volumes: Vec::new(),
+            start_limit: START_LIMIT,
         }
     }
 
@@ -72,21 +79,18 @@ impl PodmanCapturer {
         self
     }
 
-    /// Starts the container and waits for it, all within `deadline`.
-    async fn run(
-        &self,
-        args: &[String],
-        deadline: Instant,
-        limit: Duration,
-    ) -> Result<(), CaptureError> {
+    /// Starts the container, within its own limit, and waits for it, `limit` from then on.
+    async fn run(&self, args: &[String], limit: Duration) -> Result<(), CaptureError> {
         let timed_out = |error: PodmanError| match error {
             PodmanError::TimedOut { .. } => CaptureError::Timeout(limit),
             other => CaptureError::Podman(other),
         };
         // Also when it ran out of time: nobody knows then that the container ran.
-        let id = within(deadline, "podman run", self.podman.run_detached(args))
+        let start = Instant::now() + self.start_limit;
+        let id = within(start, "podman run", self.podman.run_detached(args))
             .await
             .map_err(CaptureError::Start)?;
+        let deadline = Instant::now() + limit;
         let code = within(deadline, "podman wait", self.podman.wait(&id))
             .await
             .map_err(timed_out)?;
@@ -109,8 +113,8 @@ impl PodmanCapturer {
 
 impl Capturer for PodmanCapturer {
     /// Refuses unless Podman runs rootless and nothing of the run's worker still runs; removes what
-    /// an earlier capture of the run left, makes the capture folder, runs the container within
-    /// `spec.limits.timeout`, removes it (killing it on a timeout), then reads the folder.
+    /// an earlier capture of the run left, makes the capture folder, runs the container for at most
+    /// `spec.limits.timeout` from its start, removes it (killing it on a timeout), then reads the folder.
     ///
     /// When the container cannot be removed that is the error, whatever the command in it said: it
     /// may still run and write into the folder.
@@ -140,13 +144,12 @@ impl Capturer for PodmanCapturer {
             work: spec.work.mount_source(),
             volumes: &self.volumes,
         });
-        let limit = spec.limits.timeout;
         let mut removal = Removal {
             podman: self.podman.clone(),
             name,
             done: false,
         };
-        let ran = self.run(&args, Instant::now() + limit, limit).await;
+        let ran = self.run(&args, spec.limits.timeout).await;
         if let Err(cleanup) = removal.remove().await {
             if let Err(error) = ran {
                 tracing::warn!(%error, run = %spec.run, "a capture failed whose container stays");
@@ -316,14 +319,23 @@ esac
 
         async fn capture(&self) -> Result<Capture, CaptureError> {
             let program = self.tmp.path().join("podman");
-            PodmanCapturer::new(program.to_string_lossy(), "img")
+            let capturer = PodmanCapturer::new(program.to_string_lossy(), "img");
+            self.capture_with(&capturer, CaptureLimits::default()).await
+        }
+
+        async fn capture_with(
+            &self,
+            capturer: &PodmanCapturer,
+            limits: CaptureLimits,
+        ) -> Result<Capture, CaptureError> {
+            capturer
                 .capture(&CaptureSpec {
                     run: RunId::new(),
                     work: &self.work,
                     out: self.tmp.path().join("captures/r"),
                     base: "a".repeat(40),
                     branch: "story/ED-12".to_owned(),
-                    limits: CaptureLimits::default(),
+                    limits,
                 })
                 .await
         }
@@ -353,6 +365,39 @@ logs) echo 'loom: capture: no' >&2;;",
         assert!(
             matches!(&failed, Err(CaptureError::Failed { code: Some(2), stderr }) if stderr.contains("no")),
             "{failed:?}"
+        );
+    }
+
+    // A host that is slow to start a container has used up its own time, not the worker's.
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn a_slow_start_costs_the_worker_nothing() {
+        let limits = CaptureLimits {
+            timeout: Duration::from_secs(1),
+            ..CaptureLimits::default()
+        };
+        let program = |fake: &Fake| fake.tmp.path().join("podman").display().to_string();
+        let fake = Fake::new("run) sleep 2; echo the-container;;");
+        let capturer = PodmanCapturer::new(program(&fake), "img");
+        // The command ran to its end; the fake leaves the folder empty.
+        let slow = fake.capture_with(&capturer, limits).await;
+        assert!(matches!(slow, Err(CaptureError::Invalid(_))), "{slow:?}");
+        // From the start on the time is the worker's.
+        let fake = Fake::new("wait) sleep 30;;");
+        let capturer = PodmanCapturer::new(program(&fake), "img");
+        let late = fake.capture_with(&capturer, limits).await;
+        assert!(matches!(late, Err(CaptureError::Timeout(_))), "{late:?}");
+        // A start past its own limit says nothing of the worker.
+        let fake = Fake::new("run) sleep 30; echo the-container;;");
+        let mut capturer = PodmanCapturer::new(program(&fake), "img");
+        capturer.start_limit = Duration::from_millis(200);
+        let never = fake.capture_with(&capturer, limits).await;
+        assert!(
+            matches!(
+                never,
+                Err(CaptureError::Start(PodmanError::TimedOut { .. }))
+            ),
+            "{never:?}"
         );
     }
 

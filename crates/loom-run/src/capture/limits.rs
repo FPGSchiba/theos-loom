@@ -12,7 +12,7 @@ pub(super) const MAX_ENTRIES: usize = 64;
 /// How long a capture may take and how much it may leave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureLimits {
-    /// The capture's wall time; past it, its container (or process) is killed.
+    /// The capture's wall time, from the start of its container or process; past it, its container (or process) is killed.
     pub timeout: Duration,
     /// The most `run.bundle` may hold.
     pub max_bundle_bytes: u64,
