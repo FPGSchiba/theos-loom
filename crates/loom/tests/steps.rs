@@ -1594,6 +1594,8 @@ async fn taken_as_passed(l: &Loop) -> Res<RunId> {
     assert!(unjudged.is_err(), "its verdict is not stored");
     l.lose_verdicts(false).await?;
     let run = l.last_run(&l.epic()).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert!(row.captured_at.is_some(), "only its verdict is missing");
     let passed = json!({"failures": [], "notes": []});
     l.deps.stores.runs.set_verdict(run, &passed).await?;
     Ok(run)

@@ -282,8 +282,8 @@ pub fn local_capturer() -> LocalCapturer {
     LocalCapturer::new(env!("CARGO_BIN_EXE_loom"))
 }
 
-/// The launcher of a rig: the local one, whose sessions say that they could not be stopped while
-/// the file `stays` exists, as a container that Podman cannot kill does.
+/// The launcher of a rig: the local one, whose sessions say that they could not be stopped, or removed
+/// later, while the file `stays` exists, as a container that Podman cannot kill does.
 #[derive(Clone)]
 pub struct RigLauncher {
     inner: LocalLauncher,
@@ -299,8 +299,11 @@ impl Launcher for RigLauncher {
         }))
     }
 
-    fn abort(&self, run: RunId) -> impl Future<Output = Result<(), LaunchError>> + Send {
-        self.inner.abort(run)
+    async fn abort(&self, run: RunId) -> Result<(), LaunchError> {
+        if self.stays.exists() {
+            return Err(LaunchError::Other("it does not go away".to_owned()));
+        }
+        self.inner.abort(run).await
     }
 }
 

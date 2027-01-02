@@ -93,9 +93,10 @@ pub trait Launcher: Send + Sync {
         ctx: LaunchContext,
     ) -> impl Future<Output = Result<Box<dyn Session>, LaunchError>> + Send;
 
-    /// Removes everything this launcher may have created for `run` (containers, networks, ...).
-    /// The runner calls it when a start failed or was cancelled before it returned a session,
-    /// so nothing half-started is left. It must succeed when nothing of `run` exists.
+    /// Removes everything this launcher may have created for `run` (containers, networks, ...), and
+    /// with it whatever carries the run's label. The runner calls it when a start failed or was
+    /// cancelled before it returned a session, so nothing half-started is left; the driver calls it
+    /// again for a run that did not stop. It must succeed when nothing of `run` exists.
     fn abort(&self, run: RunId) -> impl Future<Output = Result<(), LaunchError>> + Send;
 }
 

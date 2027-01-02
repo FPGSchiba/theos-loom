@@ -502,6 +502,84 @@ async fn a_sweep_that_fails_stops_the_loop_before_it_closes_anything() -> Res<()
     l.finish().await
 }
 
+// What the records keep for their items is not known then, and finished work may be among it.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_start_that_cannot_read_the_records_sweeps_and_closes_nothing() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    let refining = [Target::Story(StoryState::Refining)];
+    l.seed(&l.story(), &refining).await?;
+    let run = left_behind(&l, &l.story(), Role::Refiner, false).await?;
+    sqlx::query("update runs set attempt = 1000")
+        .execute(l.rig.db.pool())
+        .await?;
+    let swept = Arc::new(AtomicUsize::new(0));
+    let sweep: Sweep = {
+        let swept = Arc::clone(&swept);
+        Box::new(move |_| {
+            swept.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })
+    };
+    let rec = reconciler(&l, l.deps.clone(), sweep).await?;
+
+    let refused = rec.recover().await;
+
+    assert!(
+        matches!(&refused, Err(ReconcilerError::Store(e)) if e.to_string().contains("corrupt")),
+        "{refused:?}"
+    );
+    assert_eq!(swept.load(Ordering::SeqCst), 0);
+    let (closed,): (bool,) = sqlx::query_as("select closed_at is not null from runs where id = $1")
+        .bind(run.0)
+        .fetch_one(l.rig.db.pool())
+        .await?;
+    assert!(!closed);
+    l.finish().await
+}
+
+// An implementer that an outage ended is settled, and its step starts again with its attempt: the
+// retry is for what the worker fails.
+// AC: TU-05.4
+#[tokio::test]
+async fn an_implementer_that_an_outage_ended_starts_again_with_its_attempt() -> Res<()> {
+    let l = Loop::new().await?;
+    epic_left_alone(&l).await?;
+    let refined = [
+        Target::Story(StoryState::Queued),
+        Target::Story(StoryState::Refining),
+        Target::Story(StoryState::Refined),
+    ];
+    l.seed(&l.story(), &refined).await?;
+    l.rig.script(&serde_json::json!({"last_lines": [
+        {"type": "system", "subtype": "api_retry", "attempt": 10, "error_status": 529,
+         "error": "overloaded_error"},
+        {"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "away"},
+    ], "skip": ["push", "pr"]}))?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let first = rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+    assert!(starts(&first, Role::Implementer, 1), "{first:?}");
+    let run = l.last_run(&l.story()).await?;
+
+    let settle = rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    l.rig.script(&serde_json::json!({}))?;
+    let again = rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+
+    assert!(
+        matches!(of_item(&settle, STORY)[..], [Step::Settle { .. }]),
+        "{settle:?}"
+    );
+    assert!(row.closed_at.is_some() && row.verdict.is_none(), "{row:?}");
+    assert!(starts(&again, Role::Implementer, 1), "{again:?}");
+    assert_eq!(l.runs(&l.story()).await?.len(), 2);
+    l.finish().await
+}
+
 /// A run of `item` by `role` with a clone and a capture folder of its own; ended, unless it is `open`.
 async fn left_behind(l: &Loop, item: &ItemRef, role: Role, open: bool) -> Res<RunId> {
     let run = new_run(item, role, 1);
@@ -813,7 +891,7 @@ async fn a_record_marked_but_not_ended_by_a_crash_is_finished_and_restarts_the_s
 }
 
 /// The steps of `steps` for the item `key`.
-fn of_item<'a>(steps: &'a [Step], key: &str) -> Vec<&'a Step> {
+pub fn of_item<'a>(steps: &'a [Step], key: &str) -> Vec<&'a Step> {
     steps
         .iter()
         .filter(|s| match s {

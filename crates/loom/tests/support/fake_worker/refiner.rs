@@ -36,13 +36,27 @@ fn write(work: &Path, rel: &str, text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The refiner's run.
-pub fn run(ctx: &mut Ctx) -> Result<(), String> {
+/// Runs `future` to its end.
+fn block_on(future: impl Future<Output = Result<(), String>>) -> Result<(), String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(refine(ctx))
+        .block_on(future)
+}
+
+/// The refiner's run.
+pub fn run(ctx: &mut Ctx) -> Result<(), String> {
+    block_on(refine(ctx))
+}
+
+/// Asks the decider `question`, as a worker of any role may.
+pub fn one_question(ctx: &Ctx, question: &str) -> Result<(), String> {
+    block_on(async {
+        let decider = Decider::connect(&ctx.args).await?;
+        decider.ask(&ask(AskKind::Question, question, None)).await?;
+        decider.close().await
+    })
 }
 
 async fn refine(ctx: &mut Ctx) -> Result<(), String> {

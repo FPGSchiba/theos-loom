@@ -18,9 +18,9 @@
 //! containers are removed before the first pass.
 
 use loom_core::kit::Role;
-use loom_core::run::{RawStreamStore, StopCause};
-use loom_run::WorkerClone;
+use loom_core::run::{RawStreamStore, RunId, StopCause};
 use loom_run::launcher::Launcher;
+use loom_run::{WorkerClone, fault_of};
 use loom_store::StoreError;
 use loom_store::runs::RunRow;
 
@@ -60,10 +60,14 @@ where
     /// The capture stays when a finish needs it (a passed run's, an escalated refiner's checkpoint);
     /// every other run is closed here.
     ///
+    /// When the run's session or an earlier capture of it could not be stopped, that is tried again
+    /// first, and nothing of the run is touched until it worked.
+    ///
     /// # Errors
     /// [`DriverError::Settle`] for a fault of Loom's, [`DriverError::Store`] when the database fails:
     /// nothing of the run is lost, and the next settle goes on.
     pub async fn settle(&self, row: &RunRow, plan: &RunPlan) -> Result<Settled, DriverError> {
+        self.stop_leftovers(row.id).await?;
         let captured = match self.captured(row, plan).await? {
             Some(captured) => Box::new(captured),
             None => match self.capture_afresh(row, plan).await? {
@@ -88,6 +92,20 @@ where
             self.discard(row.id, plan).await?;
         }
         Ok(report.map_or(Settled::Kept, Settled::Judged))
+    }
+
+    /// Removes what of `run` could not be stopped before: its session, or the container of a capture.
+    async fn stop_leftovers(&self, run: RunId) -> Result<(), DriverError> {
+        if self.is_stopped(run) {
+            return Ok(());
+        }
+        self.launcher
+            .abort(run)
+            .await
+            .map_err(|e| DriverError::Settle(fault_of::launch(&e)))?;
+        self.note_stopped(run);
+        tracing::info!(%run, "what was left running of the run is stopped now");
+        Ok(())
     }
 
     /// The capture of the run `row` of `plan`, opened again from its folder and its refs; `None` when

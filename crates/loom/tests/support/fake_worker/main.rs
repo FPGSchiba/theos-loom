@@ -121,6 +121,9 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         Role::Implementer => implementer::run(&mut ctx)?,
         Role::Slicer => slicer::run(&mut ctx)?,
     }
+    if let Some(question) = &ctx.script.asks {
+        refiner::one_question(&ctx, question)?;
+    }
     if !ctx.script.commit_files.is_empty() {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         let mut paths = Vec::new();
@@ -164,6 +167,13 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
         let work = std::env::current_dir().map_err(|e| e.to_string())?;
         hostile::arm(&work, traps)?;
         ctx.report.step("hostile");
+    }
+    if !ctx.script.last_lines.is_empty() {
+        ctx.report.write()?;
+        for line in &ctx.script.last_lines {
+            stream::line(line)?;
+        }
+        return Ok(ExitCode::from(1));
     }
     if fails_late {
         ctx.report.write()?;

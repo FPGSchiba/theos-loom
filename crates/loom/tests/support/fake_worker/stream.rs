@@ -33,7 +33,8 @@ pub fn out(text: &str) -> Result<(), String> {
         .map_err(|e| format!("stdout: {e}"))
 }
 
-fn line(value: &Value) -> Result<(), String> {
+/// A line of the transcript as the script has it.
+pub fn line(value: &Value) -> Result<(), String> {
     out(&format!("{value}\n"))
 }
 

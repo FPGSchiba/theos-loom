@@ -716,6 +716,87 @@ async fn an_implementer_that_loom_ended_is_captured_and_closed() -> Res<()> {
     rig.finish().await
 }
 
+/// The last lines of a run that the plan's limit ended, and of one that an outage of the API did.
+fn limited() -> serde_json::Value {
+    json!([{"type": "rate_limit_event", "rate_limit_info": {
+        "status": "rejected", "resetsAt": 1, "rateLimitType": "five_hour"
+    }}])
+}
+fn away() -> serde_json::Value {
+    json!([
+        {"type": "system", "subtype": "api_retry", "attempt": 10, "error_status": 529,
+         "error": "overloaded_error"},
+        {"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "away"},
+    ])
+}
+
+// The same for the ends that Loom itself gives a run, with and without a clone that can be captured.
+// AC: TU-05.4
+#[tokio::test]
+async fn an_implementer_that_a_limit_an_outage_or_a_stop_ended_keeps_its_cause() -> Res<()> {
+    for (end, detached) in [
+        ("limit", false),
+        ("limit", true),
+        ("outage", false),
+        ("outage", true),
+        ("stop", false),
+        ("stop", true),
+    ] {
+        let rig = Rig::new().await?;
+        let refiner = refined(&rig).await?;
+        push_refined(&rig, refiner.run).await?;
+        let plan = rig.world.plan(Role::Implementer, 1, vec![refiner.run]);
+        rig.script(&match end {
+            "limit" => json!({"skip": ["push", "pr"], "last_lines": limited()}),
+            "outage" => json!({"skip": ["push", "pr"], "last_lines": away()}),
+            _ => json!({"hang": true}),
+        })?;
+        let hanging = rig.world.file("script.json.hanging");
+        let stop = async {
+            while end == "stop" && !hanging.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            if end == "stop" {
+                rig.driver.stop();
+            }
+        };
+        let (ended, ()) = tokio::join!(rig.driver.run(plan.clone()), stop);
+        let ended = ended?;
+        let run = ended.run;
+        assert!(
+            match end {
+                "limit" => matches!(ended.cause, StopCause::RateLimited { .. }),
+                "outage" => matches!(&ended.cause, StopCause::Loom { fault, worked: true }
+                    if fault.place == Place::Claude),
+                _ => ended.cause == StopCause::Cancelled,
+            },
+            "{end}: {:?}",
+            ended.cause
+        );
+        if detached {
+            git(&clone_of(&rig, run), &["checkout", "-q", "--detach"])?;
+        }
+        let (row, _) = rig.recorded(run).await?;
+        assert!(row.closed_at.is_none(), "{end}");
+
+        let settled = rig.driver.settle(&row, &plan).await?;
+
+        let (row, _) = rig.recorded(run).await?;
+        assert_eq!(row.stop_cause, Some(ended.cause), "{end}");
+        assert!(row.closed_at.is_some() && row.verdict.is_none(), "{row:?}");
+        assert!(row.interrupted_at.is_none(), "{row:?}");
+        assert!(!clone_of(&rig, run).exists());
+        if detached {
+            assert!(matches!(settled, Settled::NoCheckpoint), "{settled:?}");
+        } else {
+            assert!(matches!(settled, Settled::Kept), "{settled:?}");
+        }
+        assert_eq!(row.head_commit.is_some(), !detached, "{end}");
+        rig.finish().await?;
+    }
+    Ok(())
+}
+
 // A run that needs nothing more is closed when it ends, and nothing of it stays; the clone of every
 // other one waits.
 // AC: TU-05.4
@@ -1391,9 +1472,13 @@ async fn a_run_whose_session_did_not_stop_keeps_its_permissions() -> Res<()> {
             std::fs::remove_file(&marker)?;
         }
         let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
-        let result = rig.run(plan).await?;
-        rig.discard(result.run).await?;
-        let closed = clone_of(&rig, result.run).join("closed");
+        let run = rig.driver.run(plan.clone()).await?.run;
+        if !stays {
+            let (row, _) = rig.recorded(run).await?;
+            rig.driver.settle(&row, &plan).await?;
+        }
+        rig.discard(run).await?;
+        let closed = clone_of(&rig, run).join("closed");
         let mode = std::fs::metadata(&closed)
             .ok()
             .map(|m| m.permissions().mode() & 0o777);
@@ -1406,6 +1491,41 @@ async fn a_run_whose_session_did_not_stop_keeps_its_permissions() -> Res<()> {
 
     assert_eq!(closed_after(true).await?, Some(0o000));
     assert_eq!(closed_after(false).await?, None, "a stopped run is removed");
+    rig.finish().await
+}
+
+// A stop that failed once is tried again by the settle. Until it works the clone is not captured, nor
+// is anything in it opened up: the session may still write there.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_session_that_did_not_stop_is_removed_before_its_run_is_captured() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&json!({"close_folder": "closed"}))?;
+    let marker = rig.world.file("session-stays");
+    std::fs::write(&marker, "")?;
+    let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+    let run = rig.driver.run(plan.clone()).await?.run;
+    let (row, _) = rig.recorded(run).await?;
+
+    for _ in 0..2 {
+        let fault = rig.driver.settle(&row, &plan).await;
+        assert!(
+            matches!(&fault, Err(DriverError::Settle(f))
+                if f.place == Place::Host && f.what.contains("does not go away")),
+            "{fault:?}"
+        );
+        assert!(clone_of(&rig, run).join("closed").exists());
+        assert!(!rig.world.data.join("captures").exists(), "nothing began");
+    }
+    std::fs::remove_file(&marker)?;
+    let settled = rig.driver.settle(&row, &plan).await?;
+
+    assert!(
+        matches!(&settled, Settled::Judged(r) if r.passed()),
+        "{settled:?}"
+    );
+    // Nothing runs any more, so also what the worker closed is opened up and goes.
+    assert!(!clone_of(&rig, run).exists());
     rig.finish().await
 }
 

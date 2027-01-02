@@ -6,12 +6,15 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use loom::reconciler::PollSource;
 use loom_core::decider::{
     ApprovalCall, BoxFuture, Decider, DeciderContext, DeciderError, IntakeVerdict, SlicingPr,
     SlicingVerdict,
 };
-use loom_core::kit::{AskDecider, DeciderReply};
-use loom_core::state::{ItemKind, ItemRef};
+use loom_core::kit::{AskDecider, DeciderReply, Role};
+use loom_core::reconcile::Step;
+use loom_core::state::{EpicState, ItemKind, ItemRef, StoryState, Target};
+use serde_json::json;
 
 use crate::sandbox::{
     BACKLOG, BACKLOG_FILE, BARE_EPIC, PROJECT, REVIEW, REVIEW_EPIC, Sandbox, WITH_STORY,
@@ -91,6 +94,86 @@ async fn two_bare_epics_with_one_prefix_are_sliced_into_stories_with_distinct_ke
         assert_eq!(prs(&sb, epic).await?.len(), 1, "{}", epic.key);
     }
     sb.finish().await
+}
+
+// Nobody finishes what an implementer or a slicer did when the decider sent a question of it to a
+// human: the run is captured, closed and never judged, its item is blocked, and nobody waits for it.
+// AC: TU-05.4, TU-05.6
+#[tokio::test]
+async fn an_implementer_or_slicer_whose_question_escalated_is_closed_and_blocks_its_item() -> Res<()>
+{
+    for role in [Role::Implementer, Role::Slicer] {
+        let decider = Arc::new(crate::Custom {
+            escalate: true,
+            ..crate::Custom::default()
+        });
+        let without = match role {
+            Role::Slicer => ONLY_THE_BARE_EPIC,
+            Role::Implementer | Role::Refiner => [BACKLOG_FILE, REVIEW, WITHOUT_STORIES],
+        };
+        let sb = Sandbox::deciding(&without, decider).await?;
+        sb.l.rig.script(&json!({"asks": "Is this right?"}))?;
+        let item = match role {
+            Role::Slicer => {
+                add_second_epic(&sb)?;
+                Sandbox::epic(BARE_EPIC, "sandbox")
+            }
+            Role::Implementer | Role::Refiner => {
+                let story = Sandbox::story(crate::sandbox::STORY, Some(crate::sandbox::EPIC));
+                let active = [EpicState::Intake, EpicState::Active].map(Target::Epic);
+                let epic = Sandbox::epic(crate::sandbox::EPIC, "sandbox");
+                sb.l.seed(&epic, &active).await?;
+                let refined = [
+                    StoryState::Queued,
+                    StoryState::Refining,
+                    StoryState::Refined,
+                ];
+                sb.l.seed(&story, &refined.map(Target::Story)).await?;
+                story
+            }
+        };
+        sb.drive_until("its run ended", async |s| {
+            Ok(s.l.runs(&item).await?.iter().any(|r| r.ended_at.is_some()))
+        })
+        .await?;
+        let run = sb.l.last_run(&item).await?;
+
+        let of_it = async |sb: &Sandbox| -> Res<Vec<Step>> {
+            let steps = sb.rec.pass(PollSource::Fresh).await?;
+            sb.rec.idle().await;
+            let of_it = crate::reconciler::of_item(&steps, &item.key);
+            Ok(of_it.into_iter().cloned().collect())
+        };
+        let settle = of_it(&sb).await?;
+        let row = sb.l.runs(&item).await?.remove(0);
+        let block = of_it(&sb).await?;
+
+        assert!(
+            matches!(settle.as_slice(), [Step::Settle { run: of, .. }] if *of == run),
+            "{role}: {settle:?}"
+        );
+        assert!(
+            matches!(block.as_slice(), [Step::Block { runs, .. }] if *runs == [run]),
+            "{role}: {block:?}"
+        );
+        assert_eq!(sb.l.state(&item).await?, "blocked", "{role}");
+        assert!(row.captured_at.is_some() && row.closed_at.is_some());
+        assert!(row.verdict.is_none(), "{row:?}");
+        assert_eq!(sb.l.runs(&item).await?.len(), 1, "{role}");
+        for what in ["runs", "captures"] {
+            let left = sb.l.rig.world.data.join(what).join(run.to_string());
+            assert!(!left.exists(), "{}", left.display());
+        }
+        if role == Role::Slicer {
+            let second = Sandbox::epic(SECOND, "sandbox");
+            sb.drive_until("the other epic's slicer", async |s| {
+                Ok(!s.l.runs(&second).await?.is_empty())
+            })
+            .await?;
+        }
+        sb.finish().await?;
+    }
+    Ok(())
 }
 
 // A backlog story is pushed while the slicing PR is open: it takes a key the slicing gave out.

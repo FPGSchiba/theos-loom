@@ -185,7 +185,7 @@ pub struct Driver<L, S> {
     capturing: Capturing,
     auth: RepoAuth,
     /// The runs whose session or capture could not be stopped: something may still write into their
-    /// folders. Another process needs no such list, as a server's start removes every container.
+    /// folders, until a settle has stopped it. Another process needs no such list, as a server's start removes every container.
     unstopped: Mutex<HashSet<RunId>>,
     /// Cancelled when the server stops: every run ends with it.
     stopping: CancellationToken,
@@ -439,6 +439,13 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(run);
+    }
+
+    fn note_stopped(&self, run: RunId) {
+        self.unstopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&run);
     }
 
     /// Whether nothing of the run may still write into its folders.
