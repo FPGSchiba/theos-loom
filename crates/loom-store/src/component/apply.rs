@@ -7,6 +7,7 @@ use sqlx::{Postgres, Transaction};
 use super::{ComponentStore, PauseChange, PauseRequest};
 use crate::StoreError;
 use crate::state::name_of;
+use crate::worker_text::Jsonb;
 
 const SEQ_CONSTRAINT: &str = "component_events_seq_key";
 const IDEMPOTENCY_CONSTRAINT: &str = "component_events_idempotency_key";
@@ -147,8 +148,8 @@ impl ComponentStore {
         .bind(&c.component)
         .bind(seq)
         .bind(kind)
-        .bind(Json(&cause))
-        .bind(Json(&status))
+        .bind(Jsonb(&cause))
+        .bind(Jsonb(&status))
         .bind(name_of(&request.actor)?)
         .bind(&request.idempotency_key)
         .execute(&mut *tx)
@@ -162,7 +163,7 @@ impl ComponentStore {
         )
         .bind(&c.project)
         .bind(&c.component)
-        .bind(Json(&status))
+        .bind(Jsonb(&status))
         .bind(seq)
         .execute(&mut *tx)
         .await?;

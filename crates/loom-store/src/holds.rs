@@ -11,6 +11,7 @@ use loom_core::reconcile::holds::{Hold, StepKind, gap};
 use sqlx::PgPool;
 
 use crate::StoreError;
+use crate::worker_text::text;
 
 /// When the next try of a failed step is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +102,7 @@ impl HoldStore {
         )
         .bind(fault.place.to_string())
         .bind(kind.as_str())
-        .bind(&fault.what)
+        .bind(text(&fault.what))
         .bind(now)
         .bind(at)
         .bind(known)

@@ -23,6 +23,7 @@ use loom_core::kit::{
 };
 use loom_core::run::{RunEvent, StopCause};
 use loom_core::state::{ItemKind, ItemRef};
+use loom_run::capture::LocalCapturer;
 use loom_run::prices::PriceBook;
 use serde_json::json;
 use support::stand_in::StandIn;
@@ -284,6 +285,66 @@ async fn a_capture_that_fails_after_a_failed_run_leaves_its_cause_alone() -> Res
     assert_eq!(result.cause, StopCause::Failed { exit_code: Some(1) });
     assert!(result.report.is_none() && result.head.is_none());
     assert!(rig.captured(result.run).await?.is_none());
+    rig.finish().await
+}
+
+/// A capturer whose command prints a NUL to its stderr and fails.
+fn refusing_capturer(dir: &std::path::Path) -> Res<LocalCapturer> {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("refuses");
+    let script = "#!/bin/sh\n{ printf no; head -c 1 /dev/zero; printf clone; } >&2\nexit 1\n";
+    std::fs::write(&program, script)?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    Ok(LocalCapturer::new(program))
+}
+
+// PostgreSQL stores no NUL. A worker that writes one, wherever it is kept or quoted, is settled in
+// one pass like any other, and not asked for again for ever.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_nul_from_a_worker_is_stored_with_its_run() -> Res<()> {
+    const STORED: &str = "\u{fffd}";
+    for (template, at, passes) in [("task-reviewer", "\0", true), ("\0", "now", false)] {
+        let rig = Rig::new().await?;
+        let refiner = refined(&rig).await?;
+        push_refined(&rig, refiner.run).await?;
+        let plan = rig.world.plan(Role::Implementer, 1, vec![refiner.run]);
+        let run = rig.driver.run(plan.clone()).await?.run;
+        let log = clone_of(&rig, run).join(".git/loom/dispatches.jsonl");
+        let line = json!({"role": "implementer", "template": template, "allowed": true, "at": at});
+        let whole = format!("{}{line}\n", std::fs::read_to_string(&log)?);
+        std::fs::write(&log, whole)?;
+        let (row, _) = rig.recorded(run).await?;
+
+        let settled = rig.driver.settle(&row, &plan).await?;
+
+        let (row, _) = rig.recorded(run).await?;
+        assert!(
+            matches!(&settled, Settled::Judged(r) if r.passed() == passes),
+            "{settled:?}"
+        );
+        let stored = if passes { row.build_log } else { row.verdict };
+        let stored = stored.ok_or("nothing is stored")?.to_string();
+        assert!(stored.contains(STORED), "{stored}");
+        rig.finish().await?;
+    }
+
+    let tmp = tempfile::tempdir()?;
+    let rig = Rig::capturing(
+        |c| c,
+        |gh| gh,
+        Arc::new(StandIn::default()),
+        Arc::new(refusing_capturer(tmp.path())?),
+        loom_run::capture::CaptureLimits::default(),
+    )
+    .await?;
+    let result = rig
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+    assert_eq!(result.cause, StopCause::Failed { exit_code: None });
+    let report = result.report.ok_or("no verdict")?;
+    let what = &report.failures[0].what;
+    assert!(what.contains(&format!("no{STORED}clone")), "{what}");
     rig.finish().await
 }
 

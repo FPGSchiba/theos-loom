@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 
 use super::{DeciderCall, RunStore};
 use crate::StoreError;
+use crate::worker_text::{Jsonb, text};
 
 type CallRow = (
     i32,
@@ -34,13 +35,13 @@ impl RunStore {
         )
         .bind(run.0)
         .bind(call.seq)
-        .bind(Json(&call.ask))
-        .bind(call.reply.as_ref().map(Json))
-        .bind(&call.error)
+        .bind(Jsonb(&call.ask))
+        .bind(call.reply.as_ref().map(Jsonb))
+        .bind(call.error.as_deref().map(text))
         .bind(&call.story)
         .bind(&call.document_sha256)
         .bind(&call.document)
-        .bind(&call.builder_check)
+        .bind(call.builder_check.as_deref().map(text))
         .bind(call.at)
         .bind(call.unanswered)
         .execute(&self.pool)

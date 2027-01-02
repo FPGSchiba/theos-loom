@@ -6,6 +6,7 @@ use sqlx::{Postgres, Transaction};
 use super::rows::{CURRENT_COLUMNS, CurrentRow, EVENT_COLUMNS, EventRow, name_of};
 use super::{MoveRequest, StateStore, StoredEvent};
 use crate::StoreError;
+use crate::worker_text::Jsonb;
 
 const SEQ_CONSTRAINT: &str = "state_events_seq_key";
 const IDEMPOTENCY_CONSTRAINT: &str = "state_events_idempotency_key";
@@ -114,7 +115,7 @@ impl Write<'_> {
         .bind(self.to.name())
         .bind(self.to.blocked_from_name())
         .bind(name_of(&self.request.actor)?)
-        .bind(sqlx::types::Json(&self.request.cause))
+        .bind(Jsonb(&self.request.cause))
         .bind(&self.request.idempotency_key)
         .fetch_one(&mut **tx)
         .await;

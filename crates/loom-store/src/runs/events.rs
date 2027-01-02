@@ -5,6 +5,7 @@ use sqlx::types::Json;
 
 use super::RunStore;
 use crate::StoreError;
+use crate::worker_text::Jsonb;
 
 impl RunStore {
     /// Records event number `seq` (from 1) of a run.
@@ -15,7 +16,7 @@ impl RunStore {
         sqlx::query("insert into run_events (run_id, seq, event) values ($1, $2, $3)")
             .bind(run.0)
             .bind(seq)
-            .bind(Json(event))
+            .bind(Jsonb(event))
             .execute(&self.pool)
             .await?;
         Ok(())

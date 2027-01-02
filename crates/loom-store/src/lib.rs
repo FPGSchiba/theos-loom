@@ -14,6 +14,7 @@ pub mod server_status;
 pub mod state;
 pub mod testing;
 pub mod verdicts;
+mod worker_text;
 
 pub use error::StoreError;
 pub use migrate::migrate;

@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use super::{RunInputs, RunStore};
 use crate::StoreError;
+use crate::worker_text::{Jsonb, text};
 
 /// A run to record when it starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,7 +227,7 @@ impl RunStore {
         .bind(&run.kit_version)
         .bind(&run.branch)
         .bind(&run.base_commit)
-        .bind(Json(&run.inputs))
+        .bind(Jsonb(&run.inputs))
         .fetch_one(&self.pool)
         .await?;
         Ok(started_at)
@@ -248,10 +249,10 @@ impl RunStore {
              image_id = $5, head_commit = $6, worked = $7 where id = $1 returning ended_at",
         )
         .bind(run.0)
-        .bind(Json(&end.stop_cause))
-        .bind(&end.verdict)
-        .bind(&end.cli_version)
-        .bind(&end.image_id)
+        .bind(Jsonb(&end.stop_cause))
+        .bind(end.verdict.as_ref().map(Jsonb))
+        .bind(end.cli_version.as_deref().map(text))
+        .bind(end.image_id.as_deref().map(text))
         .bind(&end.head_commit)
         .bind(end.worked)
         .fetch_optional(&self.pool)
@@ -267,7 +268,7 @@ impl RunStore {
     pub async fn set_verdict(&self, run: RunId, verdict: &Value) -> Result<(), StoreError> {
         sqlx::query("update runs set verdict = $2 where id = $1")
             .bind(run.0)
-            .bind(verdict)
+            .bind(Jsonb(verdict))
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -405,7 +406,7 @@ impl RunStore {
         )
         .bind(run.0)
         .bind(head)
-        .bind(build_log)
+        .bind(Jsonb(build_log))
         .execute(&self.pool)
         .await?;
         one(run, &stored)
@@ -427,8 +428,8 @@ impl RunStore {
             "update runs set stop_cause = $2, verdict = $3, closed_at = coalesce(closed_at, now()) \n             where id = $1",
         )
         .bind(run.0)
-        .bind(Json(cause))
-        .bind(verdict)
+        .bind(Jsonb(cause))
+        .bind(Jsonb(verdict))
         .execute(&self.pool)
         .await?;
         one(run, &stored)

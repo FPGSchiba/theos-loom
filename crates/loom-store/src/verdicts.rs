@@ -8,6 +8,7 @@ use sqlx::types::Json;
 use time::OffsetDateTime;
 
 use crate::StoreError;
+use crate::worker_text::Jsonb;
 
 /// A stored intake verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +83,7 @@ impl VerdictStore {
         .bind(key)
         .bind(content_hash)
         .bind(commit)
-        .bind(Json(verdict))
+        .bind(Jsonb(verdict))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -133,7 +134,7 @@ impl VerdictStore {
         )
         .bind(repo)
         .bind(to_db(number)?)
-        .bind(Json(verdict))
+        .bind(Jsonb(verdict))
         .execute(&self.pool)
         .await?;
         Ok(())
