@@ -54,6 +54,7 @@ fn counts(run: &RunFact) -> Option<bool> {
             }
         }),
         RunOutcome::Running
+        | RunOutcome::Unsettled
         | RunOutcome::Passed
         | RunOutcome::Failed { .. }
         | RunOutcome::Escalated => None,

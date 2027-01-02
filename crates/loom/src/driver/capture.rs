@@ -1,40 +1,40 @@
-//! The capture of a run, after its worker stopped (decision 0058, spec §10.2 and §10.3).
+//! The capture of a run, after its worker stopped (decision 0058, spec §10.2, §10.3 and §11.4).
 //!
 //! Once the worker's container has stopped, Loom never runs git in its clone or reads a file from
 //! it. [`Capturing::take`] makes the run reach Loom as data, in this order:
 //!
-//! 1. the capturer runs `loom kit capture` in a sandbox (a container in production) and Loom reads
+//! 1. the run's base commit, pinned in the repository's inspection repository before the worker
+//!    started, is fetched from GitHub when the pin is gone;
+//! 2. the capturer runs `loom kit capture` in a sandbox (a container in production) and Loom reads
 //!    the capture folder `<data_dir>/captures/<run id>/` as an untrusted file;
-//! 2. the bundle is fetched into the repository's inspection repository, which holds its prerequisite
-//!    (the base, pinned before the worker started), with fsck, and checked against the manifest.
+//! 3. the bundle is fetched into the inspection repository, with fsck, and checked against the
+//!    manifest.
 //!
 //! What this leaves is a [`Captured`]: the run's refs in the inspection repository and the
-//! capture folder, which the verdict and the finish step read and which `Driver::discard` removes
-//! together with the run's refs.
+//! capture folder, which the verdict and the finish step read. [`Capturing::reopen`] gives it again
+//! from those two, in any process; `Driver::discard` removes both.
 //!
-//! **Every failure fails the run** (ruling C-6, R-y): a capture that does not give Loom its data
-//! ends the run as failed with `capture: <what>`, and the run uses its retry, so that a story whose
-//! clone or host cannot be captured is blocked after its second run instead of run for ever. Where
-//! the fault lies is only told apart for the log: a [`Failure`] is the worker's (timeout,
-//! `loom kit capture` failed, invalid folder, bundle refused) or Loom's/the host's (a bad request,
-//! Podman, rootless missing, the disk, git, the inspection repository).
+//! **Only the worker's clone fails a run** (spec §11.4): `loom kit capture` failed or ran out of time
+//! in its started container, the folder is invalid, or the bundle is refused
+//! ([`Failure::Worker`]). Anything else is a fault of Loom's at a known place ([`Failure::Loom`]), and
+//! the capture is tried again.
 
-use std::path::Path;
-use std::str::FromStr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use loom_core::decider::BoxFuture;
+use loom_core::fault::{Fault, Place};
 use loom_core::run::RunId;
-use loom_gate::repo::RepoId;
 use loom_run::WorkerClone;
-use loom_run::capture::{CAPTURES, Capture, CaptureError, CaptureSpec, Capturer};
-use loom_run::check::CheckError;
+use loom_run::capture::{CAPTURES, Capture, CaptureError, CaptureSpec, Capturer, read};
 use loom_run::dispatch;
+use loom_store::runs::RunRow;
+use serde_json::{Value, json};
 
-use super::RunPlan;
+use super::{RunPlan, faults, inspection};
 use crate::backoff::Backoff;
 use crate::config::CaptureConfig;
-use crate::inspect::{InspectError, InspectRepo, RunRefs, base_ref};
+use crate::inspect::{InspectError, InspectRepo, RunRefs, base_ref, start_ref};
 use crate::step::Remote;
 
 /// [`Capturer`] as a trait object, so that the driver's type does not name the capturer
@@ -95,14 +95,14 @@ impl Capturing {
         &self.config
     }
 
-    /// Fetches the default branch as GitHub has it now into the run's inspection repository: the
-    /// mirror's is as old as the run's start, and a worker may have merged a newer one.
+    /// Fetches the default branch as GitHub has it now into the run's inspection repository: a worker
+    /// may have merged a newer one than it started from.
     pub(super) async fn fetch_base(
         &self,
         captured: &Captured,
         plan: &RunPlan,
         run: RunId,
-    ) -> Result<(), CheckError> {
+    ) -> Result<(), Fault> {
         let reference = base_ref(run);
         self.backoff
             .read("the default branch", || {
@@ -114,70 +114,151 @@ impl Capturing {
                 )
             })
             .await
-            .map_err(|e| CheckError::Git(e.to_string()))
+            .map_err(|e| faults::remote(&e, &plan.repo_slug))
     }
 
-    /// The tip of `branch` of the repository at `url`, asked of the remote itself (R-z).
-    pub(super) async fn tip(&self, url: &str, branch: &str) -> Result<Option<String>, CheckError> {
+    /// The tip of the plan's branch, asked of the remote itself (R-z).
+    pub(super) async fn tip(&self, plan: &RunPlan) -> Result<Option<String>, Fault> {
         self.backoff
             .read("the tip of the run's branch", || {
-                self.remote.tip(url, branch)
+                self.remote.tip(&plan.repo_url, &plan.branch)
             })
             .await
-            .map_err(|e| CheckError::Git(e.to_string()))
+            .map_err(|e| faults::remote(&e, &plan.repo_slug))
     }
 
-    /// Captures the clone `worker` of the run `run` of `plan`, whose base commit is `base`, and
-    /// fetches the capture into the repository's inspection repository. On a failure nothing is
-    /// left: the capture folder is removed (the bundle's own refs are removed by the fetch).
+    /// Captures `worker`, the clone of the run `row` of `plan`, and fetches the capture into the
+    /// repository's inspection repository. What an earlier capture of the run left goes first.
+    /// `remote` is where the run's repository is fetched from; `stopped` says whether everything that
+    /// could write into the capture folder has ended.
     pub(super) async fn take(
         &self,
         data_dir: &Path,
-        run: RunId,
+        row: &RunRow,
         plan: &RunPlan,
         worker: &WorkerClone,
-        base: &str,
+        remote: &Remote,
+        stopped: bool,
     ) -> Result<Captured, Failure> {
-        let out = data_dir.join(CAPTURES).join(run.to_string());
-        let taken = self.fetch(data_dir, run, plan, worker, base, &out).await;
-        if taken.is_err() {
-            remove_folder(&out, true, "capture folder").await;
+        let out = folder(data_dir, row.id);
+        match loom_run::remove_run_tree(&out, stopped).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                let what = format!("cannot remove what an earlier capture left: {e}");
+                return Err(Failure::loom(Fault::new(Place::Host, what)));
+            }
         }
-        taken
+        let of_inspect = |e: InspectError| of_inspect(&e, &plan.repo_slug);
+        let repo = self.repository(data_dir, plan).await.map_err(of_inspect)?;
+        repo.drop_capture(row.id).await.map_err(of_inspect)?;
+        ensure_base(&repo, row, plan, remote)
+            .await
+            .map_err(Failure::loom)?;
+        let spec = CaptureSpec {
+            run: row.id,
+            work: worker,
+            out,
+            base: row.base_commit.clone(),
+            branch: plan.branch.clone(),
+            limits: self.config.limits,
+        };
+        let capture = self
+            .capturer
+            .capture(&spec)
+            .await
+            .map_err(|e| of_capture(&e))?;
+        let refs = repo.fetch_bundle(&capture).await.map_err(of_inspect)?;
+        Ok(self.captured(repo, refs, capture))
     }
 
-    async fn fetch(
+    /// The capture of `row` as [`Capturing::take`] left it, opened again from its folder and its refs.
+    /// When the inspection repository was made again since, the bundle is fetched into it once more.
+    /// `None` when the folder is gone or damaged.
+    pub(super) async fn reopen(
         &self,
         data_dir: &Path,
-        run: RunId,
+        row: &RunRow,
         plan: &RunPlan,
-        worker: &WorkerClone,
-        base: &str,
-        out: &Path,
-    ) -> Result<Captured, Failure> {
-        let limits = self.config.limits;
-        let spec = CaptureSpec {
-            run,
-            work: worker,
-            out: out.to_owned(),
-            base: base.to_owned(),
-            branch: plan.branch.clone(),
-            limits,
+        remote: &Remote,
+    ) -> Result<Option<Captured>, Fault> {
+        let out = folder(data_dir, row.id);
+        let capture = match read(&out, row.id, &row.base_commit, &self.config.limits) {
+            Ok(capture) => capture,
+            Err(CaptureError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return Ok(None);
+            }
+            Err(error) => {
+                return match of_capture(&error) {
+                    Failure::Loom { fault, .. } => Err(fault),
+                    Failure::Worker(why) => Ok(damaged(row.id, &why)),
+                };
+            }
         };
-        let capture = self.capturer.capture(&spec).await.map_err(of_capture)?;
-        let repo = RepoId::from_str(&plan.repo_slug).map_err(|e| Failure::loom(e.to_string()))?;
-        let repo = InspectRepo::open(data_dir, &repo)
-            .await
-            .map_err(of_inspect)?
-            .with_limits(limits);
-        let refs = repo.fetch_bundle(&capture).await.map_err(of_inspect)?;
-        Ok(Captured {
+        let of = |e: InspectError| faults::inspect(&e, &plan.repo_slug);
+        let repo = self.repository(data_dir, plan).await.map_err(of)?;
+        if let Some(refs) = repo.refs_of(&capture.manifest).await.map_err(of)? {
+            return Ok(Some(self.captured(repo, refs, capture)));
+        }
+        tracing::warn!(run = %row.id, "the run's refs are gone; its capture is fetched again");
+        repo.drop_capture(row.id).await.map_err(of)?;
+        ensure_base(&repo, row, plan, remote).await?;
+        match repo.fetch_bundle(&capture).await {
+            Ok(refs) => Ok(Some(self.captured(repo, refs, capture))),
+            Err(InspectError::Bundle(why)) => Ok(damaged(row.id, &why)),
+            Err(other) => Err(of(other)),
+        }
+    }
+
+    /// The inspection repository of the plan's repository, under the server's caps.
+    async fn repository(
+        &self,
+        data_dir: &Path,
+        plan: &RunPlan,
+    ) -> Result<InspectRepo, InspectError> {
+        let repo = inspection(data_dir, &plan.repo_slug).await?;
+        Ok(repo.with_limits(self.config.limits))
+    }
+
+    fn captured(&self, repo: InspectRepo, refs: RunRefs, capture: Capture) -> Captured {
+        Captured {
             repo,
             refs,
             capture,
-            max_log_bytes: limits.max_log_bytes,
-        })
+            max_log_bytes: self.config.limits.max_log_bytes,
+        }
     }
+}
+
+/// The capture folder of `run`.
+pub(super) fn folder(data_dir: &Path, run: RunId) -> PathBuf {
+    data_dir.join(CAPTURES).join(run.to_string())
+}
+
+/// A capture that was fine and is not any more: the disk lost it.
+fn damaged(run: RunId, why: &str) -> Option<Captured> {
+    tracing::error!(%run, "the run's capture is damaged: {why}");
+    None
+}
+
+/// Fetches the run's base commit from `remote` unless it is still pinned in `repo`.
+async fn ensure_base(
+    repo: &InspectRepo,
+    row: &RunRow,
+    plan: &RunPlan,
+    remote: &Remote,
+) -> Result<(), Fault> {
+    let pinned = repo.has_start(row.id, &row.base_commit).await;
+    if pinned.map_err(|e| faults::inspect(&e, &plan.repo_slug))? {
+        return Ok(());
+    }
+    tracing::warn!(run = %row.id, "the run's base commit is not pinned any more; it is fetched");
+    remote
+        .fetch_commit(repo, &plan.repo_url, &row.base_commit, &start_ref(row.id))
+        .await
+        .map_err(|e| faults::remote(&e, &plan.repo_slug))
 }
 
 /// Removes a folder a worker could write to (`what` names it in the log); one that is not there is
@@ -224,55 +305,87 @@ impl Captured {
     /// # Errors
     /// What is wrong with the log, as text: not a regular file, over its cap, a bad line.
     pub fn dispatches(&self) -> Result<Vec<dispatch::Entry>, String> {
+        self.entries().map_err(|e| e.to_string())
+    }
+
+    fn entries(&self) -> Result<Vec<dispatch::Entry>, CaptureError> {
         let lines = self
             .capture
-            .log::<serde_json::Value>("dispatches.jsonl", self.max_log_bytes)
-            .map_err(|e| e.to_string())?;
-        dispatch::entries(lines).map_err(|e| e.to_string())
+            .log::<Value>("dispatches.jsonl", self.max_log_bytes)?;
+        dispatch::entries(lines).map_err(|e| CaptureError::Invalid(e.to_string()))
+    }
+
+    /// The subagent starts as they are stored with the run (a JSON array). A log that does not read is
+    /// the worker's: it has none, and the verdict says what is wrong with it.
+    pub(super) fn build_log(&self) -> Result<Value, Fault> {
+        match self.entries() {
+            Ok(entries) => serde_json::to_value(entries)
+                .map_err(|e| Fault::new(Place::Host, format!("the dispatch log: {e}"))),
+            Err(error) => match of_capture(&error) {
+                Failure::Worker(why) => {
+                    tracing::warn!("the run's dispatch log is not kept: {why}");
+                    Ok(json!([]))
+                }
+                Failure::Loom { fault, .. } => Err(fault),
+            },
+        }
     }
 }
 
-/// Why a run has no capture: what the run's verdict says (`capture: <what>`), and whose fault it
-/// is, for the log.
+/// Why a run has no capture.
 #[derive(Debug)]
-pub(super) struct Failure {
-    /// `capture: <what>`.
-    pub what: String,
-    /// Whether the fault is Loom's or the host's, not the worker's.
-    pub loom: bool,
+pub(super) enum Failure {
+    /// The worker's clone caused it: what the run's verdict says, `capture: <what>`.
+    Worker(String),
+    /// A fault of Loom's; nothing is known of the clone.
+    Loom {
+        fault: Fault,
+        /// A container of the run may still run, and write into its folders.
+        may_run: bool,
+    },
 }
 
 impl Failure {
-    fn worker(error: impl std::fmt::Display) -> Self {
-        Self {
-            what: format!("capture: {error}"),
-            loom: false,
-        }
-    }
-
-    fn loom(error: impl std::fmt::Display) -> Self {
-        Self {
-            what: format!("capture: {error}"),
-            loom: true,
+    fn loom(fault: Fault) -> Self {
+        Self::Loom {
+            fault,
+            may_run: false,
         }
     }
 }
 
-/// The worker's capture failures are those it can cause by what it leaves in its own clone.
-fn of_capture(error: CaptureError) -> Failure {
-    match error {
+/// The worker's capture failures are those it can cause by what it leaves in its own clone; every
+/// other is the host's.
+fn of_capture(error: &CaptureError) -> Failure {
+    let what = format!("capture: {error}");
+    let may_run = match error {
         CaptureError::Timeout(_) | CaptureError::Failed { .. } | CaptureError::Invalid(_) => {
-            Failure::worker(error)
+            return Failure::Worker(what);
         }
-        other => Failure::loom(other),
+        CaptureError::Spec(_) | CaptureError::NotRootless | CaptureError::Io { .. } => false,
+        CaptureError::WorkerRunning(_) => true,
+        #[cfg(target_os = "linux")]
+        CaptureError::Start(_) => false,
+        #[cfg(target_os = "linux")]
+        CaptureError::Podman(_) => true,
+    };
+    Failure::Loom {
+        fault: Fault::new(Place::Host, what),
+        may_run,
     }
 }
 
-/// A bundle Loom refuses is the worker's; every other error is of Loom's own repository.
-fn of_inspect(error: InspectError) -> Failure {
+/// A bundle Loom refuses is the worker's; every other error is of Loom's own repository of `repo`.
+fn of_inspect(error: &InspectError, repo: &str) -> Failure {
     match error {
-        InspectError::Bundle(_) => Failure::worker(error),
-        other => Failure::loom(other),
+        InspectError::Bundle(_) => Failure::Worker(format!("capture: {error}")),
+        InspectError::Git(_)
+        | InspectError::Auth(_)
+        | InspectError::Io { .. }
+        | InspectError::Config(_)
+        | InspectError::Refused(_)
+        | InspectError::Name(_)
+        | InspectError::HostGit { .. } => Failure::loom(faults::inspect(error, repo)),
     }
 }
 
@@ -282,8 +395,9 @@ mod tests {
 
     use super::*;
 
+    // AC: TU-05.4
     #[test]
-    fn the_worker_s_failures_and_loom_s_are_told_apart_for_the_log() {
+    fn only_what_the_worker_s_clone_caused_fails_the_run() {
         let worker = [
             CaptureError::Timeout(Duration::from_secs(1)),
             CaptureError::Failed {
@@ -294,24 +408,67 @@ mod tests {
         ];
         for error in worker {
             let text = error.to_string();
+            let got = of_capture(&error);
             assert!(
-                matches!(of_capture(error), Failure { what, loom: false } if what == format!("capture: {text}"))
+                matches!(&got, Failure::Worker(what) if *what == format!("capture: {text}")),
+                "{got:?}"
             );
         }
-        for error in [
-            CaptureError::Spec("x".into()),
-            CaptureError::NotRootless,
-            CaptureError::WorkerRunning(RunId::new()),
+        let refused = of_inspect(&InspectError::Bundle("bad".into()), "o/n");
+        assert!(
+            matches!(&refused, Failure::Worker(what) if what == "capture: the bundle is refused: bad"),
+            "{refused:?}"
+        );
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn every_other_failure_is_loom_s_at_its_place() {
+        let disk = CaptureError::Io {
+            what: "create",
+            path: "p".into(),
+            source: std::io::Error::other("disk"),
+        };
+        for (error, running) in [
+            (CaptureError::Spec("x".into()), false),
+            (CaptureError::NotRootless, false),
+            (disk, false),
+            (CaptureError::WorkerRunning(RunId::new()), true),
         ] {
-            assert!(matches!(of_capture(error), Failure { loom: true, .. }));
+            let text = error.to_string();
+            let got = of_capture(&error);
+            assert!(
+                matches!(&got, Failure::Loom { fault, may_run }
+                    if fault.place == Place::Host && fault.what.contains(&text) && *may_run == running),
+                "{got:?}"
+            );
         }
-        assert!(matches!(
-            of_inspect(InspectError::Bundle("bad".into())),
-            Failure { what, loom: false } if what == "capture: the bundle is refused: bad"
-        ));
-        assert!(matches!(
-            of_inspect(InspectError::Config("c".into())),
-            Failure { loom: true, .. }
-        ));
+        let broken = of_inspect(&InspectError::Config("c".into()), "o/n");
+        let repository = Place::Repository { repo: "o/n".into() };
+        assert!(
+            matches!(&broken, Failure::Loom { fault, may_run: false } if fault.place == repository),
+            "{broken:?}"
+        );
+    }
+
+    // A container that never started is gone; one that Podman could not remove may run.
+    // AC: TU-05.4
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn podman_s_failures_are_the_host_s_and_say_whether_the_container_may_run() {
+        use loom_run::podman::PodmanError;
+        let error = || PodmanError::TimedOut {
+            what: "podman".to_owned(),
+        };
+        for (got, running) in [
+            (of_capture(&CaptureError::Start(error())), false),
+            (of_capture(&CaptureError::Podman(error())), true),
+        ] {
+            assert!(
+                matches!(&got, Failure::Loom { fault, may_run }
+                    if fault.place == Place::Host && *may_run == running),
+                "{got:?}"
+            );
+        }
     }
 }

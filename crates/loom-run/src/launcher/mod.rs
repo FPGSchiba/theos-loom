@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::mpsc;
 
 use crate::config::Mount;
-use crate::worker_clone::{UnstartedClone, WorkerClone};
+use crate::worker_clone::UnstartedClone;
 
 pub use local::LocalLauncher;
 #[cfg(target_os = "linux")]
@@ -87,7 +87,7 @@ pub struct LaunchContext {
 
 /// Starts sessions.
 pub trait Launcher: Send + Sync {
-    /// Starts the session of one run; its clone becomes the session's [`WorkerClone`].
+    /// Starts the session of one run; its clone becomes the worker's ([`UnstartedClone::start`]).
     fn start(
         &self,
         ctx: LaunchContext,
@@ -118,9 +118,6 @@ pub trait Session: Send {
     fn take_events(&mut self) -> Option<mpsc::Receiver<RunEvent>> {
         None
     }
-
-    /// The run's clone, started: what the capture of the run takes once the session stopped.
-    fn worker_clone(&self) -> &WorkerClone;
 
     /// The image the session runs, when it has one.
     fn image_id(&self) -> Option<String>;

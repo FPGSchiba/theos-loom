@@ -543,3 +543,16 @@ fn an_approved_slicing_pr_of_an_epic_that_is_not_ready_is_not_merged() {
         );
     }
 }
+
+// AC: TU-05.4, TU-05.6
+#[test]
+fn a_slicer_that_is_not_settled_is_settled_before_anything_else() {
+    let e = epic("E")
+        .epic_at(EpicStatus::Slicing)
+        .run(1, Role::Slicer, 1, RunOutcome::Unsettled);
+    let want = Step::Settle {
+        item: e.item.clone(),
+        run: rid(1),
+    };
+    assert_eq!(steps(vec![e]), vec![want]);
+}

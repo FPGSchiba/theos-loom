@@ -19,6 +19,7 @@ fn item_of(step: &Step) -> (ItemKind, String) {
         | Step::MergeSlicing { epic, .. } => epic,
         Step::IntakeStory { story } => story,
         Step::StartRun { item, .. }
+        | Step::Settle { item, .. }
         | Step::Finish { item, .. }
         | Step::Retry { item, .. }
         | Step::Block { item, .. }

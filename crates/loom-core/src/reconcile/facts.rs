@@ -107,6 +107,9 @@ pub struct RunFact {
 pub enum RunOutcome {
     /// Running in this server.
     Running,
+    /// Ended, and Loom's work on it is not done: it is not captured, or not judged, or its work is
+    /// not kept yet (spec P05 §11.4). What it comes to is not known.
+    Unsettled,
     /// Ended, and Loom's verdict passed.
     Passed,
     /// Failed: counts against the step's attempts.

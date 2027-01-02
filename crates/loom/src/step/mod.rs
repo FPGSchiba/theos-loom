@@ -29,6 +29,7 @@ mod repos;
 mod retry;
 mod return_slicing;
 mod review_slicing;
+mod settle;
 mod slicing_fits;
 mod slicing_seen;
 mod start;
@@ -42,6 +43,7 @@ pub use driver_port::RunDriver;
 pub use error::StepError;
 pub use remote::Remote;
 pub use repos::{ComponentRepo, ComponentRepos, PlanningRepos};
+pub(crate) use settle::discard;
 
 /// Executes one step.
 ///
@@ -56,6 +58,7 @@ pub async fn execute(deps: &StepDeps, step: &Step) -> Result<(), StepError> {
             role,
             attempt,
         } => start::run(deps, item, *role, *attempt, None).await,
+        Step::Settle { item, run } => settle::run(deps, item, *run).await,
         Step::Finish { item, run } => finish::run(deps, item, *run).await,
         Step::Retry { item, role, failed } => retry::run(deps, item, *role, *failed).await,
         Step::Block { item, runs, note } => block::run(deps, item, runs, note).await,

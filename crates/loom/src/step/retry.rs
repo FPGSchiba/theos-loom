@@ -28,15 +28,7 @@ pub(super) async fn run(
     role: Role,
     failed: RunId,
 ) -> Result<(), StepError> {
-    let row = deps
-        .stores
-        .runs
-        .get(failed)
-        .await?
-        .ok_or_else(|| StepError::Run {
-            run: failed,
-            reason: "it has no record".to_owned(),
-        })?;
+    let row = deps.record(failed).await?;
     let clean = match role {
         Role::Refiner | Role::Implementer => story(deps, item, &row).await?,
         // The start of every slicer cleans up after the one before.

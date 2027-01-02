@@ -113,10 +113,6 @@ impl Session for LocalSession {
         Box::pin(self.children.stop())
     }
 
-    fn worker_clone(&self) -> &WorkerClone {
-        &self.work
-    }
-
     fn image_id(&self) -> Option<String> {
         None
     }

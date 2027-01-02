@@ -447,6 +447,10 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
     runs.end(escalated.id, &end(StopCause::Completed, Some(&passing())))
         .await?;
     runs.call(escalated.id, &escalation()).await?;
+    for run in [&passed, &failed, &escalated] {
+        runs.captured(run.id, "abc", &serde_json::json!([])).await?;
+    }
+    runs.close(limited.id).await?;
 
     let poll = env.poller.poll().await?;
     let running = HashSet::from([alive.id]);
@@ -485,12 +489,8 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
             ),
             (RunOutcome::Escalated, 1),
             (RunOutcome::Running, 1),
-            (
-                RunOutcome::NotCounted {
-                    why: NotCounted::Interrupted
-                },
-                1
-            ),
+            // An implementer a restart left: what it did is kept before the next one starts.
+            (RunOutcome::Unsettled, 1),
         ]
     );
     assert_eq!(got[0].role, Role::Refiner);
@@ -504,24 +504,28 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
     env.finish().await
 }
 
+// Every stage is stored, so the facts tell how far a run is, whichever process wrote it.
+// AC: TU-05.4
 #[tokio::test]
-async fn a_completed_run_without_a_verdict_was_not_judged_and_is_interrupted() -> TestResult {
+async fn a_completed_run_is_unsettled_until_it_is_captured_and_judged() -> TestResult {
     let env = Env::new().await?;
     let target = story("SH-5");
     env.walk(&target, &[StoryState::Queued]).await?;
     let run = new_run(&target, Role::Refiner, 1);
-    env.stores.runs.start(&run).await?;
-    env.stores
-        .runs
-        .end(run.id, &end(StopCause::Completed, None))
+    let runs = &env.stores.runs;
+    runs.start(&run).await?;
+    runs.end(run.id, &end(StopCause::Completed, None)).await?;
+    let outcome = async || -> Result<RunOutcome, TestError> {
+        Ok(item!(&env.facts().await?, "SH-5").runs[0].outcome.clone())
+    };
+    assert_eq!(outcome().await?, RunOutcome::Unsettled);
+    runs.captured(run.id, "abc", &serde_json::json!([])).await?;
+    assert_eq!(outcome().await?, RunOutcome::Unsettled);
+    runs.set_verdict(run.id, &serde_json::to_value(passing())?)
         .await?;
-    let facts = env.facts().await?;
-    assert_eq!(
-        item!(&facts, "SH-5").runs[0].outcome,
-        RunOutcome::NotCounted {
-            why: NotCounted::Interrupted
-        }
-    );
+    assert_eq!(outcome().await?, RunOutcome::Passed);
+    runs.close(run.id).await?;
+    assert_eq!(outcome().await?, RunOutcome::Passed);
     env.finish().await
 }
 
@@ -877,6 +881,8 @@ async fn a_run_interrupted_after_it_passed_is_uncounted_and_starts_again_with_it
         .runs
         .end(run.id, &end(StopCause::Completed, Some(&passing())))
         .await?;
+    let none = serde_json::json!([]);
+    env.stores.runs.captured(run.id, "abc", &none).await?;
     let facts = env.facts().await?;
     assert_eq!(item!(&facts, "SH-2").runs[0].outcome, RunOutcome::Passed);
 
@@ -904,7 +910,8 @@ async fn a_run_interrupted_after_it_passed_is_uncounted_and_starts_again_with_it
 }
 
 // A crash after the decider escalated: a person has to look, and a new run would only reach the same
-// escalation again (R-e). It is so before the recovery marked the record and after it.
+// escalation again (R-e). Its checkpoint is captured first, before the recovery marked the record and
+// after it.
 // AC: TU-05.4
 #[tokio::test]
 async fn an_escalated_run_that_a_restart_interrupted_stays_escalated() -> TestResult {
@@ -926,7 +933,7 @@ async fn an_escalated_run_that_a_restart_interrupted_stays_escalated() -> TestRe
     let left_open = env.facts_of(&poll, &HashSet::new()).await?;
     assert_eq!(
         item!(&left_open, "SH-2").runs[0].outcome,
-        RunOutcome::Escalated
+        RunOutcome::Unsettled
     );
 
     env.stores.runs.interrupt(run.id).await?;
@@ -937,6 +944,13 @@ async fn an_escalated_run_that_a_restart_interrupted_stays_escalated() -> TestRe
     let recovered = env.facts_of(&poll, &HashSet::new()).await?;
     assert_eq!(
         item!(&recovered, "SH-2").runs[0].outcome,
+        RunOutcome::Unsettled
+    );
+    let none = serde_json::json!([]);
+    env.stores.runs.captured(run.id, "abc", &none).await?;
+    let captured = env.facts_of(&poll, &HashSet::new()).await?;
+    assert_eq!(
+        item!(&captured, "SH-2").runs[0].outcome,
         RunOutcome::Escalated
     );
     env.finish().await

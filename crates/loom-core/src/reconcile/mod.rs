@@ -15,7 +15,7 @@ mod step;
 pub use facts::{
     Facts, ItemFacts, Mark, NotCounted, PrFact, PrState, RunFact, RunOutcome, SlicingMode,
 };
-pub use failure::outcome;
+pub use failure::{RunRecord, RunStage, outcome};
 pub use rules::{Later, SlicingHolder, Waiting};
 pub use step::Step;
 

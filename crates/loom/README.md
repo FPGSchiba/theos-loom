@@ -79,14 +79,24 @@ App is checked, and only then the database, the network and the containers are r
   `[capture]` sets `image` (the worker image by default; CI uses a pinned
   `buildpack-deps:trixie-scm` with the build's `loom` mounted, R-ad), `timeout_secs` (120),
   `max_bundle_bytes` (1 GiB), `max_log_bytes` (16 MiB each) and `max_document_bytes` (1 MiB).
-  Every capture failure fails the run (`capture: <what>`) and uses its retry (ruling C-6). After
+  A capture fails the run (`capture: <what>`, and uses its retry) only when the worker's clone
+  caused it; anything else is a fault of Loom's at a place, and the capture is made again. After
   the capture the run directory is removed (unless `keep_run_dirs`); the capture lives until the
-  run's finish step is done.
+  run is closed.
+- **The stages of a run** (spec P05 §11.4): started, ended, captured, judged, closed, each stored in the
+  run's record when it is done. `Driver::run` returns at the worker's end. The reconciler then asks
+  for `Step::Settle` (`driver/settle.rs`: capture and verdict), then for the finish, which closes the
+  run. Both can be repeated from any point, in any process: they need the record, the clone, the
+  capture folder and the inspection repository. A run the worker failed is closed at its end; so is a
+  refiner or slicer that Loom ended. An implementer that Loom ended is captured first. At a start
+  (`reconciler/recovery.rs`) open records are ended as interrupted, then everything is swept but the
+  data of the runs their items still need, then every other run is closed.
 - **The inspection repositories** (`inspect/`, spec §10.3): one bare repository of Loom's per
   GitHub repository, `<data_dir>/inspect/<owner>/<name>.git`, with fsck on and hooks, fsmonitor,
   attributes, filters and alternates off. A run's capture bundle is copied, fetched into
   `refs/runs/<run id>/{head,snapshot}` under a memory and time cap, and checked against its
-  manifest; host-side checks and pushes read only these refs. The verdict (`CapturedView`), the
+  manifest; its prerequisite, the run's base, is pinned as `refs/runs/<run id>/start` before the worker
+  starts; host-side checks and pushes read only these refs. The verdict (`CapturedView`), the
   refiner's and slicer's pushes (from this repository, limited by H4) and the slicer's commit
   (H11) all work here. Fetches into one repository hold
   its lock (`InspectRepo::lock`); a `gc` must hold it too.
@@ -113,10 +123,9 @@ App is checked, and only then the database, the network and the containers are r
   repo's calls use the planning token (`StepDeps::gh_for`), the component repositories' the
   workers' token.
   `driver/` runs one worker: it prepares the clone and the planning copy (its files and their
-  hashes go into the run record, TU-05.5), starts the run, records its events, stores the run's
-  end before its verdict, and discards the run directory on any error. What the verdict asks GitHub
-  is tried again for a moment; a completed run that still has no verdict was not judged, which
-  counts as interrupted. A restart marks open runs interrupted (recorded, not counted against the
+  hashes go into the run record, TU-05.5), starts the run, records its events and stores the run's
+  end. What the verdict asks GitHub is tried again for a moment; a run that still has no verdict is
+  judged on a later pass. A restart marks open runs interrupted (recorded, not counted against the
   item); after three such runs of a step in a row the next one waits an hour, then longer, up to a
   day (`loom_core::reconcile`, `row.rs`). A finish that fails in the same way for
   an hour blocks its item with the cause (`reconciler/patience.rs`).

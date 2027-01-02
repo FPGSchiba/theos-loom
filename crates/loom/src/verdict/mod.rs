@@ -124,7 +124,7 @@ async fn judged(
 ///
 /// # Errors
 ///
-/// As [`verdict`]; also [`CheckError::Git`] when the verdict's thread panics or is cancelled.
+/// As [`verdict`]; also [`CheckError::Io`] when the verdict's thread panics or is cancelled.
 pub async fn verdict_captured(
     role: Role,
     brief: Brief,
@@ -137,5 +137,8 @@ pub async fn verdict_captured(
         handle.block_on(verdict_on(role, &brief, &view, &rules, &evidence))
     })
     .await
-    .map_err(|e| CheckError::Git(format!("the verdict's thread failed: {e}")))?
+    .map_err(|e| CheckError::Io {
+        what: "the verdict's thread failed".to_owned(),
+        source: std::io::Error::other(e),
+    })?
 }

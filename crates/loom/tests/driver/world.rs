@@ -9,17 +9,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use loom::backoff::Backoff;
 use loom::config::CaptureConfig;
-use loom::driver::{Capturing, Driver, Placement, RunCapturer, RunPlan, Settings};
+use loom::driver::{
+    Captured, Capturing, Driver, DriverError, Placement, RunCapturer, RunPlan, Settings,
+};
 use loom::github::Gh;
 use loom::step::Remote;
-use loom_core::kit::Role;
-use loom_core::run::{RawStreamStore, RunId, StreamKind};
+use loom::verdict::Report;
+use loom_core::kit::{Brief, Role};
+use loom_core::run::{RawStreamStore, RunId, StopCause, StreamKind};
 use loom_core::state::{ItemKind, ItemRef};
-use loom_run::WorkerClone;
 use loom_run::caps::Caps;
 use loom_run::capture::{
     Capture, CaptureError, CaptureLimits, CaptureSpec, Capturer, LocalCapturer,
@@ -28,9 +31,9 @@ use loom_run::config::{KitRef, RunConfig};
 use loom_run::launcher::{
     self, Exec, LaunchContext, LaunchError, Launcher, LocalLauncher, Session,
 };
-use loom_store::PgRawStreamStore;
-use loom_store::runs::RunStore;
+use loom_store::runs::{RunRow, RunStore};
 use loom_store::testing::TestDb;
+use loom_store::{PgRawStreamStore, StoreError};
 use serde_json::{Value, json};
 
 use crate::support::stand_in::StandIn;
@@ -243,17 +246,40 @@ impl World {
     }
 }
 
-/// A capturer whose host cannot capture (Podman is not rootless): Loom's failure, never the
-/// worker's.
-pub struct Unrooted;
+/// The capturer of this build's `loom`, on a host that cannot capture for its first tries: Loom's
+/// failure, never the worker's. Each of those tries makes the capture folder before it fails, as a
+/// capture that is cut off does.
+pub struct Broken {
+    inner: LocalCapturer,
+    left: AtomicUsize,
+}
 
-impl Capturer for Unrooted {
-    fn capture(
-        &self,
-        _spec: &CaptureSpec<'_>,
-    ) -> impl Future<Output = Result<Capture, CaptureError>> + Send {
-        std::future::ready(Err(CaptureError::NotRootless))
+impl Broken {
+    /// Broken for the first `tries` captures.
+    pub fn for_tries(tries: usize) -> Self {
+        Self {
+            inner: local_capturer(),
+            left: AtomicUsize::new(tries),
+        }
     }
+}
+
+impl Capturer for Broken {
+    async fn capture(&self, spec: &CaptureSpec<'_>) -> Result<Capture, CaptureError> {
+        let one_less = |left: usize| left.checked_sub(1);
+        let order = Ordering::SeqCst;
+        if self.left.try_update(order, order, one_less).is_err() {
+            return Capturer::capture(&self.inner, spec).await;
+        }
+        fs::create_dir_all(&spec.out).expect("the capture folder");
+        fs::write(spec.out.join("run.bundle"), "half of a bundle").expect("a file");
+        Err(CaptureError::NotRootless)
+    }
+}
+
+/// `loom kit capture` of this build, as a process.
+pub fn local_capturer() -> LocalCapturer {
+    LocalCapturer::new(env!("CARGO_BIN_EXE_loom"))
 }
 
 /// The launcher of a rig: the local one, whose sessions say that they could not be stopped while
@@ -302,10 +328,6 @@ impl Session for RigSession {
         })
     }
 
-    fn worker_clone(&self) -> &WorkerClone {
-        self.inner.worker_clone()
-    }
-
     fn image_id(&self) -> Option<String> {
         self.inner.image_id()
     }
@@ -315,12 +337,34 @@ impl Session for RigSession {
     }
 }
 
+/// What a run came to once it is settled, as its record says.
+#[derive(Debug)]
+pub struct Ran {
+    pub run: RunId,
+    pub cause: StopCause,
+    pub report: Option<Report>,
+    pub escalated: bool,
+    pub head: Option<String>,
+    pub brief: Brief,
+}
+
+impl Ran {
+    /// Whether the run completed and its verdict found nothing undone.
+    pub fn passed(&self) -> bool {
+        self.report.as_ref().is_some_and(Report::passed)
+    }
+}
+
+/// The driver the tests run.
+pub type RigDriver = Driver<RigLauncher, PgRawStreamStore>;
+
 /// A driver on a throwaway database, with the files the fakes share.
 pub struct Rig {
     pub world: World,
     pub db: TestDb,
     pub runs: RunStore,
-    pub driver: Arc<Driver<RigLauncher, PgRawStreamStore>>,
+    pub driver: Arc<RigDriver>,
+    config: RunConfig,
 }
 
 impl Rig {
@@ -334,7 +378,7 @@ impl Rig {
         gh: impl FnOnce(Gh) -> Gh,
         decider: Arc<dyn loom_core::decider::Decider>,
     ) -> Res<Self> {
-        let capturer = Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom")));
+        let capturer = Arc::new(local_capturer());
         Self::capturing(config, gh, decider, capturer, CaptureLimits::default()).await
     }
 
@@ -355,6 +399,26 @@ impl Rig {
             world.data.display()
         ))?);
         fs::write(world.file("script.json"), "{}")?;
+        let driver = Self::driver_over(&world, &db, &run_config, gh, decider, capturer, limits);
+        Ok(Self {
+            world,
+            db,
+            runs,
+            driver,
+            config: run_config,
+        })
+    }
+
+    /// A driver over `world` and `db`: what a server makes when it starts.
+    fn driver_over(
+        world: &World,
+        db: &TestDb,
+        config: &RunConfig,
+        gh: impl FnOnce(Gh) -> Gh,
+        decider: Arc<dyn loom_core::decider::Decider>,
+        capturer: Arc<dyn RunCapturer>,
+        limits: CaptureLimits,
+    ) -> Arc<RigDriver> {
         let fake_gh = example("fake_gh");
         let state = world.file("gh-state.json");
         let launcher = LocalLauncher::new(example("fake_worker"))
@@ -385,12 +449,12 @@ impl Rig {
                 "FAKE_GH_LOG",
                 world.file("gh-calls.jsonl").display().to_string(),
             ));
-        let driver = Arc::new(
+        Arc::new(
             Driver::new(
-                run_config,
+                config.clone(),
                 launcher,
                 PgRawStreamStore::new(db.pool().clone()),
-                runs.clone(),
+                RunStore::new(db.pool().clone()),
                 decider,
                 Arc::new(gh),
                 Capturing::new(
@@ -409,13 +473,59 @@ impl Rig {
                 placement: Placement::Host,
                 max_document_bytes: loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES,
             }),
-        );
-        Ok(Self {
-            world,
-            db,
-            runs,
-            driver,
+        )
+    }
+
+    /// Puts another driver in the place of this one, over the same data directory and database, which
+    /// captures under `limits`: what a restart of Loom does. The old one's memory is gone.
+    pub fn restart(&mut self, limits: CaptureLimits) {
+        let capturer = Arc::new(local_capturer());
+        let (world, db, decider) = (&self.world, &self.db, Arc::new(StandIn::default()));
+        let config = &self.config;
+        self.driver = Self::driver_over(world, db, config, |gh| gh, decider, capturer, limits);
+    }
+
+    /// Runs `plan` to its worker's end and settles the run, as the loop's next pass does.
+    pub async fn run(&self, plan: RunPlan) -> Result<Ran, DriverError> {
+        let run = self.driver.run(plan.clone()).await?.run;
+        let gone = || StoreError::NoSuchRun { run };
+        let row = self.runs.get(run).await?.ok_or_else(gone)?;
+        if row.closed_at.is_none() {
+            self.driver.settle(&row, &plan).await?;
+        }
+        let row = self.runs.get(run).await?.ok_or_else(gone)?;
+        Ok(Ran {
+            run,
+            report: Report::stored(&row),
+            cause: row.stop_cause.ok_or_else(gone)?,
+            escalated: self.runs.escalated(run).await?,
+            head: row.head_commit,
+            brief: row.inputs.brief,
         })
+    }
+
+    /// The record of `run` and the plan it was made with.
+    pub async fn recorded(&self, run: RunId) -> Res<(RunRow, RunPlan)> {
+        let row = self.runs.get(run).await?.ok_or("the run has no record")?;
+        let plan = match row.role {
+            Role::Slicer => self.world.slicing_plan(),
+            Role::Refiner | Role::Implementer => self.world.plan(row.role, row.attempt, vec![]),
+        };
+        Ok((row, plan))
+    }
+
+    /// The capture of `run`, opened again.
+    pub async fn captured(&self, run: RunId) -> Res<Option<Captured>> {
+        let (row, plan) = self.recorded(run).await?;
+        Ok(self.driver.captured(&row, &plan).await?)
+    }
+
+    /// Loses the clone and the capture of `run`, as a disk does.
+    pub fn lose(&self, run: RunId) {
+        for what in ["runs", "captures"] {
+            // One of the two is not there.
+            let _ = fs::remove_dir_all(self.world.data.join(what).join(run.to_string()));
+        }
     }
 
     /// Tells the fake `claude` what to do in the next run.

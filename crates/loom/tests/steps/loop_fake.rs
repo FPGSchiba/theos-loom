@@ -412,32 +412,123 @@ async fn a_refiner_whose_capture_fails_twice_blocks_the_story_naming_both_runs()
     sb.finish().await
 }
 
-// Ruling C-6: a host that cannot capture is no endless loop: two failed runs block the story.
-// AC: TU-05.4
+// A host that cannot capture costs time: no retry, no second run, no blocked story.
+// AC: TU-05.4, TU-05.1
 #[tokio::test]
-async fn two_captures_that_fail_on_loom_s_side_block_the_story_naming_both_runs() -> Res<()> {
-    let sb = Sandbox::unrooted(&ONLY_THE_STORY).await?;
+async fn captures_that_fail_on_loom_s_side_cost_the_story_nothing() -> Res<()> {
+    let sb = Sandbox::broken_for(&ONLY_THE_STORY, 2).await?;
+    sb.drive_until("the refiner ended", async |s| {
+        Ok(runs_of(s, &story())
+            .await?
+            .iter()
+            .any(|r| r.ended_at.is_some()))
+    })
+    .await?;
+    for _ in 0..2 {
+        sb.drive(1).await?;
+        assert_eq!(sb.l.state(&story()).await?, "refining");
+    }
 
-    until_state(&sb, &story(), "blocked").await?;
-    sb.drive(3).await?;
+    until_state(&sb, &story(), "in-review").await?;
 
     let runs = runs_of(&sb, &story()).await?;
-    assert_eq!(runs.len(), 2, "one retry, no more: {runs:?}");
-    for r in &runs {
-        assert_eq!(r.stop_cause, Some(StopCause::Failed { exit_code: None }));
-        assert!(r.interrupted_at.is_none(), "{r:?}");
+    let shape: Vec<_> = runs.iter().map(|r| (r.role, r.attempt)).collect();
+    assert_eq!(shape, [(Role::Refiner, 1), (Role::Implementer, 1)]);
+    assert!(runs.iter().all(passed), "{runs:?}");
+    assert!(runs.iter().all(|r| r.closed_at.is_some()), "{runs:?}");
+    sb.finish().await
+}
+
+/// Nothing of `run` is left in the data directory.
+fn nothing_left(sb: &Sandbox, run: RunId) {
+    for what in ["runs", "captures"] {
+        let left = sb.l.rig.world.data.join(what).join(run.to_string());
+        assert!(!left.exists(), "{}", left.display());
     }
-    let Cause::Blocked { run, note } = sb.l.cause(&story()).await? else {
-        return Err("the story was not blocked".into());
-    };
-    assert_eq!(run, Some(runs[1].id));
-    for r in &runs {
-        assert!(note.contains(&r.id.to_string()), "{note}");
+}
+
+// Paid work is done once: GitHub is away when the implementer is judged, and the run waits for it,
+// over a restart too.
+// AC: TU-05.4, TU-05.1
+#[tokio::test]
+async fn an_implementer_is_judged_once_github_is_back_and_not_run_again() -> Res<()> {
+    for restart in [false, true] {
+        let mut sb = Sandbox::new(&ONLY_THE_STORY).await?;
+        until_state(&sb, &story(), "refined").await?;
+        sb.l.rig.fail_views(1000)?;
+        sb.drive(4).await?;
+        let runs = runs_of(&sb, &story()).await?;
+        assert_eq!(runs.len(), 2);
+        let run = runs[1].id;
+        assert!(runs[1].captured_at.is_some() && runs[1].verdict.is_none());
+        assert_eq!(sb.l.state(&story()).await?, "implementing");
+
+        if restart {
+            sb.restart().await?;
+            let capture = sb.l.rig.world.data.join("captures").join(run.to_string());
+            assert!(capture.join("run.bundle").is_file(), "the sweep kept it");
+        }
+        sb.l.rig.fail_views(0)?;
+        until_state(&sb, &story(), "in-review").await?;
+
+        let runs = runs_of(&sb, &story()).await?;
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs.iter().all(passed), "{runs:?}");
+        assert_eq!(sb.l.gh_calls_of("pr create")?.len(), 1);
+        nothing_left(&sb, run);
+        sb.finish().await?;
     }
-    // The note says what went wrong, not only that something did.
-    for r in &runs {
-        assert!(note.contains(&format!("run {}: capture: ", r.id)), "{note}");
-    }
+    Ok(())
+}
+
+// The same before the capture: the sweep keeps the clone.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_refiner_that_was_not_captured_before_a_restart_is_refined_without_another_run() -> Res<()>
+{
+    let mut sb = Sandbox::broken_for(&ONLY_THE_STORY, usize::MAX).await?;
+    sb.drive(4).await?;
+    let run = runs_of(&sb, &story()).await?[0].id;
+    assert_eq!(sb.l.state(&story()).await?, "refining");
+
+    sb.restart().await?;
+    assert!(sb.l.run_dir(run).join("work").is_dir(), "the sweep kept it");
+    until_state(&sb, &story(), "refined").await?;
+
+    let runs = runs_of(&sb, &story()).await?;
+    assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), [run]);
+    assert!(passed(&runs[0]) && runs[0].closed_at.is_some());
+    nothing_left(&sb, run);
+    sb.finish().await
+}
+
+// The crash comes between the capture and the verdict of a slicer: a second one would hand out other
+// keys for the same stories.
+// AC: TU-05.6, TU-05.4
+#[tokio::test]
+async fn a_slicer_s_verdict_that_a_restart_interrupts_gives_one_run_and_one_pull_request() -> Res<()>
+{
+    let mut sb = Sandbox::new(&ONLY_THE_BARE_EPIC).await?;
+    let epic = Sandbox::epic(BARE_EPIC, "sandbox");
+    sb.l.lose_verdicts(true).await?;
+    sb.drive_until("the slicer captured", async |s| {
+        Ok(runs_of(s, &epic)
+            .await?
+            .iter()
+            .any(|r| r.captured_at.is_some()))
+    })
+    .await?;
+    sb.l.lose_verdicts(false).await?;
+
+    sb.restart().await?;
+    until_state(&sb, &epic, "active").await?;
+
+    let runs = runs_of(&sb, &epic).await?;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(passed(&runs[0]));
+    assert_eq!(prs_of(&sb, &epic).await?.len(), 1);
+    assert_eq!(sb.l.gh_calls_of("pr create")?.len(), 1);
+    nothing_left(&sb, runs[0].id);
     sb.finish().await
 }
 
@@ -482,9 +573,10 @@ async fn an_implementer_that_fails_once_is_retried_in_a_new_clone_and_passes() -
     assert_ne!(open[0].number.to_string(), *failed_pr);
     // The branch was reset to the refined commit with a lease: the failed attempt's commit is
     // not in the story branch the retry pushed.
-    let failed_head = runs[1].head_commit.clone().ok_or("no head")?;
+    let gone = sb.gh_pr(failed_pr.parse()?)?;
+    let failed_head = gone["headRefOid"].as_str().ok_or("no head")?;
     let branch = format!("refs/heads/story/{STORY}");
-    let reachable = git(&sb.component, &["branch", "--contains", &failed_head]);
+    let reachable = git(&sb.component, &["branch", "--contains", failed_head]);
     assert!(
         reachable
             .as_deref()

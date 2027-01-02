@@ -1,11 +1,12 @@
 //! `finish`: Loom's work after a run that passed or escalated, by the run's role: push a refiner's
 //! branch (R-g), complete an implementer's pull request (R-n), open a slicer's pull request (R-o).
+//! Each ends by closing the run, and can be repeated from any point before that (spec P05 §11.4).
 
 use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 
-use super::{StepDeps, StepError, finish_implementer, finish_refiner, finish_slicer};
+use super::{StepDeps, StepError, finish_implementer, finish_refiner, finish_slicer, start};
 use crate::verdict::Report;
 
 /// Finishes `run` of `item`.
@@ -14,15 +15,7 @@ use crate::verdict::Report;
 /// [`StepError`] when the run has no record, or a push, a `gh` call or a store fails; nothing has
 /// moved then and the next pass asks again.
 pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(), StepError> {
-    let row = deps
-        .stores
-        .runs
-        .get(run)
-        .await?
-        .ok_or_else(|| StepError::Run {
-            run,
-            reason: "it has no record".to_owned(),
-        })?;
+    let row = deps.record(run).await?;
     let escalated = deps.stores.runs.escalated(run).await?;
     if !escalated && !Report::stored_passed(&row) {
         return Err(StepError::Run {
@@ -30,9 +23,10 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
             reason: "it neither passed nor escalated, so there is nothing to finish".to_owned(),
         });
     }
+    let plan = start::plan_of(deps, item, &row).await?;
     match row.role {
-        Role::Refiner => finish_refiner::run(deps, item, &row, escalated).await,
-        Role::Implementer => finish_implementer::run(deps, item, &row).await,
-        Role::Slicer => finish_slicer::run(deps, item, &row).await,
+        Role::Refiner => finish_refiner::run(deps, item, &row, &plan, escalated).await,
+        Role::Implementer => finish_implementer::run(deps, item, &row, &plan).await,
+        Role::Slicer => finish_slicer::run(deps, item, &row, &plan).await,
     }
 }

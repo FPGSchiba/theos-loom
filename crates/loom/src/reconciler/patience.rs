@@ -2,8 +2,8 @@
 //!
 //! A step that fails is asked for again on the next pass, which is right for a remote that is down
 //! and wrong for a cause that stays: without an end the item would sit in its working state for
-//! ever, and nobody would be told. The failures are counted in this server only: a restart loses
-//! the run's capture with them, and the run is then interrupted, which has its own bound.
+//! ever, and nobody would be told. The failures are counted in this server only: a restart starts the
+//! count again.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};

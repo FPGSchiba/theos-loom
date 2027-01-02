@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 use loom_core::fault::{Fault, Place};
 use loom_core::run::{CapKind, RawStreamStore, RunEvent, RunId, StopCause, StreamKind, TokenKind};
-use loom_run::WorkerClone;
 use loom_run::caps::Caps;
 use loom_run::config::{KitRef, RunSpec};
 use loom_run::launcher::{
@@ -938,10 +937,6 @@ impl Session for LosingSession {
 
     fn stop(&mut self) -> BoxFuture<'_, Result<(), LaunchError>> {
         self.0.stop()
-    }
-
-    fn worker_clone(&self) -> &WorkerClone {
-        self.0.worker_clone()
     }
 
     fn image_id(&self) -> Option<String> {

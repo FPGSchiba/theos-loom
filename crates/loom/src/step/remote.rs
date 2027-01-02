@@ -43,6 +43,12 @@ impl Remote {
         }
     }
 
+    /// A remote that Loom signs in to as `auth` says.
+    #[must_use]
+    pub fn signed_in(auth: GitAuth) -> Self {
+        Self { auth }
+    }
+
     /// Reads variables through `source` instead of the process environment (tests).
     #[must_use]
     pub fn with_env_source(
@@ -146,6 +152,23 @@ impl Remote {
         let _guard = repo.lock().await;
         self.fetch(repo, url, &format!("+refs/heads/{branch}:{reference}"))
             .await
+    }
+
+    /// Fetches the commit `sha` of `url` into `repo` as `reference`, a ref of Loom's own, with its fsck
+    /// and under its lock.
+    ///
+    /// # Errors
+    /// [`StepError`] when git fails or the remote does not give the commit.
+    pub async fn fetch_commit(
+        &self,
+        repo: &InspectRepo,
+        url: &str,
+        sha: &str,
+        reference: &str,
+    ) -> Result<(), StepError> {
+        guard(url)?;
+        let _guard = repo.lock().await;
+        self.fetch(repo, url, &format!("+{sha}:{reference}")).await
     }
 
     /// `git fetch <url> <what>` into `repo`: the objects, and the ref a refspec names.

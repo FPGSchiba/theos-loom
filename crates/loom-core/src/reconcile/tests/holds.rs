@@ -29,6 +29,13 @@ fn passed(key: &str) -> ItemFacts {
         .run(1, Role::Refiner, 1, RunOutcome::Passed)
 }
 
+/// A story whose refiner ended and was not judged yet: its settling is due.
+fn unsettled(key: &str) -> ItemFacts {
+    story(key, "E")
+        .story_at(StoryStatus::Refining)
+        .run(1, Role::Refiner, 1, RunOutcome::Unsettled)
+}
+
 /// A story whose pull request is open: reading its state is due.
 fn in_review(key: &str) -> ItemFacts {
     story(key, "E")
@@ -81,6 +88,7 @@ fn went(decision: &Decision) -> Vec<(&str, StepKind)> {
                 | Step::MergeSlicing { epic: item, .. }
                 | Step::IntakeStory { story: item }
                 | Step::StartRun { item, .. }
+                | Step::Settle { item, .. }
                 | Step::Finish { item, .. }
                 | Step::Retry { item, .. }
                 | Step::Block { item, .. }
@@ -425,4 +433,57 @@ fn an_item_is_held_back_once_by_a_hold() {
         )],
     ));
     assert_eq!(got.held.len(), 1);
+}
+
+// A host that cannot capture takes no new paid work, whoever would try another hold with it.
+// AC: TU-05.4
+#[test]
+fn while_captures_fail_on_the_host_no_run_starts() {
+    let items = vec![unsettled("S1"), queued("S2"), queued("S3")];
+    let holds = vec![
+        hold(Place::Host, StepKind::Settle, Some(1001)),
+        hold(repository("o/c"), StepKind::Start, Some(1000)),
+    ];
+    let waits = decide(&wide(items.clone(), holds));
+    assert_eq!(waits.steps, []);
+    assert_eq!(waits.tried, []);
+    let host: Vec<&str> = waits
+        .held
+        .iter()
+        .filter(|(place, _, _)| *place == Place::Host)
+        .map(|(_, _, key)| key.as_str())
+        .collect();
+    assert_eq!(host, ["S1", "S2", "S3"]);
+    assert_eq!(waits.over, []);
+
+    // Its own try is due: the one that settles goes, and only that.
+    let due = vec![hold(Place::Host, StepKind::Settle, Some(1000))];
+    let tried = decide(&wide(items, due));
+    assert_eq!(went(&tried), [("S1", StepKind::Settle)]);
+    assert_eq!(tried.tried, [(Place::Host, StepKind::Settle)]);
+}
+
+// Each needs the place the other is held at; were either to wait for the other, both would for ever.
+// AC: TU-05.4
+#[test]
+fn a_start_and_a_settle_that_hold_each_other_s_places_both_try_in_one_pass() {
+    let holds = vec![
+        hold(Place::Host, StepKind::Start, Some(1000)),
+        hold(repository("o/c"), StepKind::Settle, Some(1000)),
+    ];
+    for (first, second) in [
+        (unsettled("S1"), queued("S2")),
+        (queued("S1"), unsettled("S2")),
+    ] {
+        let got = decide(&wide(vec![first, second], holds.clone()));
+        assert_eq!(got.steps.len(), 2, "{:?}", got.steps);
+        assert_eq!(
+            got.tried,
+            [
+                (Place::Host, StepKind::Start),
+                (repository("o/c"), StepKind::Settle)
+            ]
+        );
+        assert_eq!(got.over, []);
+    }
 }

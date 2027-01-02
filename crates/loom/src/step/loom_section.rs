@@ -11,6 +11,7 @@ use loom_store::runs::RunRow;
 
 use super::pr_body::one_line;
 use super::{StepDeps, StepError};
+use crate::driver::RunPlan;
 
 /// The most decisions the section lists, and the most characters of each question and answer: the
 /// section must fit GitHub's limit on a body with the worker's own text; the run records have all.
@@ -22,6 +23,7 @@ pub(super) async fn build(
     deps: &StepDeps,
     item: &ItemRef,
     row: &RunRow,
+    plan: &RunPlan,
 ) -> Result<String, StepError> {
     let runs = deps.stores.runs.runs_of(&item.project, &item.key).await?;
     let mut out = format!("## Loom\n\n- Story: `{}`\n", item.key);
@@ -41,7 +43,7 @@ pub(super) async fn build(
     let _ = writeln!(
         out,
         "- Subagent dispatches (reported by the worker, not checked by Loom): {}",
-        dispatches(deps, row)
+        dispatches(deps, row, plan).await?
     );
     out.push_str("- Decisions made during the story:\n");
     let mut decisions = 0;
@@ -73,9 +75,10 @@ pub(super) async fn build(
 /// What the implementer dispatched, counted by template, from the capture's copy of the dispatch
 /// log (the worker's claim: the hook's log, copied out of its clone); a capture that is gone, or a
 /// log that is not usable, has none.
-fn dispatches(deps: &StepDeps, row: &RunRow) -> String {
-    let Some(Ok(entries)) = deps.driver.captured(row.id).map(|c| c.dispatches()) else {
-        return "not available".to_owned();
+async fn dispatches(deps: &StepDeps, row: &RunRow, plan: &RunPlan) -> Result<String, StepError> {
+    let captured = deps.driver.captured(row, plan).await?;
+    let Some(Ok(entries)) = captured.map(|c| c.dispatches()) else {
+        return Ok("not available".to_owned());
     };
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for entry in entries.iter().filter(|e| e.role == Role::Implementer) {
@@ -91,11 +94,11 @@ fn dispatches(deps: &StepDeps, row: &RunRow) -> String {
         }
     }
     if counts.is_empty() {
-        return "none".to_owned();
+        return Ok("none".to_owned());
     }
-    counts
+    Ok(counts
         .into_iter()
         .map(|(name, (allowed, denied))| format!("{name} {allowed} allowed, {denied} denied"))
         .collect::<Vec<_>>()
-        .join("; ")
+        .join("; "))
 }

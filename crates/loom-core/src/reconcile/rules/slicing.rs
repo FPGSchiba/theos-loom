@@ -37,7 +37,7 @@ pub(super) fn holder(items: &[&ItemFacts], epic: &ItemRef) -> Option<SlicingHold
 }
 
 /// The slicing of `e` that is out: its open pull request, its running slicer, a slicer that is about
-/// to be recorded, or one that passed and has no pull request yet.
+/// to be recorded, or one that ended and is not judged or has no pull request yet.
 fn is_out(e: &ItemFacts) -> Option<SlicingHolder> {
     let holds = |pr| {
         Some(SlicingHolder {
@@ -56,8 +56,13 @@ fn is_out(e: &ItemFacts) -> Option<SlicingHolder> {
     if e.status != Some(ItemStatus::Epic(EpicStatus::Slicing)) {
         return None;
     }
-    let to_finish = last.is_some_and(|r| {
-        r.outcome == RunOutcome::Passed && e.pr.as_ref().is_none_or(|pr| pr.run != r.id)
+    let to_finish = last.is_some_and(|r| match r.outcome {
+        RunOutcome::Unsettled => true,
+        RunOutcome::Passed => e.pr.as_ref().is_none_or(|pr| pr.run != r.id),
+        RunOutcome::Running
+        | RunOutcome::Failed { .. }
+        | RunOutcome::Escalated
+        | RunOutcome::NotCounted { .. } => false,
     });
     if e.in_flight || to_finish {
         holds(None)

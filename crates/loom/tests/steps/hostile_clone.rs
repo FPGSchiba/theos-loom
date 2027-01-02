@@ -232,7 +232,7 @@ async fn judged_and_clean(l: &Loop, traps: &Traps, run: RunId, role: &str) -> Re
             .is_some_and(|s| s.iter().any(|s| s == "hostile")),
         "the {role} left its clone hostile: {report}"
     );
-    let captured = l.rig.driver.captured(run).ok_or("the run is captured")?;
+    let captured = l.rig.captured(run).await?.ok_or("the run is captured")?;
     let logs = &captured.capture().manifest.logs;
     for (name, state) in [
         ("skills.jsonl", LogState::Absent),
@@ -269,8 +269,8 @@ async fn a_hostile_story(l: &Loop, traps: &Traps) -> Res<()> {
     judged_and_clean(l, traps, refiner, "refiner").await?;
     let head = l
         .rig
-        .driver
         .captured(refiner)
+        .await?
         .ok_or("no capture")?
         .refs()
         .head

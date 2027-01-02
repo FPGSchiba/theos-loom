@@ -282,9 +282,16 @@ impl RepoView for CapturedView {
     fn log_bytes(&self, name: &str) -> Result<Vec<u8>, CheckError> {
         self.capture
             .log_bytes(name, self.max_log_bytes)
-            .map_err(|e: CaptureError| CheckError::Log {
-                name: name.to_owned(),
-                reason: e.to_string(),
+            .map_err(|error| match error {
+                // The disk's, not the worker's.
+                CaptureError::Io { what, path, source } => CheckError::Io {
+                    what: format!("{what} {}", path.display()),
+                    source,
+                },
+                other => CheckError::Log {
+                    name: name.to_owned(),
+                    reason: other.to_string(),
+                },
             })
     }
 

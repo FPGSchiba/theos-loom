@@ -19,12 +19,12 @@ use loom::step::{
 use loom_core::decider::{BoxFuture, Decider};
 use loom_core::run::RunId;
 use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, StoryState, Target};
-use loom_run::capture::{CaptureLimits, LocalCapturer};
+use loom_run::capture::CaptureLimits;
 use loom_store::state::MoveRequest;
 use serde_json::{Value, json};
 
 use crate::support::stand_in::StandIn;
-use crate::world::{EPIC, MAIN, Res, Rig, STORY, Unrooted, example, git};
+use crate::world::{EPIC, MAIN, Res, Rig, STORY, example, git, local_capturer};
 
 /// The name of the token variable of the fake `gh` on the component repositories.
 const TOKEN_VAR: &str = "LOOM_TEST_GH_TOKEN_B12B";
@@ -96,7 +96,7 @@ impl Loop {
     /// A loop whose captures run under `limits`.
     pub async fn limited(limits: CaptureLimits) -> Res<Self> {
         let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
-        let capturer = Arc::new(LocalCapturer::new(env!("CARGO_BIN_EXE_loom")));
+        let capturer = Arc::new(local_capturer());
         let rig = Rig::capturing(|c| c, |gh| gh, Arc::clone(&decider), capturer, limits).await?;
         Self::over(rig, decider).await
     }
@@ -127,17 +127,30 @@ impl Loop {
         Self::over(rig, decider).await
     }
 
-    /// A loop whose decider is `decider` and whose host cannot capture a clone (ruling C-6).
-    pub async fn unrooted(decider: Arc<dyn Decider>) -> Res<Self> {
-        let rig = Rig::capturing(
-            |c| c,
-            |gh| gh,
-            Arc::clone(&decider),
-            Arc::new(Unrooted),
-            CaptureLimits::default(),
-        )
-        .await?;
-        Self::over(rig, decider).await
+    /// From now on no verdict can be stored, as when the server goes at that moment, or (`false`) it
+    /// can again.
+    pub async fn lose_verdicts(&self, lost: bool) -> Res<()> {
+        let sql: &[&str] = if lost {
+            &[
+                "create or replace function no_verdict() returns trigger language plpgsql as $$ \
+                 begin raise exception 'the server is gone'; end $$",
+                "create trigger no_verdict before update on runs for each row \
+                 when (new.verdict is distinct from old.verdict) execute function no_verdict()",
+            ]
+        } else {
+            &["drop trigger no_verdict on runs"]
+        };
+        for statement in sql {
+            sqlx::query(statement).execute(self.rig.db.pool()).await?;
+        }
+        Ok(())
+    }
+
+    /// Puts another driver in the place of this one, as a restart of Loom does, which captures under
+    /// `limits`.
+    pub fn restart(&mut self, limits: CaptureLimits) {
+        self.rig.restart(limits);
+        self.deps.driver = self.rig.driver.clone();
     }
 
     /// The steps' dependencies over `rig`; `decider` is the one the steps ask.

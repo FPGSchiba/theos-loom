@@ -6,7 +6,7 @@ use crate::decider::IntakeVerdict;
 use crate::fault::Place;
 use crate::kit::Role;
 use crate::reconcile::holds::StepKind;
-use crate::reconcile::{Mark, NotCounted, PrState, RunOutcome, Step, next_steps};
+use crate::reconcile::{Facts, Mark, NotCounted, PrState, RunOutcome, Step, next_steps};
 use crate::state::{Cause, StoryState, StoryStatus, StoryWork, Target};
 
 fn start(key: &str, role: Role, attempt: u8) -> Step {
@@ -532,4 +532,31 @@ fn a_backlog_story_changed_after_its_intake_is_taken_in_again() {
 #[test]
 fn a_story_of_an_epic_without_a_state_waits_for_its_epic() {
     assert_eq!(steps(vec![story("S1", "E")]), vec![]);
+}
+
+// Finished work is judged before anything else of the story happens, and it takes no slot and needs
+// no permission to start a run.
+// AC: TU-05.4
+#[test]
+fn a_run_that_is_not_settled_is_settled_and_nothing_else() {
+    for (status, role) in [
+        (StoryStatus::Refining, Role::Refiner),
+        (StoryStatus::Implementing, Role::Implementer),
+    ] {
+        let s = story("S1", "E")
+            .story_at(status)
+            .run(1, role, 1, failed("no"))
+            .run(2, role, 2, RunOutcome::Unsettled);
+        let want = vec![Step::Settle {
+            item: s.item.clone(),
+            run: rid(2),
+        }];
+        let no_slot = Facts {
+            running: 1,
+            ..facts(vec![s.clone()])
+        };
+        assert_eq!(next_steps(&no_slot), want, "{role}");
+        let paused = s.with(|i| i.mark = Mark::Paused);
+        assert_eq!(steps(vec![paused]), want, "{role}");
+    }
 }

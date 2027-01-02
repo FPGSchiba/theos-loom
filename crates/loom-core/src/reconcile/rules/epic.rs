@@ -120,6 +120,10 @@ fn slicing(pass: &mut Pass<'_, '_>, e: &ItemFacts) {
             attempt,
         })),
         Progress::Wait => {}
+        Progress::Settle(run) => pass.push(Step::Settle {
+            item: e.item.clone(),
+            run: run.id,
+        }),
         Progress::Limited => pass.wish(Wish::Limited),
         Progress::Resting(rest) => pass.wish(Wish::Rest(rest)),
         Progress::Passed(run) => slicing_pr(pass, e, run),

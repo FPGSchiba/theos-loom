@@ -159,7 +159,6 @@ impl PodmanLauncher {
         Ok(PodmanSession {
             podman: self.podman.clone(),
             run: ctx.run,
-            work: ctx.work,
             id,
             image,
             children: Children::new(),
@@ -380,7 +379,6 @@ async fn remove_labelled(
 struct PodmanSession {
     podman: Podman,
     run: RunId,
-    work: WorkerClone,
     id: String,
     image: String,
     children: Children,
@@ -449,10 +447,6 @@ impl Session for PodmanSession {
 
     fn take_events(&mut self) -> Option<mpsc::Receiver<RunEvent>> {
         self.events.take()
-    }
-
-    fn worker_clone(&self) -> &WorkerClone {
-        &self.work
     }
 
     fn image_id(&self) -> Option<String> {

@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use loom::poll::PlanningClone;
-use loom::step::{ComponentRepo, ComponentRepos, PlanningRepos, Remote, RoleCaps, StepError};
+use loom::reconciler::{PollSource, no_sweep};
+use loom::step::{
+    ComponentRepo, ComponentRepos, PlanningRepos, Remote, RoleCaps, StepError, execute,
+};
 use loom_core::kit::Role;
 use loom_core::reconcile::Step;
 use loom_core::run::RunId;
@@ -298,19 +301,39 @@ async fn a_slicing_branch_that_moved_during_its_removal_blocks_the_epic() -> Res
     l.finish().await
 }
 
+// Only a run whose clone and capture are both gone is done again, before its verdict or after it, and
+// that uses no retry.
+// AC: TU-05.4, TU-05.6
 #[tokio::test]
-async fn a_slicer_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res<()> {
-    let l = Loop::new().await?;
-    let run = sliced(&l).await?;
-    l.rig.driver.discard(run).await;
+async fn a_slicer_whose_clone_and_capture_are_gone_starts_again_with_its_attempt() -> Res<()> {
+    for judged in [false, true] {
+        let l = Loop::new().await?;
+        let (run, step_of) = if judged {
+            let run = sliced(&l).await?;
+            let item = l.epic();
+            (run, Step::Finish { item, run })
+        } else {
+            l.slicing().await?;
+            execute(&l.deps, &start(l.epic(), Role::Slicer, 1)).await?;
+            let (run, item) = (l.last_run(&l.epic()).await?, l.epic());
+            (run, Step::Settle { item, run })
+        };
+        l.rig.lose(run);
 
-    finished(&l, run).await?;
+        execute(&l.deps, &step_of).await?;
 
-    assert_eq!(l.state(&l.epic()).await?, "slicing");
-    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
-    assert!(row.interrupted_at.is_some());
-    assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Completed));
-    l.finish().await
+        assert_eq!(l.state(&l.epic()).await?, "slicing");
+        let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+        assert!(row.interrupted_at.is_some() && row.closed_at.is_some());
+        assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Completed));
+        let rec = crate::reconciler::reconciler(&l, l.deps.clone(), no_sweep()).await?;
+        let steps = rec.pass(PollSource::Fresh).await?;
+        rec.idle().await;
+        let again = start(l.epic(), Role::Slicer, 1);
+        assert!(steps.contains(&again), "{steps:?}");
+        l.finish().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -323,7 +346,7 @@ async fn an_escalated_refiner_whose_clone_is_lost_still_blocks_the_story() -> Re
     l.queued().await?;
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
     let run = l.last_run(&l.story()).await?;
-    l.rig.driver.discard(run).await;
+    l.rig.lose(run);
 
     step(
         &l,
@@ -349,16 +372,18 @@ async fn an_escalated_refiner_whose_clone_is_lost_still_blocks_the_story() -> Re
     l.finish().await
 }
 
-// An escalated refiner whose capture failed has no head to push: the escalation still blocks the
+// An escalated refiner whose own clone cannot be captured has no head to push: the escalation still blocks the
 // story (the finish is no error), naming the lost checkpoint.
 // AC: TU-05.4
 #[tokio::test]
 async fn an_escalated_refiner_that_could_not_be_captured_still_blocks_the_story() -> Res<()> {
-    let l = Loop::unrooted(Arc::new(Custom {
+    let l = Loop::with(Arc::new(Custom {
         escalate: true,
         ..Custom::default()
     }))
     .await?;
+    l.rig
+        .script(&json!({"break_clone_first": {"refiner": 1}}))?;
     l.queued().await?;
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
     let run = l.last_run(&l.story()).await?;
@@ -391,7 +416,7 @@ async fn the_loom_section_says_when_there_were_no_decisions_and_no_clone_to_read
     refined(&l).await?;
     l.rig.script(&json!({}))?;
     let run = implemented(&l).await?;
-    l.rig.driver.discard(run).await;
+    l.rig.lose(run);
 
     step(
         &l,
@@ -497,7 +522,7 @@ async fn the_loom_section_counts_the_dispatches_that_were_denied() -> Res<()> {
     refined(&l).await?;
     let run = implemented(&l).await?;
     // The count comes from the capture's copy of the log, not from the clone.
-    let captured = l.rig.driver.captured(run).ok_or("the run has no capture")?;
+    let captured = l.rig.captured(run).await?.ok_or("the run has no capture")?;
     let denied = loom_run::dispatch::Entry::now(
         Role::Implementer,
         loom_run::dispatch::Template::TaskReviewer,

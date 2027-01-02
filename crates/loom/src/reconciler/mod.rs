@@ -31,7 +31,7 @@ use crate::component_repo::slug_of;
 use crate::config::Config;
 use crate::facts::{FactsError, GatherInput, gather};
 use crate::poll::{Poll, PollError};
-use crate::step::{StepDeps, StepError, execute};
+use crate::step::{StepDeps, StepError, discard, execute};
 use flight::Flights;
 use patience::Patience;
 
@@ -166,8 +166,9 @@ impl Reconciler {
         self.flights.idle().await;
     }
 
-    /// Recovers from a restart: sweeps leftovers and closes the runs a restart left open as
-    /// interrupted. [`Reconciler::run`] does it before its first pass.
+    /// Recovers from a restart: ends the runs it left open as interrupted, sweeps leftovers but the
+    /// data of the runs that are still to be settled or finished, and closes every other run.
+    /// [`Reconciler::run`] does it before its first pass.
     ///
     /// # Errors
     /// [`ReconcilerError`] when the sweep or the records fail.
@@ -180,7 +181,7 @@ impl Reconciler {
     /// still going are cancelled, so that no worker goes on without anyone watching its caps.
     ///
     /// Do not call it again in the same process after a shutdown that timed out: the steps it
-    /// left would still be running, and its recovery would close their run records as interrupted.
+    /// left would still be running, and its recovery would end their run records as interrupted.
     ///
     /// # Errors
     /// [`ReconcilerError`] when the recovery fails. A failing pass is logged and tried again on
@@ -325,8 +326,7 @@ async fn finish_or_block(
     };
     execute(deps, &block).await?;
     patience.forget(*run);
-    deps.driver.discard(*run).await;
-    Ok(())
+    discard(deps, item, *run).await
 }
 
 /// The item a step is about.
@@ -337,6 +337,7 @@ fn item_of(step: &Step) -> &ItemRef {
         | Step::MergeSlicing { epic, .. } => epic,
         Step::IntakeStory { story } => story,
         Step::StartRun { item, .. }
+        | Step::Settle { item, .. }
         | Step::Finish { item, .. }
         | Step::Retry { item, .. }
         | Step::Block { item, .. }
@@ -378,6 +379,10 @@ mod tests {
                 role: Role::Refiner,
                 attempt: 1,
             },
+            Step::Settle {
+                item: item("a"),
+                run: RunId::new(),
+            },
             Step::Finish {
                 item: item("a"),
                 run: RunId::new(),
@@ -417,7 +422,7 @@ mod tests {
         assert_eq!(
             starting,
             [
-                false, false, true, false, true, false, false, false, false, false
+                false, false, true, false, false, true, false, false, false, false, false
             ]
         );
     }

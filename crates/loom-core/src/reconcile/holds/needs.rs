@@ -43,6 +43,7 @@ fn uses(step: &Step) -> Option<&'static [Use]> {
     match step {
         Step::IntakeEpic { .. } | Step::IntakeStory { .. } => Some(&[Use::Decider]),
         Step::StartRun { .. } | Step::Retry { .. } => Some(ALL),
+        Step::Settle { .. } => Some(&[Use::Host, Use::Repository]),
         Step::Finish { .. } | Step::MergeSlicing { .. } | Step::PollPr { .. } => {
             Some(&[Use::Repository])
         }
@@ -107,6 +108,7 @@ pub(in crate::reconcile) fn item_place(item: &ItemFacts) -> Place {
 mod tests {
     use super::*;
     use crate::kit::Role;
+    use crate::reconcile::holds::StepKind;
     use crate::reconcile::tests::{With, backlog, epic, places, repository, rid, story};
     use crate::state::{Cause, StoryState, Target};
 
@@ -182,6 +184,24 @@ mod tests {
             assert_eq!(
                 needs(&step, &item, &places()),
                 [Place::Decider, item_place(&item)]
+            );
+        }
+    }
+
+    // It captures in a container, and its verdict asks GitHub; it uses neither the account nor the
+    // decider, so a long rate limit does not hold finished work back.
+    // AC: TU-05.4
+    #[test]
+    fn a_settle_needs_the_host_and_its_repository() {
+        for (item, repo) in [(story("S1", "E"), "o/c"), (epic("E"), "o/planning")] {
+            let settle = Step::Settle {
+                item: item.item.clone(),
+                run: rid(1),
+            };
+            assert_eq!(settle.kind(), Some(StepKind::Settle));
+            assert_eq!(
+                needs(&settle, &item, &places()),
+                [Place::Host, repository(repo), item_place(&item)]
             );
         }
     }

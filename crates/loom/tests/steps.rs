@@ -136,8 +136,36 @@ impl Decider for Custom {
     }
 }
 
+/// Executes `step`. A run it started is settled too, as the next pass of the loop does before
+/// anything else of the item.
 async fn step(l: &Loop, step: Step) -> Result<(), StepError> {
-    execute(&l.deps, &step).await
+    execute(&l.deps, &step).await?;
+    match step {
+        Step::StartRun { item, .. } | Step::Retry { item, .. } => settled(l, item).await,
+        Step::IntakeEpic { .. }
+        | Step::IntakeStory { .. }
+        | Step::Settle { .. }
+        | Step::Finish { .. }
+        | Step::Block { .. }
+        | Step::ReviewSlicing { .. }
+        | Step::MergeSlicing { .. }
+        | Step::PollPr { .. }
+        | Step::Move { .. } => Ok(()),
+    }
+}
+
+/// Settles the latest run of `item`, unless it is closed or has its verdict.
+async fn settled(l: &Loop, item: ItemRef) -> Result<(), StepError> {
+    let runs = l.runs(&item).await;
+    let runs = runs.map_err(|e| StepError::Plan(e.to_string()))?;
+    let Some(run) = runs
+        .last()
+        .filter(|r| r.closed_at.is_none() && r.verdict.is_none())
+        .map(|r| r.id)
+    else {
+        return Ok(());
+    };
+    execute(&l.deps, &Step::Settle { item, run }).await
 }
 
 fn start(item: ItemRef, role: Role, attempt: u8) -> Step {
@@ -204,7 +232,7 @@ async fn a_refiner_run_is_pushed_after_its_verdict_and_the_story_is_refined() ->
     assert_eq!(tip(&l.rig.world.component, "story/SH-2"), head);
     assert!(!l.run_dir(run).exists(), "the clone is removed");
     assert!(
-        l.rig.driver.captured(run).is_none(),
+        l.rig.captured(run).await?.is_none(),
         "the capture is removed"
     );
     l.finish().await
@@ -283,7 +311,7 @@ async fn a_refiner_that_changed_more_than_its_documents_is_blocked_and_not_pushe
         "{note}"
     );
     assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
-    assert!(l.rig.driver.captured(run).is_none());
+    assert!(l.rig.captured(run).await?.is_none());
     l.finish().await
 }
 
@@ -515,7 +543,8 @@ async fn failed_implementer(l: &Loop) -> Res<(RunId, RunId)> {
 
 // AC: TU-05.4
 #[tokio::test]
-async fn an_implementer_loom_could_not_judge_keeps_its_pull_request_and_uses_no_retry() -> Res<()> {
+async fn an_implementer_loom_could_not_judge_is_judged_later_and_keeps_its_pull_request() -> Res<()>
+{
     let l = Loop::new().await?;
     refined(&l).await?;
     l.rig.fail_views(1000)?;
@@ -524,8 +553,10 @@ async fn an_implementer_loom_could_not_judge_keeps_its_pull_request_and_uses_no_
         matches!(unjudged, Err(StepError::Driver(_))),
         "{unjudged:?}"
     );
-    let runs = l.runs(&l.story()).await?;
-    assert_eq!(runs[1].stop_cause, Some(StopCause::Completed));
+    let run = l.last_run(&l.story()).await?;
+    let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+    assert_eq!(row.stop_cause, Some(StopCause::Completed));
+    assert!(row.verdict.is_none() && row.closed_at.is_none());
     l.rig.fail_views(0)?;
 
     let rec = Reconciler::new(
@@ -543,11 +574,52 @@ async fn an_implementer_loom_could_not_judge_keeps_its_pull_request_and_uses_no_
     let steps = rec.pass(PollSource::Fresh).await?;
     rec.idle().await;
 
-    assert!(
-        steps.contains(&start(l.story(), Role::Implementer, 1)),
-        "{steps:?}"
-    );
+    let settle = Step::Settle {
+        item: l.story(),
+        run,
+    };
+    assert!(steps.contains(&settle), "{steps:?}");
+    assert_eq!(l.runs(&l.story()).await?.len(), 2, "no second implementer");
     assert_eq!(l.gh_calls_of("pr close")?.len(), 0);
+    rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+    assert_eq!(l.state(&l.story()).await?, "in-review");
+    l.finish().await
+}
+
+// Its worker may still write into the clone, and a closed run has nothing to settle.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_that_has_not_ended_or_is_closed_is_not_settled() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    l.rig.script(&failing())?;
+    step(&l, start(l.story(), Role::Refiner, 1)).await?;
+    let run = l.last_run(&l.story()).await?;
+    let settle = |run| Step::Settle {
+        item: l.story(),
+        run,
+    };
+    let before = l.deps.stores.runs.get(run).await?;
+    assert!(before.as_ref().is_some_and(|r| r.closed_at.is_some()));
+
+    step(&l, settle(run)).await?;
+
+    assert_eq!(
+        l.deps.stores.runs.get(run).await?,
+        before,
+        "nothing changed"
+    );
+    let unknown = step(&l, settle(RunId::new())).await;
+    assert!(matches!(unknown, Err(StepError::Run { .. })), "{unknown:?}");
+    sqlx::query("update runs set ended_at = null, closed_at = null")
+        .execute(l.rig.db.pool())
+        .await?;
+    let open = step(&l, settle(run)).await;
+    assert!(
+        matches!(&open, Err(StepError::Run { reason, .. }) if reason.contains("not ended")),
+        "{open:?}"
+    );
     l.finish().await
 }
 
@@ -776,7 +848,7 @@ async fn a_refiner_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res
     l.queued().await?;
     step(&l, start(l.story(), Role::Refiner, 1)).await?;
     let run = l.last_run(&l.story()).await?;
-    l.rig.driver.discard(run).await;
+    l.rig.lose(run);
 
     step(
         &l,
@@ -794,7 +866,7 @@ async fn a_refiner_whose_clone_is_lost_is_interrupted_and_uses_no_retry() -> Res
     // Marked, not rewritten: the run's own end and verdict stay.
     assert!(row.interrupted_at.is_some());
     assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Completed));
-    assert!(row.verdict.is_some());
+    assert!(row.verdict.is_some() && row.closed_at.is_some());
     assert!(!has_branch(&l.rig.world.component, "story/SH-2"));
     l.finish().await
 }
@@ -820,7 +892,7 @@ async fn a_failing_push_leaves_the_story_where_it_is_and_the_next_try_pushes() -
     assert!(matches!(failed, Err(StepError::Git(_))), "{failed:?}");
     assert_eq!(l.state(&l.story()).await?, "refining");
     assert!(
-        l.rig.driver.captured(run).is_some(),
+        l.rig.captured(run).await?.is_some(),
         "the capture is kept for the retry"
     );
     assert_eq!(
@@ -1206,7 +1278,7 @@ async fn a_slicing_is_keyed_checked_committed_pushed_and_opened_as_a_pull_reques
         (PLANNING_SLUG, 42, run)
     );
     assert!(
-        l.rig.driver.captured(run).is_none(),
+        l.rig.captured(run).await?.is_none(),
         "the capture is removed"
     );
     l.finish().await
@@ -1509,10 +1581,22 @@ async fn a_slicing_that_changed_files_outside_the_epic_s_tickets_blocks_the_epic
     );
     assert!(!has_branch(&l.rig.world.planning_remote, "loom/slice-SH-1"));
     assert!(
-        l.rig.driver.captured(run).is_none(),
+        l.rig.captured(run).await?.is_none(),
         "the capture is removed"
     );
     l.finish().await
+}
+
+/// Runs the slicer and stores a passed verdict of it, whatever its own check would say.
+async fn taken_as_passed(l: &Loop) -> Res<RunId> {
+    l.lose_verdicts(true).await?;
+    let unjudged = step(l, start(l.epic(), Role::Slicer, 1)).await;
+    assert!(unjudged.is_err(), "its verdict is not stored");
+    l.lose_verdicts(false).await?;
+    let run = l.last_run(&l.epic()).await?;
+    let passed = json!({"failures": [], "notes": []});
+    l.deps.stores.runs.set_verdict(run, &passed).await?;
+    Ok(run)
 }
 
 #[tokio::test]
@@ -1524,14 +1608,9 @@ async fn a_slicing_whose_plan_check_fails_blocks_the_epic() -> Res<()> {
     let broken = format!("{EPIC_FOLDER}/tickets/story-broken.md");
     l.rig
         .script(&json!({"commit_files": {broken: "---\ntype: [\n---\n"}}))?;
-    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
-    l.deps
-        .stores
-        .runs
-        .set_verdict(result.run, &json!({"failures": [], "notes": []}))
-        .await?;
+    let run = taken_as_passed(&l).await?;
 
-    finished(&l, result.run).await?;
+    finished(&l, run).await?;
 
     assert_eq!(l.state(&l.epic()).await?, "blocked");
     let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {
@@ -1551,11 +1630,11 @@ async fn a_slicing_too_big_to_export_fails_its_check_and_blocks_its_finish() -> 
         max_bundle_bytes: 200_000,
         ..loom_run::capture::CaptureLimits::default()
     };
-    let l = Loop::limited(limits).await?;
+    let mut l = Loop::limited(limits).await?;
     l.slicing().await?;
     l.rig
         .script(&json!({"commit_files": {"big.txt": "a".repeat(1_000_000)}}))?;
-    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
+    let result = l.rig.run(l.rig.world.slicing_plan()).await?;
     let report = result.report.clone().ok_or("no verdict")?;
     assert!(
         report
@@ -1564,12 +1643,12 @@ async fn a_slicing_too_big_to_export_fails_its_check_and_blocks_its_finish() -> 
             .any(|f| f.what.contains("planning tree") && f.what.contains("too large")),
         "{report:?}"
     );
-    // Were the verdict passed, the finish refuses the export the same way.
-    l.deps
-        .stores
-        .runs
-        .set_verdict(result.run, &json!({"failures": [], "notes": []}))
-        .await?;
+    // One that passed under wider caps: after a restart with these, the finish refuses the export the
+    // same way.
+    l.restart(loom_run::capture::CaptureLimits::default());
+    let result = l.rig.run(l.rig.world.slicing_plan()).await?;
+    assert!(result.passed(), "{:?}", result.report);
+    l.restart(limits);
 
     finished(&l, result.run).await?;
 
@@ -1734,9 +1813,12 @@ async fn a_run_that_ended_before_a_restart_is_finished_like_any_other() -> Res<(
     // The run was made by the driver alone, as one of an earlier Loom process.
     let result = l
         .rig
-        .driver
         .run(l.rig.world.plan(Role::Refiner, 1, Vec::new()))
         .await?;
+    assert_eq!(
+        (&result.cause, result.escalated, result.brief.role),
+        (&StopCause::Completed, false, Role::Refiner)
+    );
     assert!(result.passed());
 
     step(
@@ -1753,7 +1835,6 @@ async fn a_run_that_ended_before_a_restart_is_finished_like_any_other() -> Res<(
         tip(&l.rig.world.component, "story/SH-2"),
         result.head.ok_or("no head")?
     );
-    l.rig.driver.discard(result.run).await;
     l.finish().await
 }
 
@@ -1761,7 +1842,7 @@ async fn a_run_that_ended_before_a_restart_is_finished_like_any_other() -> Res<(
 async fn a_slicing_that_ended_before_a_restart_is_finished_like_any_other() -> Res<()> {
     let l = Loop::new().await?;
     l.slicing().await?;
-    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
+    let result = l.rig.run(l.rig.world.slicing_plan()).await?;
     assert!(result.passed());
 
     finished(&l, result.run).await?;
@@ -1815,15 +1896,10 @@ async fn a_slicing_with_a_story_that_cannot_be_keyed_blocks_the_epic() -> Res<()
                  origin: manual\n---\n\n# By hand\n";
     let path = format!("{EPIC_FOLDER}/tickets/story-by-hand.md");
     l.rig.script(&json!({"commit_files": {path: story}}))?;
-    let result = l.rig.driver.run(l.rig.world.slicing_plan()).await?;
     // The slicer's own check sees it too: the finish is what this is about.
-    l.deps
-        .stores
-        .runs
-        .set_verdict(result.run, &json!({"failures": [], "notes": []}))
-        .await?;
+    let run = taken_as_passed(&l).await?;
 
-    finished(&l, result.run).await?;
+    finished(&l, run).await?;
 
     assert_eq!(l.state(&l.epic()).await?, "blocked");
     let Cause::Blocked { note, .. } = l.cause(&l.epic()).await? else {

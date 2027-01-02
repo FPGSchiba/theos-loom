@@ -49,11 +49,11 @@ service is a later phase): a sweep ends every run that is still going.
 The data dir keeps leftovers too: each run's directory under `<data_dir>/runs` (a full copy of
 the repository), dropped (`mirrors/*.dead-*`) and half-made (`mirrors/*.partial`) mirrors, and
 half-made kit checkouts (`kits/*/*.partial`). Only a live run's end removes them.
-`Workspace::sweep(&config)` removes them all on every platform, read-only kit files included,
-and keeps the mirrors and the finished kit versions; with `keep_run_dirs` set it keeps the run
-directories too. **The service calls it once at its start
+`Workspace::sweep(&config, &keep)` removes them all on every platform, read-only kit files included,
+and keeps the mirrors, the finished kit versions and the directories of the runs in `keep`, whose
+work is not captured yet; with `keep_run_dirs` set it keeps every run directory. **The service calls it once at its start
 too, after `PodmanLauncher::sweep()` (so no container still holds a run's files) and before any
-run**: it deletes the clones of runs that are still going.
+run**: it deletes the clones of runs that are still going and not in `keep`.
 
 ## The image contract
 
@@ -180,13 +180,15 @@ carries the repository, the pinned ref and the manifest's version (`kit_version`
 - The clone before and after its start (decision 0058, spec §10.7): `Workspace::prepare` returns
   an `UnstartedClone`, Loom's own; the setup before the start (P03's branch switch, the hook, the
   base commit) runs through `UnstartedClone::git`. A launcher calls `start()`, which leaves a
-  `WorkerClone`: no path, no `Deref`, no git outside this crate (compile-fail doc tests); the
-  session hands it on (`Session::worker_clone`) for the capture.
+  `WorkerClone`: no path, no `Deref`, no git outside this crate (compile-fail doc tests). For the
+  capture `WorkerClone::ended` finds it again by the run's id, in any process.
 - `capture`: `PodmanCapturer` (Linux) runs `loom kit capture` on a `WorkerClone` in a container
   with no network, environment or capability, a read-only root, process, memory and file caps,
   and only `/work` and `/out` mounted (`nosuid,nodev,noexec`); `LocalCapturer` runs the same
   command as a process. `capture::read` reads the capture folder as untrusted: its total size
-  first, then every file through `openat2` without following a link. The capture tests run both capturers
+  first, then every file through `openat2` without following a link. `CaptureError` says whose fault a
+  failure is: the worker's clone causes `Timeout`, `Failed` and `Invalid`, everything else is Loom's (a
+  container that never started is `Start`), and the capture can be made again. The capture tests run both capturers
   (`crates/loom/tests/capture.rs`; Podman with the pinned image of
   `crates/loom/tests/support/capture_image.rs`); the hostile-clone test
   (`crates/loom/tests/steps/hostile_clone.rs`) proves end to end that nothing of a worker's clone

@@ -27,6 +27,14 @@ pub enum Step {
         /// The run's attempt.
         attempt: u8,
     },
+    /// What is missing between the end of a run and its verdict (spec P05 §11.4): capture its clone
+    /// and judge it. Also of a run that Loom ended, when its work is to be kept.
+    Settle {
+        /// The item.
+        item: ItemRef,
+        /// The run.
+        run: RunId,
+    },
     /// Loom's work after a run that passed or escalated: push a refiner's branch (R-g) and move
     /// the story to `refined`, or, when it escalated, push it as the checkpoint and move the story
     /// to `blocked`; the PR body and `in-review` for an implementer (R-n); open the slicing PR for
@@ -97,6 +105,7 @@ impl Step {
         match self {
             Self::IntakeEpic { .. } | Self::IntakeStory { .. } => Some(StepKind::Intake),
             Self::StartRun { .. } | Self::Retry { .. } => Some(StepKind::Start),
+            Self::Settle { .. } => Some(StepKind::Settle),
             Self::Finish { .. } => Some(StepKind::Finish),
             Self::ReviewSlicing { .. } | Self::MergeSlicing { .. } => Some(StepKind::SlicingPr),
             Self::PollPr { .. } => Some(StepKind::PrState),

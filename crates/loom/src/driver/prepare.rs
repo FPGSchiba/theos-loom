@@ -15,7 +15,6 @@ use loom_core::fault::{Fault, Place};
 use loom_core::kit::{Brief, Role};
 use loom_core::run::RunId;
 use loom_core::state::ItemKind;
-use loom_run::WorkerClone;
 use loom_run::clone_hooks::install_commit_msg;
 use loom_run::config::RunConfig;
 use loom_run::fault_of;
@@ -77,12 +76,8 @@ fn at_place<E: Display>(place: Place, what: &'static str) -> impl FnOnce(E) -> P
 pub(super) struct State {
     /// The run's directory.
     pub run_dir: Option<PathBuf>,
-    /// The clone's handle once its worker started: all the capturer gets of it.
-    pub worker: Option<WorkerClone>,
-    /// The commit the run started from, the capture's prerequisite.
-    pub base: Option<String>,
-    /// The brief the run got.
-    pub brief: Option<Brief>,
+    /// The run has its record: whatever comes now is an end to store.
+    pub recorded: bool,
     /// The socket server's cancellation and task.
     pub serve: Option<(CancellationToken, JoinHandle<()>)>,
     /// Why the preparation failed.
@@ -159,7 +154,6 @@ impl Shared {
         let layout = Layout::new(self.settings.placement, &dir, ctx.workspace.path());
         self.note(|s| s.run_dir = Some(dir.clone()));
         let (brief, mut inputs) = self.assemble(&ctx, &layout).await?;
-        self.note(|s| s.brief = Some(brief.clone()));
         if self.plan.role != Role::Slicer {
             install_commit_msg(&ctx.workspace, &self.plan.item.key, run)
                 .await
@@ -170,7 +164,6 @@ impl Shared {
             .git(&["rev-parse", "HEAD"])
             .await
             .map_err(at("cannot read the clone's HEAD"))?;
-        self.note(|s| s.base = Some(base_commit.clone()));
         self.pin(run, &base_commit).await?;
         let kit = Kit::prepare(&self.config, &self.plan.kit, &self.kit_auth)
             .await
@@ -207,6 +200,7 @@ impl Shared {
             })
             .await
             .map_err(record("cannot record the run"))?;
+        self.note(|s| s.recorded = true);
         let _ = self.recorded.send(Recorded::Yes);
         let mut launch = ctx;
         launch
@@ -350,12 +344,7 @@ impl<L: Launcher + 'static> Launcher for PrepLauncher<L> {
     async fn start(&self, ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
         let run = ctx.run;
         match self.shared.prepare(ctx).await {
-            Ok(launch) => {
-                let session = self.inner.start(launch).await?;
-                let worker = session.worker_clone().clone();
-                self.shared.note(|s| s.worker = Some(worker));
-                Ok(session)
-            }
+            Ok(launch) => self.inner.start(launch).await,
             Err(error) => {
                 self.shared.fail(&error, run);
                 Err(match error {

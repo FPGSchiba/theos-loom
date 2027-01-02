@@ -15,16 +15,18 @@ use std::time::Duration;
 
 use loom::facts::Stores;
 use loom::poll::{PollConfig, Poller, clone_path};
-use loom::reconciler::{PollSource, Reconciler, ReconcilerConfig, no_sweep};
+use loom::reconciler::{PollSource, Reconciler, ReconcilerConfig, no_sweep, workspace_sweep};
 use loom::step::{Identity, PlanningRepos, Remote, RoleCaps, StepDeps, StepSettings};
 use loom_core::decider::Decider;
 use loom_core::state::{ItemKind, ItemRef};
+use loom_run::capture::CaptureLimits;
+use loom_run::config::RunConfig;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::loop_world::{Loop, fake_ghs};
 use crate::support::stand_in::StandIn;
-use crate::world::{MAIN, Res, Rig, Unrooted, example, git};
+use crate::world::{Broken, MAIN, Res, Rig, example, git};
 
 /// The project of the sandbox planning repo.
 pub const PROJECT: &str = "sandbox";
@@ -128,15 +130,15 @@ impl Sandbox {
         Self::over(without, rig, decider).await
     }
 
-    /// The sandbox with a capturer that cannot capture (Loom's side, ruling C-6).
-    pub async fn unrooted(without: &[&str]) -> Res<Self> {
+    /// The sandbox on a host that cannot capture for its first `tries` captures.
+    pub async fn broken_for(without: &[&str], tries: usize) -> Res<Self> {
         let decider: Arc<dyn Decider> = Arc::new(StandIn::default());
         let rig = Rig::capturing(
             |c| c,
             |gh| gh,
             Arc::clone(&decider),
-            Arc::new(Unrooted),
-            loom_run::capture::CaptureLimits::default(),
+            Arc::new(Broken::for_tries(tries)),
+            CaptureLimits::default(),
         )
         .await?;
         Self::over(without, rig, decider).await
@@ -232,6 +234,22 @@ impl Sandbox {
             rec,
             component,
         })
+    }
+
+    /// Restarts Loom: another driver and another reconciler over the same data directory and database,
+    /// which recovers as the server does before its first pass.
+    pub async fn restart(&mut self) -> Res<()> {
+        self.l.restart(CaptureLimits::default());
+        let run = RunConfig::from_toml(&format!(
+            "data_dir = '{}'\nimage = 'i'\nproxy_image = 'p'\n",
+            self.l.rig.world.data.display()
+        ))?;
+        let (deps, pool) = (self.l.deps.clone(), self.l.rig.db.pool());
+        let config = config(Duration::from_secs(3600));
+        let rec = Reconciler::new(deps, pool, config, workspace_sweep(run)).await?;
+        rec.recover().await?;
+        self.rec = Arc::new(rec);
+        Ok(())
     }
 
     /// Passes of the reconciler, each after the steps of the one before have ended, until

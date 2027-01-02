@@ -68,6 +68,10 @@ fn a_slicing_holds_the_others_back_until_its_pr_is_merged_or_closed() {
                 None,
             ),
             (slicing(key).with(|i| i.in_flight = true), None),
+            (
+                slicing(key).run(1, Role::Slicer, 1, RunOutcome::Unsettled),
+                None,
+            ),
             (passed(slicing(key)), None),
             (passed(slicing(key)).pr(5, 1, PrState::Open, None), Some(5)),
             (open(slicing(key)), Some(5)),
@@ -94,6 +98,9 @@ fn a_slicing_that_is_over_holds_nobody_back() {
             passed(epic(key).epic_at(BLOCKED)).pr(5, 1, PrState::Closed, APPROVED),
             // Refused before a PR was made, or failed: nothing of it is out.
             passed(epic(key).epic_at(BLOCKED)),
+            epic(key)
+                .epic_at(BLOCKED)
+                .run(1, Role::Slicer, 1, RunOutcome::Unsettled),
             slicing(key)
                 .run(1, Role::Slicer, 1, failed("exit 1"))
                 .with(|i| i.mark = Mark::Paused),

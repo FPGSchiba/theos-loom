@@ -45,6 +45,10 @@ fn working(pass: &mut Pass<'_, '_>, s: &ItemFacts, role: Role) {
             pass.wish(Wish::Start(start(s, role, attempt)));
         }
         Progress::Wait => {}
+        Progress::Settle(run) => pass.push(Step::Settle {
+            item: s.item.clone(),
+            run: run.id,
+        }),
         Progress::Limited => pass.wish(Wish::Limited),
         Progress::Resting(rest) => pass.wish(Wish::Rest(rest)),
         Progress::Passed(run) => pass.push(Step::Finish {

@@ -31,6 +31,8 @@ use thiserror::Error;
 use time::OffsetDateTime;
 
 use crate::poll::Poll;
+#[cfg(unix)]
+pub(crate) use runs::outcome_of_ended;
 use subjects::Subject;
 
 /// The stores one pass reads.

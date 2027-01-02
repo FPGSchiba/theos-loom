@@ -21,15 +21,21 @@ use loom_core::state::ItemRef;
 use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError, block, plan_check};
-use crate::driver::Captured;
+use crate::driver::{Captured, RunPlan};
 use crate::inspect::{FolderCommit, InspectError, PushLimits, PushPaths};
 
 /// Opens the slicing pull request for the slicer run `row` of `epic`.
-pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result<(), StepError> {
-    let Some(captured) = deps.driver.captured(row.id) else {
-        // The capture went with a restart: Loom's own interruption, not a failure (R-e).
+pub(super) async fn run(
+    deps: &StepDeps,
+    epic: &ItemRef,
+    row: &RunRow,
+    plan: &RunPlan,
+) -> Result<(), StepError> {
+    let Some(captured) = deps.driver.captured(row, plan).await? else {
+        // The disk lost it: Loom's own interruption, not a failure (R-e).
         tracing::warn!(run = %row.id, "the slicer's capture is gone; the run is interrupted");
-        return Ok(deps.stores.runs.interrupt(row.id).await?);
+        deps.stores.runs.interrupt(row.id).await?;
+        return Ok(deps.driver.discard(row.id, plan).await?);
     };
     let folder = row
         .inputs
@@ -45,7 +51,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
         Ok(folder) => folder,
         Err(why) => {
             let note = format!("the slicing (run {}) cannot be read: {why}", row.id);
-            return refuse(deps, epic, row, &note).await;
+            return refuse(deps, epic, row, plan, &note).await;
         }
     };
     let base = plan_check::export(captured.repo(), &row.base_commit)
@@ -56,7 +62,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
             "the slicing (run {}) leaves the planning repo with errors in `loom plan check`: {why}",
             row.id
         );
-        return refuse(deps, epic, row, &note).await;
+        return refuse(deps, epic, row, plan, &note).await;
     }
     let made = commit_keys(deps, &captured, export.path(), &tickets, row, epic).await?;
     let limits = PushLimits {
@@ -72,7 +78,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
         Ok(files) => files,
         Err(StepError::Inspect(InspectError::Refused(why))) => {
             let note = format!("Loom did not push the slicing (run {}): {why}", row.id);
-            return refuse(deps, epic, row, &note).await;
+            return refuse(deps, epic, row, plan, &note).await;
         }
         Err(other) => return Err(other),
     };
@@ -82,8 +88,7 @@ pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result
     if runs.pr_for(&deps.planning_repo, number).await?.is_none() {
         runs.pr(&deps.planning_repo, number, epic, row.id).await?;
     }
-    deps.driver.discard(row.id).await;
-    Ok(())
+    Ok(deps.driver.discard(row.id, plan).await?)
 }
 
 /// Blocks the epic and drops the run's capture: its work is not pushed.
@@ -91,11 +96,11 @@ async fn refuse(
     deps: &StepDeps,
     epic: &ItemRef,
     row: &RunRow,
+    plan: &RunPlan,
     note: &str,
 ) -> Result<(), StepError> {
     block::block(deps, epic, Some(row.id), note).await?;
-    deps.driver.discard(row.id).await;
-    Ok(())
+    Ok(deps.driver.discard(row.id, plan).await?)
 }
 
 /// Gives the new stories in `export` their keys and judges the tree against the one in `base`. The

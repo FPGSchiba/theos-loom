@@ -6,11 +6,12 @@
 //! at the verdict (`refs/runs/<id>/base`) among them.
 //! Nothing here touches the worker's clone.
 
+use loom_core::fault::Fault;
 use loom_core::kit::{Brief, Role};
 use loom_run::check::CheckError;
 use loom_store::runs::DeciderCall;
 
-use super::{Captured, Capturing, RunPlan};
+use super::{Captured, Capturing, RunPlan, faults};
 use crate::verdict::{
     self, BranchPrs, CapturedView, Evidence, PrFacts, Report, RulesRepo, ViewCaps,
 };
@@ -19,7 +20,8 @@ use crate::verdict::{
 /// decider calls; its pull request is the one of the plan's branch of the plan's repository.
 ///
 /// # Errors
-/// [`CheckError`] when a fact cannot be loaded or a check cannot be made.
+/// Loom's fault, at its place, when a fact cannot be loaded or a check cannot be made. What the worker
+/// left unreadable is a finding in the report.
 pub(super) async fn verdict(
     capturing: &Capturing,
     plan: &RunPlan,
@@ -27,7 +29,8 @@ pub(super) async fn verdict(
     captured: &Captured,
     calls: &[DeciderCall],
     prs: &dyn BranchPrs,
-) -> Result<Report, CheckError> {
+) -> Result<Report, Fault> {
+    let of = |e: CheckError| faults::check(&e, plan);
     let config = capturing.config();
     let run = captured.capture().manifest.run;
     let mut view = CapturedView::new(
@@ -41,12 +44,14 @@ pub(super) async fn verdict(
     );
     match plan.role {
         Role::Implementer => {
-            let tip = capturing.tip(&plan.repo_url, &plan.branch).await?;
-            let pr = pull_request(capturing, plan, tip.as_deref(), prs).await?;
+            let tip = capturing.tip(plan).await?;
+            let pr = pull_request(capturing, plan, tip.as_deref(), prs)
+                .await
+                .map_err(of)?;
             view = view.with_pr(pr).with_tip(tip);
             capturing.fetch_base(captured, plan, run).await?;
         }
-        Role::Slicer => view = view.with_plan_tree().await?,
+        Role::Slicer => view = view.with_plan_tree().await.map_err(of)?,
         Role::Refiner => {}
     }
     verdict::verdict_captured(
@@ -57,6 +62,7 @@ pub(super) async fn verdict(
         Evidence::from_calls(&plan.item.key, calls),
     )
     .await
+    .map_err(of)
 }
 
 /// Why a read of a pull request is tried again.

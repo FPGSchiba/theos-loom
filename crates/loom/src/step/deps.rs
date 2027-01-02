@@ -5,10 +5,13 @@ use std::sync::Arc;
 
 use loom_core::decider::Decider;
 use loom_core::kit::Role;
+use loom_core::run::RunId;
 use loom_run::caps::Caps;
 use loom_run::config::KitRef;
+use loom_store::runs::RunRow;
 use serde::Deserialize;
 
+use super::StepError;
 use super::driver_port::RunDriver;
 use super::remote::Remote;
 use super::repos::ComponentRepos;
@@ -94,6 +97,21 @@ pub struct StepDeps {
 }
 
 impl StepDeps {
+    /// The record of `run`.
+    ///
+    /// # Errors
+    /// [`StepError::Run`] when it has none; [`StepError::Store`] when the database fails.
+    pub(super) async fn record(&self, run: RunId) -> Result<RunRow, StepError> {
+        self.stores
+            .runs
+            .get(run)
+            .await?
+            .ok_or_else(|| StepError::Run {
+                run,
+                reason: "it has no record".to_owned(),
+            })
+    }
+
     /// The `gh` client for `repo` (`owner/name`): the planning token's for the planning repo, the
     /// workers' token's for every other.
     #[must_use]

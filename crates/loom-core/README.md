@@ -62,7 +62,9 @@ P05 (story loop) added:
 - `reconcile`: the reconciler's rules as one pure function. `Facts` (the epics, stories, runs,
   pull requests and verdicts of a pass) go into `next_steps`, which returns the `Step`s that move
   items on (`rules/epic.rs`, `rules/story.rs`), at most one step per item and pass. `failure`
-  reads a role's runs since its last pass or escalation and decides start, wait, retry or block;
+  reads a role's runs since its last pass or escalation and decides start, wait, settle, retry or
+  block. A run that ended and is not captured and judged yet is `Unsettled`, and `Step::Settle` comes
+  before anything else of its item;
   an escalation is an input to it (the run's `Escalated` outcome), never its decision. It does no
   I/O and reads no clock.
 - `reconcile::holds`: a place that Loom found broken is held, and no step that needs it goes. `needs`

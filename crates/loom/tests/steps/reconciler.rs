@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use loom::driver::{DriverError, RunPlan, RunResult, StartHook};
+use loom::driver::{Captured, DriverError, RunPlan, RunResult, Settled, StartHook};
 use loom::reconciler::{
     PollSource, Reconciler, ReconcilerConfig, ReconcilerError, Sweep, no_sweep, workspace_sweep,
 };
@@ -22,7 +22,7 @@ use loom_core::reconcile::Step;
 use loom_core::run::{RunId, StopCause};
 use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
 use loom_run::config::RunConfig;
-use loom_store::runs::{NewRun, RunEnd, RunInputs};
+use loom_store::runs::{NewRun, RunEnd, RunInputs, RunRow};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -76,12 +76,28 @@ impl RunDriver for Gate {
         self.inner.inspection(slug)
     }
 
-    fn captured(&self, run: RunId) -> Option<loom::driver::Captured> {
-        self.inner.captured(run)
+    fn settle<'a>(
+        &'a self,
+        row: &'a RunRow,
+        plan: &'a RunPlan,
+    ) -> BoxFuture<'a, Result<Settled, DriverError>> {
+        self.inner.settle(row, plan)
     }
 
-    fn discard(&self, run: RunId) -> BoxFuture<'_, ()> {
-        self.inner.discard(run)
+    fn captured<'a>(
+        &'a self,
+        row: &'a RunRow,
+        plan: &'a RunPlan,
+    ) -> BoxFuture<'a, Result<Option<Captured>, DriverError>> {
+        self.inner.captured(row, plan)
+    }
+
+    fn discard<'a>(
+        &'a self,
+        run: RunId,
+        plan: &'a RunPlan,
+    ) -> BoxFuture<'a, Result<(), DriverError>> {
+        self.inner.discard(run, plan)
     }
 
     /// A held run goes on into the driver, which cancels it.
@@ -101,7 +117,7 @@ fn config(shutdown_grace: Duration) -> ReconcilerConfig {
     }
 }
 
-async fn reconciler(l: &Loop, deps: StepDeps, sweep: Sweep) -> Res<Arc<Reconciler>> {
+pub async fn reconciler(l: &Loop, deps: StepDeps, sweep: Sweep) -> Res<Arc<Reconciler>> {
     let rec = Reconciler::new(
         deps,
         l.rig.db.pool(),
@@ -225,7 +241,13 @@ async fn a_pass_starts_a_step_and_the_next_pass_on_the_last_poll_finishes_it() -
     let runs = l.runs(&l.story()).await?;
     assert_eq!(runs.len(), 1);
     assert!(runs[0].ended_at.is_some());
-    // The run's end is what the next pass reads: Loom's work after it, then the next role.
+    // The run's end is what the next pass reads: its verdict, Loom's work after that, the next role.
+    let settle = rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+    assert!(
+        settle.iter().any(|s| matches!(s, Step::Settle { .. })),
+        "{settle:?}"
+    );
     let second = rec.pass(PollSource::Last).await?;
     rec.idle().await;
     assert!(
@@ -321,8 +343,8 @@ async fn a_finish_that_keeps_failing_in_the_same_way_blocks_its_item_with_the_ca
     )
     .await?;
 
-    // The run, the finish that fails, and the finish that fails with the same again.
-    for state in ["refining", "refining", "blocked"] {
+    // The run, its verdict, the finish that fails, and the finish that fails with the same again.
+    for state in ["refining", "refining", "refining", "blocked"] {
         rec.pass(PollSource::Fresh).await?;
         rec.idle().await;
         assert_eq!(l.state(&l.story()).await?, state);
@@ -336,7 +358,7 @@ async fn a_finish_that_keeps_failing_in_the_same_way_blocks_its_item_with_the_ca
         note.contains(&run.to_string()) && note.contains("refused"),
         "{note}"
     );
-    assert!(l.deps.driver.captured(run).is_none());
+    assert!(l.rig.captured(run).await?.is_none());
     l.finish().await
 }
 
@@ -417,8 +439,8 @@ async fn after_a_restart_the_open_run_is_interrupted_and_the_step_starts_again_w
 
     rec.recover().await?;
 
-    // The sweep ran first (the record was still open then); now the record is closed and marked.
-    assert_eq!(open_at_sweep.load(Ordering::SeqCst), 1);
+    // What the sweep keeps is read from the records, so the run had ended by then.
+    assert_eq!(open_at_sweep.load(Ordering::SeqCst), 0);
     assert!(!data.join("runs/leftover").exists());
     assert!(
         !data.join("captures").exists(),
@@ -427,6 +449,7 @@ async fn after_a_restart_the_open_run_is_interrupted_and_the_step_starts_again_w
     let row = l.deps.stores.runs.get(crashed).await?.ok_or("no run")?;
     assert!(row.ended_at.is_some());
     assert!(row.interrupted_at.is_some());
+    assert!(row.closed_at.is_some(), "a refiner starts again");
     assert_eq!(l.deps.stores.runs.open().await?.len(), 0);
     // The step starts again with the same attempt: the interrupted run used no retry.
     let steps = rec.pass(PollSource::Fresh).await?;
@@ -475,7 +498,118 @@ async fn a_sweep_that_fails_stops_the_loop_before_it_closes_anything() -> Res<()
         "{ended:?}"
     );
     let row = l.deps.stores.runs.get(crashed).await?.ok_or("no run")?;
-    assert!(row.ended_at.is_none());
+    assert!(row.closed_at.is_none());
+    l.finish().await
+}
+
+/// A run of `item` by `role` with a clone and a capture folder of its own; ended, unless it is `open`.
+async fn left_behind(l: &Loop, item: &ItemRef, role: Role, open: bool) -> Res<RunId> {
+    let run = new_run(item, role, 1);
+    let runs = &l.deps.stores.runs;
+    runs.start(&run).await?;
+    for folder in ["runs", "captures"] {
+        let dir = l.rig.world.data.join(folder).join(run.id.to_string());
+        fs::create_dir_all(dir.join("work"))?;
+        fs::write(dir.join("work/file"), "x")?;
+    }
+    if !open {
+        let end = RunEnd {
+            stop_cause: StopCause::Completed,
+            verdict: None,
+            cli_version: None,
+            image_id: None,
+            head_commit: None,
+            worked: true,
+        };
+        runs.end(run.id, &end).await?;
+    }
+    Ok(run.id)
+}
+
+// The dangerous part of a start: finished work is never thrown away, and everything else goes.
+// AC: TU-05.4, TU-05.6
+#[tokio::test]
+async fn a_start_keeps_the_data_of_the_runs_their_items_need_and_closes_every_other() -> Res<()> {
+    let l = Loop::new().await?;
+    let runs = &l.deps.stores.runs;
+    let passed = serde_json::json!({"failures": [], "notes": []});
+    let failed = serde_json::json!({"failures": [{"check": "role", "what": "no"}]});
+    let story = |key: &str| ItemRef {
+        key: key.into(),
+        ..l.story()
+    };
+    let refining = [
+        Target::Story(StoryState::Queued),
+        Target::Story(StoryState::Refining),
+    ];
+    let implementing = [
+        Target::Story(StoryState::Refined),
+        Target::Story(StoryState::Implementing),
+    ];
+    l.slicing().await?;
+    for n in 11..=17 {
+        l.seed(&story(&format!("SH-{n}")), &refining).await?;
+    }
+    for n in [11, 12] {
+        l.seed(&story(&format!("SH-{n}")), &implementing).await?;
+    }
+    // Kept: an implementer that a crash cut off, one that is not captured, a refiner that is not
+    // judged, one that passed, and one whose checkpoint is to be pushed.
+    let crashed = left_behind(&l, &story("SH-11"), Role::Implementer, true).await?;
+    let ended = left_behind(&l, &story("SH-12"), Role::Implementer, false).await?;
+    let mut keep = vec![crashed, ended];
+    for (key, verdict) in [("SH-13", None), ("SH-14", Some(&passed)), ("SH-15", None)] {
+        let run = left_behind(&l, &story(key), Role::Refiner, false).await?;
+        runs.captured(run, "abc", &serde_json::json!([])).await?;
+        if let Some(verdict) = verdict {
+            runs.set_verdict(run, verdict).await?;
+        }
+        keep.push(run);
+    }
+    sqlx::query(
+        "insert into decider_calls (run_id, seq, ask, reply, at) values \
+         ($1, 1, '{}'::jsonb, '{\"outcome\": \"escalated\"}'::jsonb, now())",
+    )
+    .bind(keep[4].0)
+    .execute(l.rig.db.pool())
+    .await?;
+    // Not needed: a refiner that a crash cut off, one that failed, a run of a story that moved on, and
+    // a slicer whose pull request is open.
+    let mut over = vec![left_behind(&l, &story("SH-16"), Role::Refiner, true).await?];
+    let run = left_behind(&l, &story("SH-17"), Role::Refiner, false).await?;
+    runs.captured(run, "abc", &serde_json::json!([])).await?;
+    runs.set_verdict(run, &failed).await?;
+    over.push(run);
+    l.seed(&l.story(), &refining).await?;
+    over.push(left_behind(&l, &l.story(), Role::Refiner, false).await?);
+    l.seed(&l.story(), &implementing[..1]).await?;
+    let run = left_behind(&l, &l.epic(), Role::Slicer, false).await?;
+    runs.captured(run, "abc", &serde_json::json!([])).await?;
+    runs.set_verdict(run, &passed).await?;
+    runs.pr("shop/planning", 7, &l.epic(), run).await?;
+    over.push(run);
+    let config = RunConfig::from_toml(&format!(
+        "data_dir = '{}'\nimage = 'i'\nproxy_image = 'p'\n",
+        l.rig.world.data.display()
+    ))?;
+    let rec = reconciler(&l, l.deps.clone(), workspace_sweep(config)).await?;
+
+    // Twice: a start that is cut off is followed by another.
+    for _ in 0..2 {
+        rec.recover().await?;
+
+        for (needed, all) in [(true, &keep), (false, &over)] {
+            for (n, run) in all.iter().enumerate() {
+                let row = runs.get(*run).await?.ok_or("no run")?;
+                assert!(row.ended_at.is_some(), "{needed} {n}");
+                assert_eq!(row.closed_at.is_none(), needed, "{n} {row:?}");
+                for folder in ["runs", "captures"] {
+                    let dir = l.rig.world.data.join(folder).join(run.to_string());
+                    assert_eq!(dir.join("work/file").exists(), needed, "{folder} {n}");
+                }
+            }
+        }
+    }
     l.finish().await
 }
 
@@ -688,6 +822,7 @@ fn of_item<'a>(steps: &'a [Step], key: &str) -> Vec<&'a Step> {
             | Step::MergeSlicing { epic: item, .. }
             | Step::IntakeStory { story: item }
             | Step::StartRun { item, .. }
+            | Step::Settle { item, .. }
             | Step::Finish { item, .. }
             | Step::Retry { item, .. }
             | Step::Block { item, .. }
@@ -710,6 +845,12 @@ async fn an_escalated_refiner_ends_blocked_through_the_passes() -> Res<()> {
     let first = rec.pass(PollSource::Fresh).await?;
     rec.idle().await;
     assert!(starts(&first, Role::Refiner, 1), "{first:?}");
+    let settle = rec.pass(PollSource::Last).await?;
+    rec.idle().await;
+    assert!(
+        matches!(of_item(&settle, STORY)[..], [Step::Settle { .. }]),
+        "{settle:?}"
+    );
     let second = rec.pass(PollSource::Last).await?;
     rec.idle().await;
 

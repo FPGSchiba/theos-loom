@@ -1,6 +1,7 @@
 //! The runs of an item as the reconciler sees them (R-e).
 
-use loom_core::reconcile::{NotCounted, RunFact, RunOutcome, outcome};
+use loom_core::reconcile::{RunFact, RunOutcome, RunRecord, RunStage, outcome};
+use loom_core::run::StopCause;
 use loom_core::state::{ItemKind, ItemRef};
 use loom_store::runs::RunRow;
 use time::OffsetDateTime;
@@ -43,29 +44,43 @@ pub(super) async fn of(cx: &Cx<'_>, item: &ItemRef) -> Result<Vec<RunFact>, Fact
     Ok(facts)
 }
 
-/// How a stored run ended. A record without an end that does not run in this server was left by
-/// a restart: it is `Interrupted` and uses no retry. An escalation wins over that too, as over every
-/// other end ([`outcome`]).
+/// How a stored run ended, or that it runs. A record without an end that does not run in this server
+/// was left by a restart.
 async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError> {
     if row.ended_at.is_none() && cx.input.running_here.contains(&row.id) {
         return Ok(RunOutcome::Running);
     }
     let escalated = cx.stores.runs.escalated(row.id).await?;
-    if escalated {
-        return Ok(RunOutcome::Escalated);
-    }
-    // Work lost in a restart: interrupted whatever the run's own end was; its record stays.
-    if row.interrupted_at.is_some() || row.ended_at.is_none() {
-        return Ok(RunOutcome::NotCounted {
-            why: NotCounted::Interrupted,
-        });
-    }
-    let Some(cause) = &row.stop_cause else {
-        return Ok(RunOutcome::Failed {
-            note: "the run ended without a cause".to_owned(),
-        });
+    Ok(outcome_of_ended(row, escalated))
+}
+
+/// How the run of the record `row` ended, or that it has to be settled first ([`outcome`]);
+/// `escalated` says whether the decider escalated a call of it. One that a restart left without an end
+/// is interrupted.
+pub(crate) fn outcome_of_ended(row: &RunRow, escalated: bool) -> RunOutcome {
+    let cause = match &row.stop_cause {
+        Some(cause) => cause,
+        None if row.ended_at.is_none() => &StopCause::Cancelled,
+        None => {
+            return RunOutcome::Failed {
+                note: "the run ended without a cause".to_owned(),
+            };
+        }
     };
     let findings: Option<Vec<String>> =
         Report::stored(row).map(|r| r.failures.into_iter().map(|f| f.what).collect());
-    Ok(outcome(cause, findings.as_deref(), escalated))
+    outcome(&RunRecord {
+        role: row.role,
+        cause,
+        verdict: findings.as_deref(),
+        escalated,
+        interrupted: row.interrupted_at.is_some(),
+        stage: if row.closed_at.is_some() {
+            RunStage::Closed
+        } else if row.captured_at.is_some() {
+            RunStage::Captured
+        } else {
+            RunStage::Ended
+        },
+    })
 }
