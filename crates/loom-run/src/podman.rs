@@ -48,6 +48,20 @@ pub enum PodmanError {
     },
 }
 
+impl PodmanError {
+    /// What Podman said, without the command line, which is long and would push it out of a text
+    /// that is cut (a fault's).
+    #[must_use]
+    pub fn said(&self) -> String {
+        match self {
+            Self::Failed { code, stderr, .. } => format!("podman failed ({code:?}): {stderr}"),
+            Self::Spawn { .. } | Self::Unexpected { .. } | Self::TimedOut { .. } => {
+                self.to_string()
+            }
+        }
+    }
+}
+
 /// Runs `call` until `deadline`; past it, the call is dropped, which kills its Podman process,
 /// and the error is [`PodmanError::TimedOut`] naming `what`.
 ///

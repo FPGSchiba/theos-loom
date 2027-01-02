@@ -50,8 +50,9 @@ pub const BUNDLE: &str = "run.bundle";
 /// The folder of the logs' copies in the capture folder.
 pub const LOG_DIR: &str = "logs";
 
-/// A capture did not happen, or what it left can't be used. The run fails with
-/// `capture: <this>` (spec §10.2).
+/// A capture did not happen, or what it left can't be used. Whose fault that is follows from the
+/// variant (spec P05 §11.4): the worker's clone caused [`CaptureError::Timeout`],
+/// [`CaptureError::Failed`] and [`CaptureError::Invalid`]; every other one is Loom's.
 #[derive(Debug, Error)]
 pub enum CaptureError {
     /// What was asked for can't be captured (a base that is not a sha, a branch git would read
@@ -75,8 +76,8 @@ pub enum CaptureError {
         /// The start of what it wrote to stderr.
         stderr: String,
     },
-    /// The capture folder is missing a file, holds a link where a file belongs, is too big, or
-    /// `capture.json` does not agree with the run.
+    /// The capture folder is missing a file, holds a link where a file belongs, is closed or too big,
+    /// or `capture.json` does not agree with the run; or the clone's own folder is closed.
     #[error("invalid capture: {0}")]
     Invalid(String),
     /// A file operation of Loom's own failed.
@@ -90,7 +91,12 @@ pub enum CaptureError {
         #[source]
         source: io::Error,
     },
-    /// A Podman call failed.
+    /// The capture's container never started: no image, or a Podman that cannot make it. The
+    /// worker's clone was not looked at.
+    #[cfg(target_os = "linux")]
+    #[error("the capture's container did not start: {}", .0.said())]
+    Start(#[source] crate::podman::PodmanError),
+    /// A Podman call failed. The capture's container may still be there, and run.
     #[cfg(target_os = "linux")]
     #[error(transparent)]
     Podman(#[from] crate::podman::PodmanError),
@@ -207,6 +213,24 @@ fn check_spec(spec: &CaptureSpec<'_>) -> Result<(), CaptureError> {
     Ok(())
 }
 
+/// Refuses a clone whose own folder its worker closed: no process could enter it, so a container
+/// with it as its working directory would not start, as if the host were broken.
+fn check_work(work: &WorkerClone) -> Result<std::fs::Metadata, CaptureError> {
+    let path = work.mount_source();
+    let meta = std::fs::metadata(path).map_err(|source| CaptureError::Io {
+        what: "read",
+        path: path.to_owned(),
+        source,
+    })?;
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o700 != 0o700 {
+        return Err(CaptureError::Invalid(
+            "the worker closed the folder of its clone to its owner".to_owned(),
+        ));
+    }
+    Ok(meta)
+}
+
 /// Makes the capture folder: its parent as needed, the folder itself fresh and empty.
 fn make_out(out: &Path) -> Result<(), CaptureError> {
     let io = |what, path: &Path| {
@@ -241,9 +265,13 @@ fn read_capped(file: File, cap: u64, rel: &str) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// A file error of the capture folder: links and odd file types are the capture's fault.
+/// A file error of the capture folder: links, odd file types and a folder or file that its owner may
+/// not read are the capture's fault (Loom made the folder itself, open).
 fn file_error(dir: &Path, rel: &str, source: io::Error) -> CaptureError {
-    if source.kind() == io::ErrorKind::InvalidData {
+    if matches!(
+        source.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied
+    ) {
         CaptureError::Invalid(format!("{rel}: {source}"))
     } else {
         CaptureError::Io {
@@ -314,6 +342,37 @@ mod tests {
         make_out(&out).expect("a fresh folder");
         assert!(out.is_dir());
         assert!(matches!(make_out(&out), Err(CaptureError::Io { .. })));
+    }
+
+    // A folder that its owner may not enter is how the capture left it.
+    // AC: TU-05.4
+    #[test]
+    fn what_the_capture_closed_is_the_capture_s_and_a_broken_disk_is_not() {
+        use std::io::ErrorKind::{InvalidData, Other, PermissionDenied};
+        let of = |kind: io::ErrorKind| file_error(Path::new("/c"), "logs", kind.into());
+        for kind in [InvalidData, PermissionDenied] {
+            assert!(matches!(of(kind), CaptureError::Invalid(_)), "{kind}");
+        }
+        assert!(matches!(of(Other), CaptureError::Io { .. }));
+    }
+
+    // Else every capture of such a clone would fail before it starts, as if the host were broken.
+    // AC: TU-05.4
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_that_its_worker_closed_is_invalid() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let work = tmp.path().join("work");
+        std::fs::create_dir(&work).expect("work");
+        let clone = WorkerClone::at(&work);
+        assert!(check_work(&clone).is_ok());
+        for mode in [0o000, 0o600, 0o500] {
+            std::fs::set_permissions(&work, std::fs::Permissions::from_mode(mode)).expect("chmod");
+            let closed = check_work(&clone);
+            assert!(matches!(closed, Err(CaptureError::Invalid(_))), "{mode:o}");
+        }
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     }
 
     #[test]

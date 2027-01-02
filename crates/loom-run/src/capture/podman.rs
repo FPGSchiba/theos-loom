@@ -13,8 +13,8 @@ use loom_core::run::RunId;
 use tokio::time::Instant;
 
 use super::{
-    Capture, CaptureError, CaptureSpec, Capturer, check_spec, command_args, make_out, read,
-    stderr_head,
+    Capture, CaptureError, CaptureSpec, Capturer, check_spec, check_work, command_args, make_out,
+    read, stderr_head,
 };
 use crate::podman::{Podman, PodmanError, within};
 
@@ -83,9 +83,10 @@ impl PodmanCapturer {
             PodmanError::TimedOut { .. } => CaptureError::Timeout(limit),
             other => CaptureError::Podman(other),
         };
+        // Also when it ran out of time: nobody knows then that the container ran.
         let id = within(deadline, "podman run", self.podman.run_detached(args))
             .await
-            .map_err(timed_out)?;
+            .map_err(CaptureError::Start)?;
         let code = within(deadline, "podman wait", self.podman.wait(&id))
             .await
             .map_err(timed_out)?;
@@ -107,9 +108,12 @@ impl PodmanCapturer {
 }
 
 impl Capturer for PodmanCapturer {
-    /// Refuses unless Podman runs rootless and nothing of the run's worker still runs; makes the
-    /// capture folder, runs the container within `spec.limits.timeout`, removes it (killing it
-    /// on a timeout), then reads the folder.
+    /// Refuses unless Podman runs rootless and nothing of the run's worker still runs; removes what
+    /// an earlier capture of the run left, makes the capture folder, runs the container within
+    /// `spec.limits.timeout`, removes it (killing it on a timeout), then reads the folder.
+    ///
+    /// When the container cannot be removed that is the error, whatever the command in it said: it
+    /// may still run and write into the folder.
     async fn capture(&self, spec: &CaptureSpec<'_>) -> Result<Capture, CaptureError> {
         check_spec(spec)?;
         if !self.podman.is_rootless().await? {
@@ -119,34 +123,37 @@ impl Capturer for PodmanCapturer {
         if !self.podman.running_by_label(&label).await?.is_empty() {
             return Err(CaptureError::WorkerRunning(spec.run));
         }
+        let owner = check_work(spec.work)?;
+        let name = container_name(spec.run);
+        within(
+            Instant::now() + CLEANUP_LIMIT,
+            "podman rm",
+            self.podman.rm_force(std::slice::from_ref(&name)),
+        )
+        .await?;
         make_out(&spec.out)?;
-        let work = spec.work.mount_source();
-        let owner = std::fs::metadata(work).map_err(|source| CaptureError::Io {
-            what: "read",
-            path: work.to_owned(),
-            source,
-        })?;
         let args = run_args(&RunArgs {
             spec,
             label: &label,
             user: (owner.uid(), owner.gid()),
             image: &self.image,
-            work,
+            work: spec.work.mount_source(),
             volumes: &self.volumes,
         });
         let limit = spec.limits.timeout;
         let mut removal = Removal {
             podman: self.podman.clone(),
-            name: container_name(spec.run),
+            name,
             done: false,
         };
         let ran = self.run(&args, Instant::now() + limit, limit).await;
-        let removed = removal.remove().await;
-        if let (Err(_), Err(cleanup)) = (&ran, &removed) {
-            tracing::warn!(%cleanup, run = %spec.run, "could not remove a failed capture's container");
+        if let Err(cleanup) = removal.remove().await {
+            if let Err(error) = ran {
+                tracing::warn!(%error, run = %spec.run, "a capture failed whose container stays");
+            }
+            return Err(cleanup.into());
         }
         ran?;
-        removed?;
         read(&spec.out, spec.run, &spec.base, &spec.limits)
     }
 }
@@ -265,11 +272,113 @@ fn run_args(a: &RunArgs<'_>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use super::*;
     use crate::capture::CaptureLimits;
     use crate::worker_clone::WorkerClone;
+
+    /// A run's clone and a stand-in for Podman: a script that notes the command of each call and
+    /// answers it as Podman does, but for `lines` (the arms of a shell `case` on the command).
+    struct Fake {
+        tmp: tempfile::TempDir,
+        work: WorkerClone,
+    }
+
+    impl Fake {
+        fn new(lines: &str) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let work = tmp.path().join("work");
+            std::fs::create_dir(&work).expect("work");
+            let log = tmp.path().join("calls");
+            let script = format!(
+                "#!/bin/sh
+echo \"$1\" >> '{}'
+case \"$1\" in
+{lines}
+info) echo true;;
+                 run) echo the-container;;
+wait) echo 0;;
+esac
+",
+                log.display()
+            );
+            let program = tmp.path().join("podman");
+            std::fs::write(&program, script).expect("script");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            Self {
+                work: WorkerClone::at(work),
+                tmp,
+            }
+        }
+
+        async fn capture(&self) -> Result<Capture, CaptureError> {
+            let program = self.tmp.path().join("podman");
+            PodmanCapturer::new(program.to_string_lossy(), "img")
+                .capture(&CaptureSpec {
+                    run: RunId::new(),
+                    work: &self.work,
+                    out: self.tmp.path().join("captures/r"),
+                    base: "a".repeat(40),
+                    branch: "story/ED-12".to_owned(),
+                    limits: CaptureLimits::default(),
+                })
+                .await
+        }
+
+        fn calls(&self) -> Vec<String> {
+            let log = std::fs::read_to_string(self.tmp.path().join("calls")).unwrap_or_default();
+            log.lines().map(str::to_owned).collect()
+        }
+    }
+
+    // A missing image, or a Podman that cannot make the container: the worker's clone was never
+    // looked at, so this is no failure of it.
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn a_container_that_never_started_is_told_apart_from_one_that_failed() {
+        let fake = Fake::new("run) echo 'no such image' >&2; exit 125;;");
+        let never = fake.capture().await;
+        assert!(
+            matches!(&never, Err(CaptureError::Start(e)) if e.to_string().contains("no such image")),
+            "{never:?}"
+        );
+        let fake = Fake::new(
+            "wait) echo 2;;
+logs) echo 'loom: capture: no' >&2;;",
+        );
+        let failed = fake.capture().await;
+        assert!(
+            matches!(&failed, Err(CaptureError::Failed { code: Some(2), stderr }) if stderr.contains("no")),
+            "{failed:?}"
+        );
+    }
+
+    // What a capture cut off in between left under the name would stop every later one.
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn a_container_an_earlier_capture_left_is_removed_first() {
+        let fake = Fake::new("");
+        // The folder stays empty: nothing was captured.
+        let empty = fake.capture().await;
+        assert!(matches!(empty, Err(CaptureError::Invalid(_))), "{empty:?}");
+        assert_eq!(fake.calls(), ["info", "ps", "rm", "run", "wait", "rm"]);
+    }
+
+    // As long as its container may run, the capture's folder is not Loom's to open up or remove, so
+    // that is what the capture says, whatever the command in it said.
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn a_container_that_cannot_be_removed_is_what_the_capture_says() {
+        let fake = Fake::new(
+            "wait) echo 2;;
+rm) [ -d \"$(dirname \"$0\")/captures\" ] && exit 1;;",
+        );
+        let stays = fake.capture().await;
+        assert!(matches!(stays, Err(CaptureError::Podman(_))), "{stays:?}");
+    }
 
     #[test]
     fn the_run_args_lock_the_capture_down() {

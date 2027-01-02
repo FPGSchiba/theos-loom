@@ -9,8 +9,8 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use super::{
-    Capture, CaptureError, CaptureSpec, Capturer, check_spec, command_args, make_out, read,
-    stderr_head,
+    Capture, CaptureError, CaptureSpec, Capturer, check_spec, check_work, command_args, make_out,
+    read, stderr_head,
 };
 
 /// The variables a local capture keeps: what git needs to start and find its own files. No
@@ -50,6 +50,7 @@ impl Capturer for LocalCapturer {
     /// process is killed) and reads the folder.
     async fn capture(&self, spec: &CaptureSpec<'_>) -> Result<Capture, CaptureError> {
         check_spec(spec)?;
+        check_work(spec.work)?;
         make_out(&spec.out)?;
         let out = spec.out.to_string_lossy().into_owned();
         let mut command = Command::new(&self.program);

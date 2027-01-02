@@ -460,6 +460,22 @@ mod podman {
         assert!(containers(world.run).is_empty(), "the container is removed");
     }
 
+    // Loom's own fault: the clone was never looked at.
+    // AC: TU-05.4
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_capture_without_its_image_never_started() {
+        let world = World::new().await;
+        let _guard = Leftovers(world.run);
+
+        let error = PodmanCapturer::new("podman", "localhost/loom-test-no-such-image:none")
+            .capture(&world.spec(CaptureLimits::default()))
+            .await
+            .expect_err("no image");
+
+        assert!(matches!(error, CaptureError::Start(_)), "{error}");
+        assert!(containers(world.run).is_empty(), "nothing is left");
+    }
+
     // AC: TU-05.4
     #[tokio::test(flavor = "multi_thread")]
     async fn no_capture_starts_while_the_worker_still_runs() {
