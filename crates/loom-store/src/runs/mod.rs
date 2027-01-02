@@ -16,13 +16,27 @@ use time::OffsetDateTime;
 pub use prs::{PrRow, PrState};
 pub use record::{NewRun, RateLimit, RunEnd, RunRow};
 
-/// What a run was given: kept so the run can be explained afterwards (TU-05.5).
+/// The repository a run works in, as it was when the run started. What follows its end (spec P05
+/// §11.4) finds the run's data and pushes its work by this, whatever the configuration says by then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRepo {
+    /// The URL the run's clone was made from.
+    pub url: String,
+    /// The same repository as `owner/name`.
+    pub slug: String,
+    /// Its default branch.
+    pub default_branch: String,
+}
+
+/// What a run was given: kept so the run can be explained afterwards (TU-05.5), and finished.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunInputs {
     /// The prompt.
     pub prompt: String,
     /// The brief.
     pub brief: Brief,
+    /// Where it works.
+    pub repo: RunRepo,
     /// The mounts: container path and sha256 of the content.
     pub mounts: Vec<(String, String)>,
     /// The files of the run's planning copy: path under the copy and sha256 of the file (TU-05.5:

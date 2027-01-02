@@ -150,6 +150,15 @@ const COLUMNS: &str = "id, project, component, kind, key, role, attempt, started
     stop_cause, verdict, kit_ref, kit_version, cli_version, image_id, branch, base_commit, \
     head_commit, inputs, interrupted_at, captured_at, closed_at, build_log, worked";
 
+/// Whether the item of the run `r` still waits for it: the run is its latest, and the item is in the
+/// state that a run of its role works in.
+const AWAITED: &str = "exists (select 1 from current_state s \
+    where (s.project, s.kind, s.key) = (r.project, r.kind, r.key) \
+    and ((r.kind = 'story' and s.state in ('refining', 'implementing')) \
+      or (r.kind = 'epic' and s.state = 'slicing'))) \
+    and r.id = (select l.id from runs l where (l.project, l.kind, l.key) = \
+      (r.project, r.kind, r.key) order by l.started_at desc, l.id desc limit 1)";
+
 impl RawRun {
     fn into_row(self) -> Result<RunRow, StoreError> {
         let corrupt = |detail: String| StoreError::Corrupt {
@@ -480,22 +489,29 @@ impl RunStore {
 
     /// The runs that ended and are not closed, and are the latest run of their item while the item
     /// is `refining` or `implementing` (a story) or `slicing` (an epic): the runs whose settling
-    /// is still to do. A run of an item that moved on, or that a later run followed, is left out.
-    /// Oldest first.
+    /// is still to do. A run of an item that moved on, or that a later run followed, is left out
+    /// ([`RunStore::given_up`]). Oldest first.
     ///
     /// # Errors
     /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
     pub async fn unclosed(&self) -> Result<Vec<RunRow>, StoreError> {
-        let columns = COLUMNS.replace(", ", ", r.");
+        self.waiting(AWAITED).await
+    }
+
+    /// The other runs that ended and are not closed: nothing of them is still to do. Oldest first.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] for a row this Loom does not understand; database errors.
+    pub async fn given_up(&self) -> Result<Vec<RunRow>, StoreError> {
+        self.waiting(&format!("not ({AWAITED})")).await
+    }
+
+    /// The runs that ended, are not closed and are `which` (a condition on `runs r`), oldest first.
+    async fn waiting(&self, which: &str) -> Result<Vec<RunRow>, StoreError> {
         let rows: Vec<RawRun> = sqlx::query_as(&format!(
-            "select r.{columns} from runs r \
-             join current_state s on (s.project, s.kind, s.key) = (r.project, r.kind, r.key) \
-             where r.ended_at is not null and r.closed_at is null \
-             and ((r.kind = 'story' and s.state in ('refining', 'implementing')) \
-               or (r.kind = 'epic' and s.state = 'slicing')) \
-             and r.id = (select l.id from runs l where (l.project, l.kind, l.key) = \
-               (r.project, r.kind, r.key) order by l.started_at desc, l.id desc limit 1) \
-             order by r.started_at, r.id"
+            "select {COLUMNS} from runs r \
+             where ended_at is not null and closed_at is null and {which} \
+             order by started_at, id"
         ))
         .fetch_all(&self.pool)
         .await?;

@@ -31,7 +31,7 @@ use loom_run::dispatch;
 use loom_store::runs::RunRow;
 use serde_json::{Value, json};
 
-use super::{RunPlan, faults, inspection};
+use super::{faults, inspection};
 use crate::backoff::Backoff;
 use crate::config::CaptureConfig;
 use crate::inspect::{InspectError, InspectRepo, RunRefs, base_ref, start_ref};
@@ -97,37 +97,29 @@ impl Capturing {
 
     /// Fetches the default branch as GitHub has it now into the run's inspection repository: a worker
     /// may have merged a newer one than it started from.
-    pub(super) async fn fetch_base(
-        &self,
-        captured: &Captured,
-        plan: &RunPlan,
-        run: RunId,
-    ) -> Result<(), Fault> {
-        let reference = base_ref(run);
+    pub(super) async fn fetch_base(&self, captured: &Captured, row: &RunRow) -> Result<(), Fault> {
+        let (from, reference) = (&row.inputs.repo, base_ref(row.id));
         self.backoff
             .read("the default branch", || {
-                self.remote.fetch_as(
-                    captured.repo(),
-                    &plan.repo_url,
-                    &plan.default_branch,
-                    &reference,
-                )
+                self.remote
+                    .fetch_as(captured.repo(), &from.url, &from.default_branch, &reference)
             })
             .await
-            .map_err(|e| faults::remote(&e, &plan.repo_slug))
+            .map_err(|e| faults::remote(&e, &from.slug))
     }
 
-    /// The tip of the plan's branch, asked of the remote itself (R-z).
-    pub(super) async fn tip(&self, plan: &RunPlan) -> Result<Option<String>, Fault> {
+    /// The tip of the run's branch, asked of the remote itself (R-z).
+    pub(super) async fn tip(&self, row: &RunRow) -> Result<Option<String>, Fault> {
+        let from = &row.inputs.repo;
         self.backoff
             .read("the tip of the run's branch", || {
-                self.remote.tip(&plan.repo_url, &plan.branch)
+                self.remote.tip(&from.url, &row.branch)
             })
             .await
-            .map_err(|e| faults::remote(&e, &plan.repo_slug))
+            .map_err(|e| faults::remote(&e, &from.slug))
     }
 
-    /// Captures `worker`, the clone of the run `row` of `plan`, and fetches the capture into the
+    /// Captures `worker`, the clone of the run `row`, and fetches the capture into the
     /// repository's inspection repository. What an earlier capture of the run left goes first.
     /// `remote` is where the run's repository is fetched from; `stopped` says whether everything that
     /// could write into the capture folder has ended.
@@ -135,7 +127,6 @@ impl Capturing {
         &self,
         data_dir: &Path,
         row: &RunRow,
-        plan: &RunPlan,
         worker: &WorkerClone,
         remote: &Remote,
         stopped: bool,
@@ -149,10 +140,11 @@ impl Capturing {
                 return Err(Failure::loom(Fault::new(Place::Host, what)));
             }
         }
-        let of_inspect = |e: InspectError| of_inspect(&e, &plan.repo_slug);
-        let repo = self.repository(data_dir, plan).await.map_err(of_inspect)?;
+        let slug = &row.inputs.repo.slug;
+        let of_inspect = |e: InspectError| of_inspect(&e, slug);
+        let repo = self.repository(data_dir, slug).await.map_err(of_inspect)?;
         repo.drop_capture(row.id).await.map_err(of_inspect)?;
-        ensure_base(&repo, row, plan, remote)
+        ensure_base(&repo, row, remote)
             .await
             .map_err(Failure::loom)?;
         let spec = CaptureSpec {
@@ -160,7 +152,7 @@ impl Capturing {
             work: worker,
             out,
             base: row.base_commit.clone(),
-            branch: plan.branch.clone(),
+            branch: row.branch.clone(),
             limits: self.config.limits,
         };
         let capture = self
@@ -180,7 +172,6 @@ impl Capturing {
         &self,
         data_dir: &Path,
         row: &RunRow,
-        plan: &RunPlan,
         remote: &Remote,
     ) -> Result<Option<Captured>, Fault> {
         let out = folder(data_dir, row.id);
@@ -198,14 +189,15 @@ impl Capturing {
                 };
             }
         };
-        let of = |e: InspectError| faults::inspect(&e, &plan.repo_slug);
-        let repo = self.repository(data_dir, plan).await.map_err(of)?;
+        let slug = &row.inputs.repo.slug;
+        let of = |e: InspectError| faults::inspect(&e, slug);
+        let repo = self.repository(data_dir, slug).await.map_err(of)?;
         if let Some(refs) = repo.refs_of(&capture.manifest).await.map_err(of)? {
             return Ok(Some(self.captured(repo, refs, capture)));
         }
         tracing::warn!(run = %row.id, "the run's refs are gone; its capture is fetched again");
         repo.drop_capture(row.id).await.map_err(of)?;
-        ensure_base(&repo, row, plan, remote).await?;
+        ensure_base(&repo, row, remote).await?;
         match repo.fetch_bundle(&capture).await {
             Ok(refs) => Ok(Some(self.captured(repo, refs, capture))),
             Err(InspectError::Bundle(why)) => Ok(damaged(row.id, &why)),
@@ -213,13 +205,9 @@ impl Capturing {
         }
     }
 
-    /// The inspection repository of the plan's repository, under the server's caps.
-    async fn repository(
-        &self,
-        data_dir: &Path,
-        plan: &RunPlan,
-    ) -> Result<InspectRepo, InspectError> {
-        let repo = inspection(data_dir, &plan.repo_slug).await?;
+    /// The inspection repository of the repository `slug`, under the server's caps.
+    async fn repository(&self, data_dir: &Path, slug: &str) -> Result<InspectRepo, InspectError> {
+        let repo = inspection(data_dir, slug).await?;
         Ok(repo.with_limits(self.config.limits))
     }
 
@@ -245,21 +233,17 @@ fn damaged(run: RunId, why: &str) -> Option<Captured> {
 }
 
 /// Fetches the run's base commit from `remote` unless it is still pinned in `repo`.
-async fn ensure_base(
-    repo: &InspectRepo,
-    row: &RunRow,
-    plan: &RunPlan,
-    remote: &Remote,
-) -> Result<(), Fault> {
+async fn ensure_base(repo: &InspectRepo, row: &RunRow, remote: &Remote) -> Result<(), Fault> {
+    let from = &row.inputs.repo;
     let pinned = repo.has_start(row.id, &row.base_commit).await;
-    if pinned.map_err(|e| faults::inspect(&e, &plan.repo_slug))? {
+    if pinned.map_err(|e| faults::inspect(&e, &from.slug))? {
         return Ok(());
     }
     tracing::warn!(run = %row.id, "the run's base commit is not pinned any more; it is fetched");
     remote
-        .fetch_commit(repo, &plan.repo_url, &row.base_commit, &start_ref(row.id))
+        .fetch_commit(repo, &from.url, &row.base_commit, &start_ref(row.id))
         .await
-        .map_err(|e| faults::remote(&e, &plan.repo_slug))
+        .map_err(|e| faults::remote(&e, &from.slug))
 }
 
 /// Removes a folder a worker could write to (`what` names it in the log); one that is not there is

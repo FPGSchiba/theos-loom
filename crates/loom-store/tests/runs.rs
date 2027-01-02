@@ -5,7 +5,7 @@ use loom_core::kit::{
 };
 use loom_core::run::{RunEvent, RunId, StopCause};
 use loom_core::state::{Actor, Cause, ItemKind, ItemRef, StoryState};
-use loom_store::runs::{DeciderCall, NewRun, PrState, RunEnd, RunInputs, RunStore};
+use loom_store::runs::{DeciderCall, NewRun, PrState, RunEnd, RunInputs, RunRepo, RunStore};
 use loom_store::seen::SeenStore;
 use loom_store::state::{MoveRequest, StateStore, Target};
 use loom_store::testing::TestDb;
@@ -38,6 +38,11 @@ fn inputs(run: RunId) -> RunInputs {
             output_dir: None,
             epic: None,
             decider_tool: "mcp__loom__ask_decider".into(),
+        },
+        repo: RunRepo {
+            url: "https://example.test/o/r".into(),
+            slug: "o/r".into(),
+            default_branch: "main".into(),
         },
         mounts: vec![("/plan/story.md".into(), "ab12".into())],
         plan_files: vec![("story.md".into(), "cd34".into())],
@@ -803,6 +808,9 @@ async fn unclosed_lists_the_ended_runs_of_items_that_still_wait_for_them() {
 
     let got = store.unclosed().await.unwrap();
     assert_eq!(ids(&got), vec![refiner.id, implementer.id, slicer.id]);
+    // Every other one that ended and is not closed.
+    let over = store.given_up().await.unwrap();
+    assert_eq!(ids(&over), vec![moved_on.id, older.id, queued.id, stray.id]);
     store.close(refiner.id).await.unwrap();
     assert_eq!(
         ids(&store.unclosed().await.unwrap()),

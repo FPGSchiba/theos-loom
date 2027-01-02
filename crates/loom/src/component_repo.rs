@@ -2,6 +2,7 @@
 //! `owner/name` that `gh` takes and that a fault's place names.
 
 use loom_plan::repo::PlanningRepo;
+use loom_store::runs::RunRepo;
 
 /// A component's repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +13,17 @@ pub struct ComponentRepo {
     pub default_branch: String,
     /// `owner/name`, the form `gh --repo` takes.
     pub slug: String,
+}
+
+impl From<&RunRepo> for ComponentRepo {
+    /// The repository a run of a component was made in.
+    fn from(repo: &RunRepo) -> Self {
+        Self {
+            url: repo.url.clone(),
+            default_branch: repo.default_branch.clone(),
+            slug: repo.slug.clone(),
+        }
+    }
 }
 
 impl ComponentRepo {

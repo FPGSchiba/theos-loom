@@ -86,11 +86,16 @@ App is checked, and only then the database, the network and the containers are r
 - **The stages of a run** (spec P05 §11.4): started, ended, captured, judged, closed, each stored in the
   run's record when it is done. `Driver::run` returns at the worker's end. The reconciler then asks
   for `Step::Settle` (`driver/settle.rs`: capture and verdict), then for the finish, which closes the
-  run. Both can be repeated from any point, in any process: they need the record, the clone, the
-  capture folder and the inspection repository. A run the worker failed is closed at its end; so is a
-  refiner or slicer that Loom ended. An implementer that Loom ended is captured first. At a start
+  run. Both can be repeated from any point, in any process: they need the record (which also names the
+  repository the run works in), the clone, the capture folder and the inspection repository. A run
+  the worker failed is closed at its end; so is a refiner or slicer that Loom ended. An implementer
+  that Loom ended is captured first. Each pass closes the runs their item moved on from. At a start
   (`reconciler/recovery.rs`) open records are ended as interrupted, then everything is swept but the
   data of the runs their items still need, then every other run is closed.
+- **Whose failure it is** is told by the typed error, never by a message: what a worker's data causes
+  (a bundle git refuses, a tree over its caps or with a path that is too long, a read that ran past
+  its time) is a finding of that run, once; anything else is a fault at a place (`driver/faults.rs`,
+  `verdict/failed.rs`, `inspect/export.rs`), and the step is tried again.
 - **The inspection repositories** (`inspect/`, spec §10.3): one bare repository of Loom's per
   GitHub repository, `<data_dir>/inspect/<owner>/<name>.git`, with fsck on and hooks, fsmonitor,
   attributes, filters and alternates off. A run's capture bundle is copied, fetched into

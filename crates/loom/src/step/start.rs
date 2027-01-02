@@ -8,7 +8,6 @@ use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
 use loom_run::config::KitRef;
-use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError, leftovers, transition};
 use crate::component_repo::slug_of;
@@ -56,15 +55,6 @@ pub(super) async fn run(
     let hook = move_hook(deps, item, role);
     deps.driver.run(plan, Some(hook)).await?;
     Ok(())
-}
-
-/// The plan of the recorded run `row` of `item`: where its data is, for what follows its end.
-pub(super) async fn plan_of(
-    deps: &StepDeps,
-    item: &ItemRef,
-    row: &RunRow,
-) -> Result<RunPlan, StepError> {
-    plan(deps, item, row.role, row.attempt).await
 }
 
 /// The run's plan: where it works, from what, with which caps.

@@ -15,7 +15,8 @@
 //!
 //! The capture of a run whose finish is to come stays: the finish opens it ([`Driver::captured`]) and
 //! pushes from Loom's repository. [`Driver::discard`] closes the run and removes what is left of it. A
-//! run's data is found by the run's id, never through the memory of this process.
+//! run's data is found by its record alone, never through the memory of this process or today's
+//! configuration.
 //!
 //! Unix only: the decider's socket is a Unix socket.
 
@@ -46,7 +47,7 @@ use loom_run::prices::PriceBook;
 use loom_run::runner::{Ended, RunError, Runner};
 use loom_run::workspace::run_dir;
 use loom_store::StoreError;
-use loom_store::runs::{RunEnd, RunStore};
+use loom_store::runs::{RunEnd, RunRow, RunStore};
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -327,10 +328,10 @@ where
             // noted nothing.
             let dir = run_dir(&self.config, run);
             capture::remove_folder(&dir, stopped, "run directory").await;
-            self.remove_data(run, &shared.plan).await;
+            self.remove_data(run, &shared.plan.repo_slug).await;
         }
         ended?;
-        self.close_if_over(run, &shared.plan).await?;
+        self.close_if_over(run).await?;
         Ok(RunResult { run, cause })
     }
 
@@ -366,12 +367,12 @@ where
 
     /// Closes a run that has just ended when nothing of it is to be settled (spec P05 §11.4): the
     /// worker failed it, or Loom ended a refiner or a slicer, which starts again.
-    async fn close_if_over(&self, run: RunId, plan: &RunPlan) -> Result<(), DriverError> {
+    async fn close_if_over(&self, run: RunId) -> Result<(), DriverError> {
         let escalated = self.runs.escalated(run).await?;
         let row = self.runs.get(run).await?;
         let row = row.ok_or(StoreError::NoSuchRun { run })?;
         if outcome_of_ended(&row, escalated) != RunOutcome::Unsettled {
-            self.discard(run, plan).await?;
+            self.discard(&row).await?;
         }
         Ok(())
     }
@@ -394,26 +395,27 @@ where
             .with_limits(self.capturing.config().limits))
     }
 
-    /// Closes the run of `plan` and removes what is left of it: its clone (unless `keep_run_dirs`),
+    /// Closes the run `row` and removes what is left of it: its clone (unless `keep_run_dirs`),
     /// its capture folder and its refs in the inspection repository. Called once its work is pushed or
     /// dropped. It is closed first: a crash in between leaves data of a closed run, which the sweep at
     /// the next start removes. What cannot be removed is logged and left to that sweep too.
     ///
     /// # Errors
     /// [`DriverError::Store`] when the run cannot be closed; its data stays then.
-    pub async fn discard(&self, run: RunId, plan: &RunPlan) -> Result<(), DriverError> {
-        self.runs.close(run).await?;
-        self.remove_data(run, plan).await;
+    pub async fn discard(&self, row: &RunRow) -> Result<(), DriverError> {
+        self.runs.close(row.id).await?;
+        self.remove_data(row.id, &row.inputs.repo.slug).await;
         Ok(())
     }
 
-    /// Removes everything of the run that Loom keeps outside the database.
-    async fn remove_data(&self, run: RunId, plan: &RunPlan) {
+    /// Removes everything of the run, which worked in the repository `slug`, that Loom keeps outside the
+    /// database.
+    async fn remove_data(&self, run: RunId, slug: &str) {
         self.remove_clone(run).await;
         let folder = capture::folder(&self.config.data_dir, run);
         capture::remove_folder(&folder, self.is_stopped(run), "capture folder").await;
         let dropped = async {
-            let repo = self.inspection(&plan.repo_slug).await?;
+            let repo = self.inspection(slug).await?;
             repo.drop_run(run).await
         };
         if let Err(e) = dropped.await {

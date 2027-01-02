@@ -19,7 +19,7 @@ use loom_core::run::{RunId, StopCause};
 use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, ItemStatus, StoryState};
 use loom_store::component::{PauseChange, PauseRequest};
 use loom_store::holds::{HoldStore, NextTry};
-use loom_store::runs::{DeciderCall, NewRun, PrState as Stored, RunEnd, RunInputs};
+use loom_store::runs::{DeciderCall, NewRun, PrState as Stored, RunEnd, RunInputs, RunRepo};
 use loom_store::state::{MoveRequest, Target};
 use loom_store::testing::TestDb;
 use time::{Duration, OffsetDateTime};
@@ -205,6 +205,11 @@ fn new_run(item: &ItemRef, role: Role, attempt: u8) -> NewRun {
                 output_dir: None,
                 epic: None,
                 decider_tool: "mcp__loom__ask_decider".into(),
+            },
+            repo: RunRepo {
+                url: "https://example.test/o/r".into(),
+                slug: "o/r".into(),
+                default_branch: "main".into(),
             },
             mounts: vec![],
             plan_files: Vec::new(),

@@ -11,7 +11,7 @@ use loom_core::run::{RunEvent, RunId, StopCause};
 use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, Target};
 use loom_store::StoreError;
 use loom_store::holds::{HoldStore, NextTry};
-use loom_store::runs::{DeciderCall, NewRun, RunEnd, RunInputs, RunStore};
+use loom_store::runs::{DeciderCall, NewRun, RunEnd, RunInputs, RunRepo, RunStore};
 use loom_store::state::{MoveRequest, StateStore};
 use loom_store::testing::TestDb;
 use serde_json::json;
@@ -56,6 +56,11 @@ async fn started(store: &RunStore) -> Result<RunId, StoreError> {
                 output_dir: None,
                 epic: None,
                 decider_tool: "t".into(),
+            },
+            repo: RunRepo {
+                url: "https://example.test/o/r".into(),
+                slug: "o/r".into(),
+                default_branch: "main".into(),
             },
             mounts: vec![],
             plan_files: vec![],

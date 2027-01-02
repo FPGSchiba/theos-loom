@@ -32,7 +32,7 @@ use crate::config::Config;
 use crate::facts::{FactsError, GatherInput, gather};
 use crate::poll::{Poll, PollError};
 use crate::step::{StepDeps, StepError, discard, execute};
-use flight::Flights;
+use flight::{Flights, InFlight};
 use patience::Patience;
 
 pub use recovery::{Sweep, no_sweep, workspace_sweep};
@@ -240,6 +240,7 @@ impl Reconciler {
         // A server that has recovered has no open record that is not running here.
         let open = self.deps.stores.runs.open().await?;
         let running_here: HashSet<RunId> = open.iter().map(|r| r.id).collect();
+        self.close_given_up(&in_flight).await?;
         let input = GatherInput {
             poll: &poll,
             project: &self.deps.project,
@@ -289,6 +290,22 @@ impl Reconciler {
         Ok(started)
     }
 
+    /// Closes the runs that their item moved on from without finishing them (an epic edited after its
+    /// slicing blocked), and removes their data: nobody asks for them any more. The run of an item with a
+    /// step in progress is that step's to close.
+    async fn close_given_up(&self, in_flight: &InFlight) -> Result<(), ReconcilerError> {
+        for run in self.deps.stores.runs.given_up().await? {
+            if in_flight.items.contains(&(run.kind, run.key.clone())) {
+                continue;
+            }
+            tracing::info!(run = %run.id, item = %run.key, "nothing is left to do for the run; it is closed");
+            if let Err(error) = self.deps.driver.discard(&run).await {
+                tracing::warn!(%error, run = %run.id, "the run is not closed; the next pass tries again");
+            }
+        }
+        Ok(())
+    }
+
     /// The poll a pass decides from.
     async fn poll(&self, source: PollSource) -> Result<Arc<Poll>, ReconcilerError> {
         if source == PollSource::Last
@@ -326,7 +343,7 @@ async fn finish_or_block(
     };
     execute(deps, &block).await?;
     patience.forget(*run);
-    discard(deps, item, *run).await
+    discard(deps, *run).await
 }
 
 /// The item a step is about.

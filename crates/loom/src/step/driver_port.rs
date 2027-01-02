@@ -2,7 +2,7 @@
 //! and stay free of the driver's launcher and stream-store types.
 
 use loom_core::decider::BoxFuture;
-use loom_core::run::{RawStreamStore, RunId};
+use loom_core::run::RawStreamStore;
 use loom_run::launcher::Launcher;
 use loom_store::runs::RunRow;
 
@@ -21,27 +21,18 @@ pub trait RunDriver: Send + Sync {
     /// Loom's inspection repository of the repository `slug` (`owner/name`).
     fn inspection<'a>(&'a self, slug: &'a str) -> BoxFuture<'a, Result<InspectRepo, InspectError>>;
 
-    /// Captures the ended run `row` of `plan` and judges it, as far as that is missing.
-    fn settle<'a>(
-        &'a self,
-        row: &'a RunRow,
-        plan: &'a RunPlan,
-    ) -> BoxFuture<'a, Result<Settled, DriverError>>;
+    /// Captures the ended run `row` and judges it, as far as that is missing.
+    fn settle<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<Settled, DriverError>>;
 
-    /// The capture of the run `row` of `plan` (its refs in the inspection repository and its
+    /// The capture of the run `row` (its refs in the inspection repository and its
     /// folder); `None` when there is none, or when it is gone.
     fn captured<'a>(
         &'a self,
         row: &'a RunRow,
-        plan: &'a RunPlan,
     ) -> BoxFuture<'a, Result<Option<Captured>, DriverError>>;
 
-    /// Closes `run` of `plan` and removes its data, once its work is pushed or dropped.
-    fn discard<'a>(
-        &'a self,
-        run: RunId,
-        plan: &'a RunPlan,
-    ) -> BoxFuture<'a, Result<(), DriverError>>;
+    /// Closes the run `row` and removes its data, once its work is pushed or dropped.
+    fn discard<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<(), DriverError>>;
 
     /// Cancels every run, for the server's shutdown; no run started afterwards gets anywhere.
     fn stop(&self);
@@ -64,28 +55,19 @@ where
         Box::pin(Driver::inspection(self, slug))
     }
 
-    fn settle<'a>(
-        &'a self,
-        row: &'a RunRow,
-        plan: &'a RunPlan,
-    ) -> BoxFuture<'a, Result<Settled, DriverError>> {
-        Box::pin(Driver::settle(self, row, plan))
+    fn settle<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<Settled, DriverError>> {
+        Box::pin(Driver::settle(self, row))
     }
 
     fn captured<'a>(
         &'a self,
         row: &'a RunRow,
-        plan: &'a RunPlan,
     ) -> BoxFuture<'a, Result<Option<Captured>, DriverError>> {
-        Box::pin(Driver::captured(self, row, plan))
+        Box::pin(Driver::captured(self, row))
     }
 
-    fn discard<'a>(
-        &'a self,
-        run: RunId,
-        plan: &'a RunPlan,
-    ) -> BoxFuture<'a, Result<(), DriverError>> {
-        Box::pin(Driver::discard(self, run, plan))
+    fn discard<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<(), DriverError>> {
+        Box::pin(Driver::discard(self, row))
     }
 
     fn stop(&self) {

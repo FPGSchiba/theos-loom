@@ -11,9 +11,9 @@
 use loom_core::state::{Cause, ItemRef, StoryState, Target};
 use loom_store::runs::RunRow;
 
+use super::repos::ComponentRepo;
 use super::story_branch::{self, Lease};
 use super::{StepDeps, StepError, block, transition};
-use crate::driver::RunPlan;
 use crate::inspect::{InspectError, PushLimits, PushPaths, head_ref};
 
 /// Pushes the refiner's work and moves the story.
@@ -21,16 +21,15 @@ pub(super) async fn run(
     deps: &StepDeps,
     item: &ItemRef,
     row: &RunRow,
-    plan: &RunPlan,
     escalated: bool,
 ) -> Result<(), StepError> {
-    let Some(captured) = deps.driver.captured(row, plan).await? else {
-        return lost(deps, item, row, plan, escalated).await;
+    let Some(captured) = deps.driver.captured(row).await? else {
+        return lost(deps, item, row, escalated).await;
     };
-    let repo = deps.repos.find(&item.component).await?;
+    let repo = ComponentRepo::from(&row.inputs.repo);
     let lease = match story_branch::lease(deps, item, row, &repo, &captured.refs().head).await? {
         Lease::At(tip) => tip,
-        Lease::Foreign(why) => return refuse(deps, item, row, plan, escalated, &why).await,
+        Lease::Foreign(why) => return refuse(deps, item, row, escalated, &why).await,
     };
     let brief = &row.inputs.brief;
     let files: Vec<&str> = [&brief.design_path, &brief.plan_path]
@@ -55,7 +54,7 @@ pub(super) async fn run(
     match pushed {
         Ok(_) => {}
         Err(StepError::Inspect(InspectError::Refused(why))) => {
-            return refuse(deps, item, row, plan, escalated, &why).await;
+            return refuse(deps, item, row, escalated, &why).await;
         }
         Err(other) => return Err(other),
     }
@@ -65,7 +64,7 @@ pub(super) async fn run(
         let to = Target::Story(StoryState::Refined);
         transition::apply(deps, item, to, Cause::RunSucceeded { run: row.id }).await?;
     }
-    Ok(deps.driver.discard(row.id, plan).await?)
+    Ok(deps.driver.discard(row).await?)
 }
 
 /// Blocks the story because the run's work is not pushed, and drops its capture.
@@ -73,7 +72,6 @@ async fn refuse(
     deps: &StepDeps,
     item: &ItemRef,
     row: &RunRow,
-    plan: &RunPlan,
     escalated: bool,
     why: &str,
 ) -> Result<(), StepError> {
@@ -84,7 +82,7 @@ async fn refuse(
         refused
     };
     block::block(deps, item, Some(row.id), &note).await?;
-    Ok(deps.driver.discard(row.id, plan).await?)
+    Ok(deps.driver.discard(row).await?)
 }
 
 /// The run has no capture: the disk lost it, or an escalated run's clone could not be captured. A
@@ -93,7 +91,6 @@ async fn lost(
     deps: &StepDeps,
     item: &ItemRef,
     row: &RunRow,
-    plan: &RunPlan,
     escalated: bool,
 ) -> Result<(), StepError> {
     if !escalated {
@@ -101,7 +98,7 @@ async fn lost(
         // step starts again.
         tracing::warn!(run = %row.id, "the refiner's capture is gone; the run is interrupted");
         deps.stores.runs.interrupt(row.id).await?;
-        return Ok(deps.driver.discard(row.id, plan).await?);
+        return Ok(deps.driver.discard(row).await?);
     }
     // The escalation blocks the story either way (R-e); there is nothing to push.
     let why = if row.head_commit.is_none() {
@@ -112,7 +109,7 @@ async fn lost(
     tracing::warn!(run = %row.id, "the escalated refiner has no capture: {why}");
     let note = format!("{}; {why}", escalated_note(row));
     block::block(deps, item, Some(row.id), &note).await?;
-    Ok(deps.driver.discard(row.id, plan).await?)
+    Ok(deps.driver.discard(row).await?)
 }
 
 /// The cause's note of a story whose refiner escalated.

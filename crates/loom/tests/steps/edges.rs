@@ -336,6 +336,31 @@ async fn a_slicer_whose_clone_and_capture_are_gone_starts_again_with_its_attempt
     Ok(())
 }
 
+// Jann moves a component to another repository, or breaks its settings, while a run of it waits for its
+// verdict: the run is judged and pushed where it worked.
+// AC: TU-05.4, TU-05.1
+#[tokio::test]
+async fn a_run_is_settled_and_finished_in_the_repository_it_was_started_in() -> Res<()> {
+    let mut l = Loop::new().await?;
+    l.queued().await?;
+    execute(&l.deps, &start(l.story(), Role::Refiner, 1)).await?;
+    let (item, run) = (l.story(), l.last_run(&l.story()).await?);
+    l.deps.repos = Arc::new(PlanningRepos::new(PlanningClone::at(
+        l.rig.world.file("no-such-clone"),
+    )));
+
+    let settle = Step::Settle {
+        item: item.clone(),
+        run,
+    };
+    execute(&l.deps, &settle).await?;
+    execute(&l.deps, &Step::Finish { item, run }).await?;
+
+    assert_eq!(l.state(&l.story()).await?, "refined");
+    assert!(has_branch(&l.rig.world.component, "story/SH-2"));
+    l.finish().await
+}
+
 #[tokio::test]
 async fn an_escalated_refiner_whose_clone_is_lost_still_blocks_the_story() -> Res<()> {
     let l = Loop::with(Arc::new(Custom {

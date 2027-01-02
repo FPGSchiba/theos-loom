@@ -6,16 +6,10 @@ use loom_core::state::{Cause, ItemRef, StoryState, Target};
 use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError, loom_section, pr_body, transition};
-use crate::driver::RunPlan;
 
 /// Completes the implementer's pull request and moves the story.
-pub(super) async fn run(
-    deps: &StepDeps,
-    item: &ItemRef,
-    row: &RunRow,
-    plan: &RunPlan,
-) -> Result<(), StepError> {
-    let repo = deps.repos.find(&item.component).await?;
+pub(super) async fn run(deps: &StepDeps, item: &ItemRef, row: &RunRow) -> Result<(), StepError> {
+    let repo = &row.inputs.repo;
     let pr = deps
         .gh_for(&repo.slug)
         .find(&repo.slug, &row.branch)
@@ -28,7 +22,7 @@ pub(super) async fn run(
     if runs.pr_for(&repo.slug, pr.number).await?.is_none() {
         runs.pr(&repo.slug, pr.number, item, row.id).await?;
     }
-    let section = loom_section::build(deps, item, row, plan).await?;
+    let section = loom_section::build(deps, item, row).await?;
     let body = pr_body::complete(&pr.body, row.id, &section);
     if body != pr.body {
         deps.gh_for(&repo.slug)
@@ -37,5 +31,5 @@ pub(super) async fn run(
     }
     let to = Target::Story(StoryState::InReview);
     transition::apply(deps, item, to, Cause::PrOpened { pr: pr.number }).await?;
-    Ok(deps.driver.discard(row.id, plan).await?)
+    Ok(deps.driver.discard(row).await?)
 }

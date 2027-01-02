@@ -21,21 +21,16 @@ use loom_core::state::ItemRef;
 use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError, block, plan_check};
-use crate::driver::{Captured, RunPlan};
+use crate::driver::Captured;
 use crate::inspect::{FolderCommit, InspectError, PushLimits, PushPaths};
 
 /// Opens the slicing pull request for the slicer run `row` of `epic`.
-pub(super) async fn run(
-    deps: &StepDeps,
-    epic: &ItemRef,
-    row: &RunRow,
-    plan: &RunPlan,
-) -> Result<(), StepError> {
-    let Some(captured) = deps.driver.captured(row, plan).await? else {
+pub(super) async fn run(deps: &StepDeps, epic: &ItemRef, row: &RunRow) -> Result<(), StepError> {
+    let Some(captured) = deps.driver.captured(row).await? else {
         // The disk lost it: Loom's own interruption, not a failure (R-e).
         tracing::warn!(run = %row.id, "the slicer's capture is gone; the run is interrupted");
         deps.stores.runs.interrupt(row.id).await?;
-        return Ok(deps.driver.discard(row.id, plan).await?);
+        return Ok(deps.driver.discard(row).await?);
     };
     let folder = row
         .inputs
@@ -51,7 +46,7 @@ pub(super) async fn run(
         Ok(folder) => folder,
         Err(why) => {
             let note = format!("the slicing (run {}) cannot be read: {why}", row.id);
-            return refuse(deps, epic, row, plan, &note).await;
+            return refuse(deps, epic, row, &note).await;
         }
     };
     let base = captured
@@ -64,33 +59,39 @@ pub(super) async fn run(
             "the slicing (run {}) leaves the planning repo with errors in `loom plan check`: {why}",
             row.id
         );
-        return refuse(deps, epic, row, plan, &note).await;
+        return refuse(deps, epic, row, &note).await;
     }
     let made = commit_keys(deps, &captured, export.path(), &tickets, row, epic).await?;
     let limits = PushLimits {
         base: &row.base_commit,
         paths: PushPaths::Under(&tickets),
     };
-    let url = deps.poller.config().remote.clone();
+    let repo = &row.inputs.repo;
     let pushed = deps
         .planning_remote
-        .push(captured.repo(), &url, &made, &row.branch, &limits, None)
+        .push(
+            captured.repo(),
+            &repo.url,
+            &made,
+            &row.branch,
+            &limits,
+            None,
+        )
         .await;
     let files = match pushed {
         Ok(files) => files,
         Err(StepError::Inspect(InspectError::Refused(why))) => {
             let note = format!("Loom did not push the slicing (run {}): {why}", row.id);
-            return refuse(deps, epic, row, plan, &note).await;
+            return refuse(deps, epic, row, &note).await;
         }
         Err(other) => return Err(other),
     };
-    let base = deps.poller.config().branch.clone();
-    let number = open_pr(deps, epic, row, &files, &base).await?;
+    let number = open_pr(deps, epic, row, &files).await?;
     let runs = &deps.stores.runs;
-    if runs.pr_for(&deps.planning_repo, number).await?.is_none() {
-        runs.pr(&deps.planning_repo, number, epic, row.id).await?;
+    if runs.pr_for(&repo.slug, number).await?.is_none() {
+        runs.pr(&repo.slug, number, epic, row.id).await?;
     }
-    Ok(deps.driver.discard(row.id, plan).await?)
+    Ok(deps.driver.discard(row).await?)
 }
 
 /// Blocks the epic and drops the run's capture: its work is not pushed.
@@ -98,11 +99,10 @@ async fn refuse(
     deps: &StepDeps,
     epic: &ItemRef,
     row: &RunRow,
-    plan: &RunPlan,
     note: &str,
 ) -> Result<(), StepError> {
     block::block(deps, epic, Some(row.id), note).await?;
-    Ok(deps.driver.discard(row.id, plan).await?)
+    Ok(deps.driver.discard(row).await?)
 }
 
 /// Gives the new stories in `export` their keys and judges the tree against the one in `base`. The
@@ -157,11 +157,11 @@ async fn open_pr(
     epic: &ItemRef,
     row: &RunRow,
     files: &[String],
-    base: &str,
 ) -> Result<u64, StepError> {
+    let repo = &row.inputs.repo;
     if let Some(open) = deps
-        .gh_for(&deps.planning_repo)
-        .find(&deps.planning_repo, &row.branch)
+        .planning_gh
+        .find(&repo.slug, &row.branch)
         .await?
         .filter(|pr| pr.state == "OPEN")
     {
@@ -181,7 +181,7 @@ async fn open_pr(
         epic.key, row.id
     );
     Ok(deps
-        .gh_for(&deps.planning_repo)
-        .create(&deps.planning_repo, base, &row.branch, &title, &body)
+        .planning_gh
+        .create(&repo.slug, &repo.default_branch, &row.branch, &title, &body)
         .await?)
 }

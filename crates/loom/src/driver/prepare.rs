@@ -21,7 +21,7 @@ use loom_run::fault_of;
 use loom_run::kit::Kit;
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, Session};
 use loom_run::workspace::{mirror_path, run_dir};
-use loom_store::runs::{NewRun, RunInputs, RunStore};
+use loom_store::runs::{NewRun, RunInputs, RunRepo, RunStore};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -281,6 +281,11 @@ impl Shared {
         let inputs = RunInputs {
             prompt: prompt(plan),
             brief: brief.clone(),
+            repo: RunRepo {
+                url: plan.repo_url.clone(),
+                slug: plan.repo_slug.clone(),
+                default_branch: plan.default_branch.clone(),
+            },
             mounts,
             plan_files,
         };

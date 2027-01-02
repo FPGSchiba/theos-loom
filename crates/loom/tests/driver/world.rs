@@ -490,11 +490,11 @@ impl Rig {
 
     /// Runs `plan` to its worker's end and settles the run, as the loop's next pass does.
     pub async fn run(&self, plan: RunPlan) -> Result<Ran, DriverError> {
-        let run = self.driver.run(plan.clone()).await?.run;
+        let run = self.driver.run(plan).await?.run;
         let gone = || StoreError::NoSuchRun { run };
         let row = self.runs.get(run).await?.ok_or_else(gone)?;
         if row.closed_at.is_none() {
-            self.driver.settle(&row, &plan).await?;
+            self.driver.settle(&row).await?;
         }
         let row = self.runs.get(run).await?.ok_or_else(gone)?;
         Ok(Ran {
@@ -507,20 +507,15 @@ impl Rig {
         })
     }
 
-    /// The record of `run` and the plan it was made with.
-    pub async fn recorded(&self, run: RunId) -> Res<(RunRow, RunPlan)> {
-        let row = self.runs.get(run).await?.ok_or("the run has no record")?;
-        let plan = match row.role {
-            Role::Slicer => self.world.slicing_plan(),
-            Role::Refiner | Role::Implementer => self.world.plan(row.role, row.attempt, vec![]),
-        };
-        Ok((row, plan))
+    /// The record of `run`.
+    pub async fn recorded(&self, run: RunId) -> Res<RunRow> {
+        Ok(self.runs.get(run).await?.ok_or("the run has no record")?)
     }
 
     /// The capture of `run`, opened again.
     pub async fn captured(&self, run: RunId) -> Res<Option<Captured>> {
-        let (row, plan) = self.recorded(run).await?;
-        Ok(self.driver.captured(&row, &plan).await?)
+        let row = self.recorded(run).await?;
+        Ok(self.driver.captured(&row).await?)
     }
 
     /// Loses the clone and the capture of `run`, as a disk does.

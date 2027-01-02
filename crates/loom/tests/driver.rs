@@ -314,11 +314,11 @@ async fn a_nul_from_a_worker_is_stored_with_its_run() -> Res<()> {
         let line = json!({"role": "implementer", "template": template, "allowed": true, "at": at});
         let whole = format!("{}{line}\n", std::fs::read_to_string(&log)?);
         std::fs::write(&log, whole)?;
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
 
-        let settled = rig.driver.settle(&row, &plan).await?;
+        let settled = rig.driver.settle(&row).await?;
 
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
         assert!(
             matches!(&settled, Settled::Judged(r) if r.passed() == passes),
             "{settled:?}"
@@ -366,26 +366,26 @@ async fn a_capture_that_fails_on_loom_s_side_is_a_fault_and_is_made_again() -> R
     let run = rig.driver.run(plan.clone()).await?.run;
 
     for _ in 0..2 {
-        let (row, _) = rig.recorded(run).await?;
-        let fault = rig.driver.settle(&row, &plan).await;
+        let row = rig.recorded(run).await?;
+        let fault = rig.driver.settle(&row).await;
         assert!(
             matches!(&fault, Err(DriverError::Settle(f))
                 if f.place == Place::Host && f.what.contains("capture: ") && f.what.contains("rootless")),
             "{fault:?}"
         );
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
         assert_eq!(row.stop_cause, Some(StopCause::Completed));
         assert!(row.captured_at.is_none() && row.closed_at.is_none() && row.verdict.is_none());
         assert!(row.interrupted_at.is_none(), "{row:?}");
         assert!(clone_of(&rig, run).is_dir(), "its clone stays");
     }
-    let (row, _) = rig.recorded(run).await?;
-    let settled = rig.driver.settle(&row, &plan).await?;
+    let row = rig.recorded(run).await?;
+    let settled = rig.driver.settle(&row).await?;
     assert!(
         matches!(&settled, Settled::Judged(report) if report.passed()),
         "{settled:?}"
     );
-    let (row, _) = rig.recorded(run).await?;
+    let row = rig.recorded(run).await?;
     assert!(row.captured_at.is_some() && row.closed_at.is_none());
     assert!(!clone_of(&rig, run).exists(), "the capture has all of it");
     rig.finish().await
@@ -407,8 +407,8 @@ async fn a_settle_that_was_cut_off_is_made_again_by_another_process() -> Res<()>
     std::fs::create_dir_all(folder.join("logs"))?;
     std::fs::write(folder.join("run.bundle"), "half of a bundle")?;
     rig.restart(limits());
-    let (row, _) = rig.recorded(run).await?;
-    let first = rig.driver.settle(&row, &plan).await?;
+    let row = rig.recorded(run).await?;
+    let first = rig.driver.settle(&row).await?;
     assert!(
         matches!(&first, Settled::Judged(r) if r.passed()),
         "{first:?}"
@@ -422,7 +422,7 @@ async fn a_settle_that_was_cut_off_is_made_again_by_another_process() -> Res<()>
         .run(rig_two.world.plan(Role::Refiner, 1, vec![]))
         .await?;
     let mut rig_two = rig_two;
-    let (row, plan_two) = rig_two.recorded(other.run).await?;
+    let row = rig_two.recorded(other.run).await?;
     let inspection = rig_two.driver.inspection("shop/web").await?;
     for name in ["head", "snapshot"] {
         let reference = format!("refs/runs/{}/{name}", other.run);
@@ -432,7 +432,7 @@ async fn a_settle_that_was_cut_off_is_made_again_by_another_process() -> Res<()>
         )?;
     }
     rig_two.restart(limits());
-    let second = rig_two.driver.settle(&row, &plan_two).await?;
+    let second = rig_two.driver.settle(&row).await?;
     assert!(
         matches!(&second, Settled::Judged(r) if r.passed()),
         "{second:?}"
@@ -442,8 +442,8 @@ async fn a_settle_that_was_cut_off_is_made_again_by_another_process() -> Res<()>
     // After it was stored: the capture is opened again, and not made again.
     let made = std::fs::metadata(folder.join("run.bundle"))?.modified()?;
     rig.restart(limits());
-    let (row, _) = rig.recorded(run).await?;
-    let again = rig.driver.settle(&row, &plan).await?;
+    let row = rig.recorded(run).await?;
+    let again = rig.driver.settle(&row).await?;
     assert!(
         matches!(&again, Settled::Judged(r) if r.passed()),
         "{again:?}"
@@ -467,8 +467,8 @@ async fn a_run_is_settled_without_the_mirror_and_without_the_inspection_reposito
     let run = rig.driver.run(plan.clone()).await?.run;
     std::fs::remove_dir_all(rig.world.data.join("mirrors"))?;
 
-    let (row, _) = rig.recorded(run).await?;
-    let settled = rig.driver.settle(&row, &plan).await?;
+    let row = rig.recorded(run).await?;
+    let settled = rig.driver.settle(&row).await?;
 
     assert!(
         matches!(&settled, Settled::Judged(r) if r.passed()),
@@ -487,8 +487,8 @@ async fn a_run_is_settled_without_the_mirror_and_without_the_inspection_reposito
     // While the remote is away the base can't be fetched: that is the repository's fault.
     let away = rig.world.file("component-away.git");
     std::fs::rename(&rig.world.component, &away)?;
-    let (row, _) = rig.recorded(second).await?;
-    let fault = rig.driver.settle(&row, &plan).await;
+    let row = rig.recorded(second).await?;
+    let fault = rig.driver.settle(&row).await;
     let repository = Place::Repository {
         repo: "shop/web".to_owned(),
     };
@@ -497,7 +497,7 @@ async fn a_run_is_settled_without_the_mirror_and_without_the_inspection_reposito
         "{fault:?}"
     );
     std::fs::rename(&away, &rig.world.component)?;
-    let settled = rig.driver.settle(&row, &plan).await?;
+    let settled = rig.driver.settle(&row).await?;
     assert!(
         matches!(&settled, Settled::Judged(r) if r.passed()),
         "{settled:?}"
@@ -537,17 +537,17 @@ async fn a_pinned_base_that_the_disk_lost_costs_the_run_nothing() -> Res<()> {
     let rig = Rig::new().await?;
     let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
     let run = rig.driver.run(plan.clone()).await?.run;
-    let (row, _) = rig.recorded(run).await?;
+    let row = rig.recorded(run).await?;
     let inspection = rig.driver.inspection("shop/web").await?;
     lose_object(inspection.path(), &row.base_commit)?;
 
-    let settled = rig.driver.settle(&row, &plan).await?;
+    let settled = rig.driver.settle(&row).await?;
 
     assert!(
         matches!(&settled, Settled::Judged(r) if r.passed()),
         "{settled:?}"
     );
-    let (row, _) = rig.recorded(run).await?;
+    let row = rig.recorded(run).await?;
     assert_eq!(row.stop_cause, Some(StopCause::Completed));
     rig.finish().await
 }
@@ -558,11 +558,10 @@ async fn a_pinned_base_that_the_disk_lost_costs_the_run_nothing() -> Res<()> {
 #[tokio::test]
 async fn a_repository_that_cannot_take_a_capture_again_does_not_drop_it() -> Res<()> {
     let rig = Rig::new().await?;
-    let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
     let run = refined(&rig).await?.run;
     let inspection = rig.driver.inspection("shop/web").await?;
     let repo = inspection.path();
-    let (row, _) = rig.recorded(run).await?;
+    let row = rig.recorded(run).await?;
     let head = row.head_commit.clone().ok_or("no head")?;
     lose_object(repo, &head)?;
     for name in ["head", "snapshot"] {
@@ -573,7 +572,7 @@ async fn a_repository_that_cannot_take_a_capture_again_does_not_drop_it() -> Res
     std::fs::remove_dir(&packs)?;
     std::fs::write(&packs, "")?;
 
-    let fault = rig.driver.settle(&row, &plan).await;
+    let fault = rig.driver.settle(&row).await;
 
     let repository = Place::Repository {
         repo: "shop/web".to_owned(),
@@ -582,11 +581,11 @@ async fn a_repository_that_cannot_take_a_capture_again_does_not_drop_it() -> Res
         matches!(&fault, Err(DriverError::Settle(f)) if f.place == repository),
         "{fault:?}"
     );
-    let (row, _) = rig.recorded(run).await?;
+    let row = rig.recorded(run).await?;
     assert!(row.interrupted_at.is_none() && row.closed_at.is_none());
     std::fs::remove_file(&packs)?;
     std::fs::create_dir(&packs)?;
-    let settled = rig.driver.settle(&row, &plan).await?;
+    let settled = rig.driver.settle(&row).await?;
     assert!(
         matches!(&settled, Settled::Judged(r) if r.passed()),
         "{settled:?}"
@@ -608,12 +607,12 @@ async fn a_run_whose_clone_and_capture_are_gone_is_interrupted_and_closed() -> R
             rig.driver.run(plan.clone()).await?.run
         };
         rig.lose(run);
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
 
-        let settled = rig.driver.settle(&row, &plan).await?;
+        let settled = rig.driver.settle(&row).await?;
 
         assert!(matches!(settled, Settled::NoCheckpoint), "{settled:?}");
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
         assert!(row.interrupted_at.is_some() && row.closed_at.is_some());
         assert_eq!(row.stop_cause, Some(StopCause::Completed), "its end stays");
     }
@@ -636,8 +635,8 @@ async fn a_damaged_capture_is_made_again_while_the_clone_is_there() -> Res<()> {
             std::fs::write(folder.join("capture.json"), "{")?;
         }
         assert!(rig.captured(run).await?.is_none());
-        let (row, plan) = rig.recorded(run).await?;
-        let settled = rig.driver.settle(&row, &plan).await?;
+        let row = rig.recorded(run).await?;
+        let settled = rig.driver.settle(&row).await?;
         assert!(
             matches!(&settled, Settled::Judged(r) if r.passed()),
             "{settled:?}"
@@ -695,11 +694,11 @@ async fn an_implementer_that_loom_ended_is_captured_and_closed() -> Res<()> {
         let run = rig.driver.run(plan.clone()).await?.run;
         // As a crash leaves it, and the next start's recovery ends it.
         rig.runs.interrupt(run).await?;
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
 
-        let settled = rig.driver.settle(&row, &plan).await?;
+        let settled = rig.driver.settle(&row).await?;
 
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
         assert!(row.closed_at.is_some() && row.verdict.is_none(), "{row:?}");
         assert_eq!(row.stop_cause, Some(StopCause::Completed));
         assert!(!clone_of(&rig, run).exists());
@@ -776,12 +775,12 @@ async fn an_implementer_that_a_limit_an_outage_or_a_stop_ended_keeps_its_cause()
         if detached {
             git(&clone_of(&rig, run), &["checkout", "-q", "--detach"])?;
         }
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
         assert!(row.closed_at.is_none(), "{end}");
 
-        let settled = rig.driver.settle(&row, &plan).await?;
+        let settled = rig.driver.settle(&row).await?;
 
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
         assert_eq!(row.stop_cause, Some(ended.cause), "{end}");
         assert!(row.closed_at.is_some() && row.verdict.is_none(), "{row:?}");
         assert!(row.interrupted_at.is_none(), "{row:?}");
@@ -804,7 +803,7 @@ async fn an_implementer_that_a_limit_an_outage_or_a_stop_ended_keeps_its_cause()
 async fn a_run_is_closed_at_its_end_unless_it_is_to_be_settled() -> Res<()> {
     let rig = Rig::new().await?;
     let closed = async |run| -> Res<bool> {
-        let (row, _) = rig.recorded(run).await?;
+        let row = rig.recorded(run).await?;
         assert!(row.ended_at.is_some());
         let there = clone_of(&rig, run).exists();
         assert_eq!(there, row.closed_at.is_none(), "{row:?}");
@@ -839,7 +838,7 @@ async fn a_run_is_closed_at_its_end_unless_it_is_to_be_settled() -> Res<()> {
         let (ended, ()) = tokio::join!(rig.driver.run(rig.world.plan(role, 1, vec![])), stop);
         let ended = ended?;
         assert_eq!(ended.cause, StopCause::Cancelled);
-        let (row, _) = rig.recorded(ended.run).await?;
+        let row = rig.recorded(ended.run).await?;
         assert_eq!(row.closed_at.is_some(), over, "{role}");
         assert_eq!(clone_of(&rig, ended.run).exists(), !over, "{role}");
         rig.finish().await?;
@@ -1157,21 +1156,22 @@ async fn a_verdict_that_cannot_be_made_is_a_fault_and_the_run_is_judged_later() 
     let run = rig.driver.run(plan.clone()).await?.run;
     rig.fail_views(1000)?;
 
-    let (row, _) = rig.recorded(run).await?;
-    let fault = rig.driver.settle(&row, &plan).await;
+    let row = rig.recorded(run).await?;
+    let fault = rig.driver.settle(&row).await;
 
     let repository = Place::Repository {
         repo: "shop/web".to_owned(),
     };
     assert!(
-        matches!(&fault, Err(DriverError::Settle(f)) if f.place == repository),
+        matches!(&fault, Err(DriverError::Settle(f)) if f.place == repository
+            && f.what.starts_with("the verdict could not be made: gh: ")),
         "{fault:?}"
     );
-    let (row, _) = rig.recorded(run).await?;
+    let row = rig.recorded(run).await?;
     assert_eq!(row.stop_cause, Some(StopCause::Completed));
     assert!(row.captured_at.is_some() && row.verdict.is_none() && row.closed_at.is_none());
     rig.fail_views(0)?;
-    let settled = rig.driver.settle(&row, &plan).await?;
+    let settled = rig.driver.settle(&row).await?;
     assert!(
         matches!(&settled, Settled::Judged(r) if r.passed()),
         "{settled:?}"
@@ -1399,8 +1399,8 @@ async fn a_configuration_that_keeps_run_directories_keeps_them_on_discard() -> R
 impl Rig {
     /// Closes `run` and removes its data, as its finish does.
     pub async fn discard(&self, run: loom_core::run::RunId) -> Res<()> {
-        let (_, plan) = self.recorded(run).await?;
-        Ok(self.driver.discard(run, &plan).await?)
+        let row = self.recorded(run).await?;
+        Ok(self.driver.discard(&row).await?)
     }
 
     /// The same rig with a price book, which only has to be accepted.
@@ -1474,8 +1474,8 @@ async fn a_run_whose_session_did_not_stop_keeps_its_permissions() -> Res<()> {
         let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
         let run = rig.driver.run(plan.clone()).await?.run;
         if !stays {
-            let (row, _) = rig.recorded(run).await?;
-            rig.driver.settle(&row, &plan).await?;
+            let row = rig.recorded(run).await?;
+            rig.driver.settle(&row).await?;
         }
         rig.discard(run).await?;
         let closed = clone_of(&rig, run).join("closed");
@@ -1505,10 +1505,10 @@ async fn a_session_that_did_not_stop_is_removed_before_its_run_is_captured() -> 
     std::fs::write(&marker, "")?;
     let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
     let run = rig.driver.run(plan.clone()).await?.run;
-    let (row, _) = rig.recorded(run).await?;
+    let row = rig.recorded(run).await?;
 
     for _ in 0..2 {
-        let fault = rig.driver.settle(&row, &plan).await;
+        let fault = rig.driver.settle(&row).await;
         assert!(
             matches!(&fault, Err(DriverError::Settle(f))
                 if f.place == Place::Host && f.what.contains("does not go away")),
@@ -1518,7 +1518,7 @@ async fn a_session_that_did_not_stop_is_removed_before_its_run_is_captured() -> 
         assert!(!rig.world.data.join("captures").exists(), "nothing began");
     }
     std::fs::remove_file(&marker)?;
-    let settled = rig.driver.settle(&row, &plan).await?;
+    let settled = rig.driver.settle(&row).await?;
 
     assert!(
         matches!(&settled, Settled::Judged(r) if r.passed()),

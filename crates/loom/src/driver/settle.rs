@@ -25,7 +25,7 @@ use loom_store::StoreError;
 use loom_store::runs::RunRow;
 
 use super::capture::Failure;
-use super::{Captured, Driver, DriverError, RunPlan, judge};
+use super::{Captured, Driver, DriverError, judge};
 use crate::verdict::{Check, Finding, Report};
 
 /// What settling a run came to.
@@ -53,7 +53,7 @@ where
     L: Launcher + 'static,
     S: RawStreamStore + Clone + 'static,
 {
-    /// Does what is missing between the end of the run `row` of `plan` and its verdict: captures its
+    /// Does what is missing between the end of the run `row` and its verdict: captures its
     /// clone, unless that is done, and judges it. A run that the decider escalated or that Loom ended
     /// is captured and not judged.
     ///
@@ -66,17 +66,17 @@ where
     /// # Errors
     /// [`DriverError::Settle`] for a fault of Loom's, [`DriverError::Store`] when the database fails:
     /// nothing of the run is lost, and the next settle goes on.
-    pub async fn settle(&self, row: &RunRow, plan: &RunPlan) -> Result<Settled, DriverError> {
+    pub async fn settle(&self, row: &RunRow) -> Result<Settled, DriverError> {
         self.stop_leftovers(row.id).await?;
-        let captured = match self.captured(row, plan).await? {
+        let captured = match self.captured(row).await? {
             Some(captured) => Box::new(captured),
-            None => match self.capture_afresh(row, plan).await? {
+            None => match self.capture_afresh(row).await? {
                 Afresh::Captured(captured) => captured,
-                Afresh::Refused(why) => return self.refused(row, plan, why).await,
+                Afresh::Refused(why) => return self.refused(row, why).await,
                 Afresh::Gone => {
                     tracing::warn!(run = %row.id, "the run's clone and capture are gone; it is interrupted");
                     self.runs.interrupt(row.id).await?;
-                    self.discard(row.id, plan).await?;
+                    self.discard(row).await?;
                     return Ok(Settled::NoCheckpoint);
                 }
             },
@@ -84,12 +84,12 @@ where
         self.remove_clone(row.id).await;
         let escalated = self.runs.escalated(row.id).await?;
         let report = if completed(row) && !escalated {
-            Some(self.judge(row, plan, &captured).await?)
+            Some(self.judge(row, &captured).await?)
         } else {
             None
         };
         if !to_finish(row.role, escalated, report.as_ref()) {
-            self.discard(row.id, plan).await?;
+            self.discard(row).await?;
         }
         Ok(report.map_or(Settled::Kept, Settled::Judged))
     }
@@ -108,36 +108,32 @@ where
         Ok(())
     }
 
-    /// The capture of the run `row` of `plan`, opened again from its folder and its refs; `None` when
+    /// The capture of the run `row`, opened again from its folder and its refs; `None` when
     /// it has none yet, or when its data is gone.
     ///
     /// # Errors
     /// [`DriverError::Settle`] when Loom cannot read it.
-    pub async fn captured(
-        &self,
-        row: &RunRow,
-        plan: &RunPlan,
-    ) -> Result<Option<Captured>, DriverError> {
+    pub async fn captured(&self, row: &RunRow) -> Result<Option<Captured>, DriverError> {
         if row.captured_at.is_none() {
             return Ok(None);
         }
         self.capturing
-            .reopen(&self.config.data_dir, row, plan, &self.remote_of(plan.role))
+            .reopen(&self.config.data_dir, row, &self.remote_of(row.role))
             .await
             .map_err(DriverError::Settle)
     }
 
     /// Captures the clone of `row` from the start, whatever an earlier try left, and stores that it
     /// is captured.
-    async fn capture_afresh(&self, row: &RunRow, plan: &RunPlan) -> Result<Afresh, DriverError> {
+    async fn capture_afresh(&self, row: &RunRow) -> Result<Afresh, DriverError> {
         let run = row.id;
         let Some(worker) = WorkerClone::ended(&self.config, run) else {
             return Ok(Afresh::Gone);
         };
-        let (data_dir, remote) = (&self.config.data_dir, self.remote_of(plan.role));
+        let (data_dir, remote) = (&self.config.data_dir, self.remote_of(row.role));
         let taken = self
             .capturing
-            .take(data_dir, row, plan, &worker, &remote, self.is_stopped(run))
+            .take(data_dir, row, &worker, &remote, self.is_stopped(run))
             .await;
         let captured = match taken {
             Ok(captured) => captured,
@@ -156,15 +152,10 @@ where
 
     /// The worker's clone cannot be captured, for the reason `why`. A run that completed is failed by
     /// it and uses its retry; one that ended another way keeps its cause.
-    async fn refused(
-        &self,
-        row: &RunRow,
-        plan: &RunPlan,
-        why: String,
-    ) -> Result<Settled, DriverError> {
+    async fn refused(&self, row: &RunRow, why: String) -> Result<Settled, DriverError> {
         tracing::warn!(run = %row.id, "the worker's clone cannot be captured: {why}");
         if !completed(row) {
-            self.discard(row.id, plan).await?;
+            self.discard(row).await?;
             return Ok(Settled::NoCheckpoint);
         }
         let report = Report {
@@ -175,20 +166,14 @@ where
         self.runs
             .capture_failed(row.id, &cause, &stored(row, &report)?)
             .await?;
-        self.remove_data(row.id, plan).await;
+        self.remove_data(row.id, &row.inputs.repo.slug).await;
         Ok(Settled::Judged(report))
     }
 
     /// Judges the captured run and stores its verdict.
-    async fn judge(
-        &self,
-        row: &RunRow,
-        plan: &RunPlan,
-        captured: &Captured,
-    ) -> Result<Report, DriverError> {
+    async fn judge(&self, row: &RunRow, captured: &Captured) -> Result<Report, DriverError> {
         let calls = self.runs.calls(row.id).await?;
-        let (brief, prs) = (&row.inputs.brief, self.pr.as_ref());
-        let report = judge::verdict(&self.capturing, plan, brief, captured, &calls, prs)
+        let report = judge::verdict(&self.capturing, row, captured, &calls, self.pr.as_ref())
             .await
             .map_err(DriverError::Settle)?;
         self.runs

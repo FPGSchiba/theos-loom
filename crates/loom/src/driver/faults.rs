@@ -3,11 +3,12 @@
 //! the compiler asks for it.
 
 use loom_core::fault::{Fault, Place};
+use loom_core::state::ItemKind;
 use loom_plan::ReadError;
 use loom_run::check::CheckError;
 use loom_run::git::GitError;
+use loom_store::runs::RunRow;
 
-use super::RunPlan;
 use crate::git_auth::AuthError;
 use crate::inspect::InspectError;
 use crate::step::StepError;
@@ -66,11 +67,19 @@ pub(super) fn remote(error: &StepError, repo: &str) -> Fault {
     Fault::new(place, error.to_string())
 }
 
-/// The fault of a verdict on a run of `plan` that could not be made. What the worker left unreadable is
-/// a finding, not an error; where such an error comes here all the same, it is the item's.
-pub(super) fn check(error: &CheckError, plan: &RunPlan) -> Fault {
-    let place = match error {
-        CheckError::Git(_) | CheckError::Gh(_) => repository(&plan.repo_slug),
+/// The fault of a verdict on the run `row` that could not be made. What the worker left unreadable is a
+/// finding, not an error; where such an error comes here all the same, it is the item's.
+pub(super) fn check(error: &CheckError, row: &RunRow) -> Fault {
+    Fault::new(
+        check_place(error, &row.inputs.repo.slug, row.kind, &row.key),
+        format!("the verdict could not be made: {error}"),
+    )
+}
+
+/// The place of [`check`]'s fault, of a run on the item `key` in the repository `repo`.
+fn check_place(error: &CheckError, repo: &str, kind: ItemKind, key: &str) -> Place {
+    match error {
+        CheckError::Git(_) | CheckError::Gh(_) => repository(repo),
         CheckError::NotRun(_)
         | CheckError::Io { .. }
         | CheckError::DeciderLog(_)
@@ -83,51 +92,17 @@ pub(super) fn check(error: &CheckError, plan: &RunPlan) -> Fault {
         | CheckError::TooLarge(_)
         | CheckError::Log { .. }
         | CheckError::Plan(ReadError::NoLoomToml(_)) => Place::Item {
-            kind: plan.item.kind,
-            key: plan.item.key.clone(),
+            kind,
+            key: key.to_owned(),
         },
-    };
-    Fault::new(place, format!("the verdict could not be made: {error}"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use loom_core::kit::Role;
-    use loom_core::state::{ItemKind, ItemRef};
-    use loom_run::caps::Caps;
-    use loom_run::config::KitRef;
-
     use super::*;
-    use crate::poll::PlanningClone;
-
-    fn plan() -> RunPlan {
-        RunPlan {
-            item: ItemRef {
-                project: "p".into(),
-                kind: ItemKind::Story,
-                key: "S1".into(),
-                component: "c".into(),
-                epic: None,
-            },
-            role: Role::Implementer,
-            attempt: 1,
-            earlier_runs: Vec::new(),
-            planning: PlanningClone::at("/nowhere"),
-            repo_url: "u".into(),
-            repo_slug: "o/n".into(),
-            branch: "story/S1".into(),
-            default_branch: "main".into(),
-            kit: KitRef {
-                repository: "k".into(),
-                version: "v1".into(),
-            },
-            kit_slug: "o/kit".into(),
-            caps: Caps::default(),
-            model: None,
-        }
-    }
 
     fn away() -> GitError {
         GitError::TimedOut {
@@ -200,9 +175,8 @@ mod tests {
             ),
             (CheckError::NotLoaded("the tip"), item),
         ] {
-            let fault = check(&error, &plan());
-            assert_eq!(fault.place, place, "{error}");
-            assert!(fault.what.contains(&error.to_string()), "{fault}");
+            let told = check_place(&error, "o/n", ItemKind::Story, "S1");
+            assert_eq!(told, place, "{error}");
         }
     }
 }

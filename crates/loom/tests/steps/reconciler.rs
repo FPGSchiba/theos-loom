@@ -22,7 +22,7 @@ use loom_core::reconcile::Step;
 use loom_core::run::{RunId, StopCause};
 use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
 use loom_run::config::RunConfig;
-use loom_store::runs::{NewRun, RunEnd, RunInputs, RunRow};
+use loom_store::runs::{NewRun, RunEnd, RunInputs, RunRepo, RunRow};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -76,28 +76,19 @@ impl RunDriver for Gate {
         self.inner.inspection(slug)
     }
 
-    fn settle<'a>(
-        &'a self,
-        row: &'a RunRow,
-        plan: &'a RunPlan,
-    ) -> BoxFuture<'a, Result<Settled, DriverError>> {
-        self.inner.settle(row, plan)
+    fn settle<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<Settled, DriverError>> {
+        self.inner.settle(row)
     }
 
     fn captured<'a>(
         &'a self,
         row: &'a RunRow,
-        plan: &'a RunPlan,
     ) -> BoxFuture<'a, Result<Option<Captured>, DriverError>> {
-        self.inner.captured(row, plan)
+        self.inner.captured(row)
     }
 
-    fn discard<'a>(
-        &'a self,
-        run: RunId,
-        plan: &'a RunPlan,
-    ) -> BoxFuture<'a, Result<(), DriverError>> {
-        self.inner.discard(run, plan)
+    fn discard<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<(), DriverError>> {
+        self.inner.discard(row)
     }
 
     /// A held run goes on into the driver, which cancels it.
@@ -169,6 +160,11 @@ fn new_run(item: &ItemRef, role: Role, attempt: u8) -> NewRun {
                 output_dir: None,
                 epic: None,
                 decider_tool: "mcp__loom__ask_decider".into(),
+            },
+            repo: RunRepo {
+                url: "u".into(),
+                slug: crate::loop_world::COMPONENT_SLUG.into(),
+                default_branch: "main".into(),
             },
             mounts: Vec::new(),
             plan_files: Vec::new(),
@@ -499,6 +495,43 @@ async fn a_sweep_that_fails_stops_the_loop_before_it_closes_anything() -> Res<()
     );
     let row = l.deps.stores.runs.get(crashed).await?.ok_or("no run")?;
     assert!(row.closed_at.is_none());
+    l.finish().await
+}
+
+// Jann edits an epic whose slicing blocked: it goes back to intake, and nobody will ever finish the
+// slicer's run. Its data does not wait for a restart.
+// AC: TU-05.4, TU-05.6
+#[tokio::test]
+async fn a_run_its_item_moved_on_from_is_closed_by_the_next_pass() -> Res<()> {
+    let l = Loop::new().await?;
+    l.slicing().await?;
+    let slicer = Step::StartRun {
+        item: l.epic(),
+        role: Role::Slicer,
+        attempt: 1,
+    };
+    loom::step::execute(&l.deps, &slicer).await?;
+    let run = l.last_run(&l.epic()).await?;
+    let runs = &l.deps.stores.runs;
+    let open = new_run(&l.story(), Role::Refiner, 1);
+    runs.start(&open).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let back = [EpicState::Blocked, EpicState::Intake].map(Target::Epic);
+    l.seed(&l.epic(), &back).await?;
+    assert!(l.run_dir(run).exists());
+
+    rec.pass(PollSource::Fresh).await?;
+    rec.idle().await;
+
+    let row = runs.get(run).await?.ok_or("no run")?;
+    assert!(row.closed_at.is_some() && row.verdict.is_none(), "{row:?}");
+    assert!(!l.run_dir(run).exists());
+    let inspection = l.deps.driver.inspection("shop/planning").await?;
+    let refs = crate::world::git(inspection.path(), &["for-each-ref", "refs/runs/"])?;
+    assert_eq!(refs, "");
+    // A run without an end is never touched.
+    let row = runs.get(open.id).await?.ok_or("no run")?;
+    assert!(row.ended_at.is_none() && row.closed_at.is_none());
     l.finish().await
 }
 

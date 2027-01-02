@@ -12,9 +12,9 @@ It stores:
 - component pauses: an append-only event log (`component_events`) and the current status
   (`component_state`), and the compliance stories Loom recorded (`compliance_stories`), from
   `0003_component.sql`.
-- run records (P05, `runs`): `RunStore` stores a run's inputs (prompt, brief, mount hashes), its
-  events, its end with the verdict and stop cause, the decider calls of the run and the pull
-  requests it opened (`prs`). Runs are facts (T6): an interrupted run is marked with
+- run records (P05, `runs`): `RunStore` stores a run's inputs (prompt, brief, repository, mount
+  hashes), its events, its end with the verdict and stop cause, the decider calls of the run and the
+  pull requests it opened (`prs`). Runs are facts (T6): an interrupted run is marked with
   `interrupted_at`, and its cause and verdict stay. The stages after the end (`captured_at`, the
   verdict, `closed_at`) are written one by one. One write replaces a cause and a verdict:
   `capture_failed` gives a completed run whose clone could not be captured the cause `Failed` and a

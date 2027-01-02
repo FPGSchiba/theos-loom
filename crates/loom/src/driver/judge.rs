@@ -7,32 +7,31 @@
 //! Nothing here touches the worker's clone.
 
 use loom_core::fault::Fault;
-use loom_core::kit::{Brief, Role};
+use loom_core::kit::Role;
 use loom_run::check::CheckError;
-use loom_store::runs::DeciderCall;
+use loom_store::runs::{DeciderCall, RunRow};
 
-use super::{Captured, Capturing, RunPlan, faults};
+use super::{Captured, Capturing, faults};
 use crate::verdict::{
     self, BranchPrs, CapturedView, Evidence, PrFacts, Report, RulesRepo, ViewCaps,
 };
 
-/// The verdict on the work of the run of `plan` that `captured` holds, from the run's recorded
-/// decider calls; its pull request is the one of the plan's branch of the plan's repository.
+/// The verdict on the work of the run `row` that `captured` holds, from the run's recorded decider
+/// calls; its pull request is the one of the run's branch of the run's repository.
 ///
 /// # Errors
 /// Loom's fault, at its place, when a fact cannot be loaded or a check cannot be made. What the worker
 /// left unreadable is a finding in the report.
 pub(super) async fn verdict(
     capturing: &Capturing,
-    plan: &RunPlan,
-    brief: &Brief,
+    row: &RunRow,
     captured: &Captured,
     calls: &[DeciderCall],
     prs: &dyn BranchPrs,
 ) -> Result<Report, Fault> {
-    let of = |e: CheckError| faults::check(&e, plan);
+    let of = |e: CheckError| faults::check(&e, row);
     let config = capturing.config();
-    let run = captured.capture().manifest.run;
+    let (run, repo) = (row.id, &row.inputs.repo);
     let mut view = CapturedView::new(
         captured.repo().clone(),
         captured.refs().clone(),
@@ -42,24 +41,24 @@ pub(super) async fn verdict(
             max_log_bytes: config.limits.max_log_bytes,
         },
     );
-    match plan.role {
+    match row.role {
         Role::Implementer => {
-            let tip = capturing.tip(plan).await?;
-            let pr = pull_request(capturing, plan, tip.as_deref(), prs)
+            let tip = capturing.tip(row).await?;
+            let pr = pull_request(capturing, row, tip.as_deref(), prs)
                 .await
                 .map_err(of)?;
             view = view.with_pr(pr).with_tip(tip);
-            capturing.fetch_base(captured, plan, run).await?;
+            capturing.fetch_base(captured, row).await?;
         }
         Role::Slicer => view = view.with_plan_tree().await.map_err(of)?,
         Role::Refiner => {}
     }
     verdict::verdict_captured(
-        plan.role,
-        brief.clone(),
+        row.role,
+        row.inputs.brief.clone(),
         view,
-        RulesRepo::inspection(captured.repo().path(), run, &plan.default_branch),
-        Evidence::from_calls(&plan.item.key, calls),
+        RulesRepo::inspection(captured.repo().path(), run, &repo.default_branch),
+        Evidence::from_calls(&row.key, calls),
     )
     .await
     .map_err(of)
@@ -81,14 +80,14 @@ enum Again {
 /// `tip`: GitHub takes a push into a pull request a little later. The verdict judges what it is then.
 async fn pull_request(
     capturing: &Capturing,
-    plan: &RunPlan,
+    row: &RunRow,
     tip: Option<&str>,
     prs: &dyn BranchPrs,
 ) -> Result<Option<PrFacts>, CheckError> {
     let read = capturing
         .backoff()
         .read("the pull request of the run's branch", || async {
-            let pr = prs.of_branch(&plan.repo_slug, &plan.branch).await?;
+            let pr = prs.of_branch(&row.inputs.repo.slug, &row.branch).await?;
             match pr {
                 Some(pr) if pr.state == "OPEN" && tip.is_some_and(|tip| tip != pr.head) => {
                     Err(Again::Behind(Box::new(pr)))

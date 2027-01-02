@@ -5,7 +5,7 @@
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 
-use super::{StepDeps, StepError, start};
+use super::{StepDeps, StepError};
 use crate::driver::Settled;
 
 /// Settles `run` of `item`.
@@ -24,8 +24,7 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
     if row.closed_at.is_some() {
         return Ok(());
     }
-    let plan = start::plan_of(deps, item, &row).await?;
-    let came_to = match deps.driver.settle(&row, &plan).await? {
+    let came_to = match deps.driver.settle(&row).await? {
         Settled::Judged(report) if report.passed() => "passed",
         Settled::Judged(_) => "failed its check",
         Settled::Kept => "captured, no verdict needed",
@@ -35,12 +34,11 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
     Ok(())
 }
 
-/// Closes `run` of `item`, whose work is given up, and removes its data.
+/// Closes `run`, whose work is given up, and removes its data.
 ///
 /// # Errors
 /// [`StepError`] when the run cannot be read or closed.
-pub(crate) async fn discard(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(), StepError> {
+pub(crate) async fn discard(deps: &StepDeps, run: RunId) -> Result<(), StepError> {
     let row = deps.record(run).await?;
-    let plan = start::plan_of(deps, item, &row).await?;
-    Ok(deps.driver.discard(run, &plan).await?)
+    Ok(deps.driver.discard(&row).await?)
 }

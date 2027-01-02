@@ -6,7 +6,7 @@ use loom_core::run::RunId;
 use loom_core::state::{ItemKind, ItemRef};
 use loom_gate::ports::RunLookup;
 use loom_gate::repo::RepoId;
-use loom_store::runs::{NewRun, RunInputs, RunStore};
+use loom_store::runs::{NewRun, RunInputs, RunRepo, RunStore};
 use loom_store::testing::TestDb;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -46,6 +46,11 @@ fn run(role: Role) -> NewRun {
                 output_dir: None,
                 epic: None,
                 decider_tool: "t".into(),
+            },
+            repo: RunRepo {
+                url: "https://example.test/o/r".into(),
+                slug: "o/r".into(),
+                default_branch: "main".into(),
             },
             mounts: vec![],
             plan_files: Vec::new(),

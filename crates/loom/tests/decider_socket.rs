@@ -29,7 +29,7 @@ use loom_run::check::DEFAULT_MAX_DOCUMENT_BYTES;
 use loom_run::decider_log::{self, LogEntry};
 use loom_run::dispatch::Template;
 use loom_run::dispatch::answers::{AnswerEntry, record};
-use loom_store::runs::{NewRun, RunInputs, RunStore};
+use loom_store::runs::{NewRun, RunInputs, RunRepo, RunStore};
 use loom_store::testing::TestDb;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
@@ -81,6 +81,11 @@ fn new_run(id: RunId) -> NewRun {
         inputs: RunInputs {
             prompt: String::new(),
             brief: brief(id),
+            repo: RunRepo {
+                url: "https://example.test/o/r".into(),
+                slug: "o/r".into(),
+                default_branch: "main".into(),
+            },
             mounts: vec![],
             plan_files: Vec::new(),
         },
