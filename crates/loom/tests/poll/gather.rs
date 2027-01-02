@@ -453,7 +453,8 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
         .await?;
     runs.call(escalated.id, &escalation()).await?;
     for run in [&passed, &failed, &escalated] {
-        runs.captured(run.id, "abc", &serde_json::json!([])).await?;
+        runs.captured(run.id, "abc", "d1", &serde_json::json!([]))
+            .await?;
     }
     runs.close(limited.id).await?;
 
@@ -524,7 +525,8 @@ async fn a_completed_run_is_unsettled_until_it_is_captured_and_judged() -> TestR
         Ok(item!(&env.facts().await?, "SH-5").runs[0].outcome.clone())
     };
     assert_eq!(outcome().await?, RunOutcome::Unsettled);
-    runs.captured(run.id, "abc", &serde_json::json!([])).await?;
+    runs.captured(run.id, "abc", "d1", &serde_json::json!([]))
+        .await?;
     assert_eq!(outcome().await?, RunOutcome::Unsettled);
     runs.set_verdict(run.id, &serde_json::to_value(passing())?)
         .await?;
@@ -887,7 +889,7 @@ async fn a_run_interrupted_after_it_passed_is_uncounted_and_starts_again_with_it
         .end(run.id, &end(StopCause::Completed, Some(&passing())))
         .await?;
     let none = serde_json::json!([]);
-    env.stores.runs.captured(run.id, "abc", &none).await?;
+    env.stores.runs.captured(run.id, "abc", "d1", &none).await?;
     let facts = env.facts().await?;
     assert_eq!(item!(&facts, "SH-2").runs[0].outcome, RunOutcome::Passed);
 
@@ -952,7 +954,7 @@ async fn an_escalated_run_that_a_restart_interrupted_stays_escalated() -> TestRe
         RunOutcome::Unsettled
     );
     let none = serde_json::json!([]);
-    env.stores.runs.captured(run.id, "abc", &none).await?;
+    env.stores.runs.captured(run.id, "abc", "d1", &none).await?;
     let captured = env.facts_of(&poll, &HashSet::new()).await?;
     assert_eq!(
         item!(&captured, "SH-2").runs[0].outcome,

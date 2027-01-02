@@ -6,7 +6,7 @@
 //!
 //! 1. the capture folder and the run's refs: until `captured_at` is stored they count for nothing, so
 //!    the next settle removes them and captures afresh;
-//! 2. `captured_at`, with the head and the dispatch log: from here on the capture is opened again
+//! 2. `captured_at`, with the head, the bundle's digest and the dispatch log: from here on the capture is opened again
 //!    ([`Driver::captured`]), and the clone is not needed any more;
 //! 3. the clone goes;
 //! 4. the verdict, or `closed_at` for a run that needs none;
@@ -135,8 +135,8 @@ where
             .capturing
             .take(data_dir, row, &worker, &remote, self.is_stopped(run))
             .await;
-        let captured = match taken {
-            Ok(captured) => captured,
+        let (captured, bundle_sha256) = match taken {
+            Ok(taken) => taken,
             Err(Failure::Worker(why)) => return Ok(Afresh::Refused(why)),
             Err(Failure::Loom { fault, may_run }) => {
                 if may_run {
@@ -146,7 +146,9 @@ where
             }
         };
         let log = captured.build_log().map_err(DriverError::Settle)?;
-        self.runs.captured(run, &captured.refs().head, &log).await?;
+        self.runs
+            .captured(run, &captured.refs().head, &bundle_sha256, &log)
+            .await?;
         Ok(Afresh::Captured(Box::new(captured)))
     }
 

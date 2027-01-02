@@ -619,18 +619,25 @@ async fn a_run_whose_clone_and_capture_are_gone_is_interrupted_and_closed() -> R
     rig.finish().await
 }
 
-// A capture folder that the disk damaged is made again from the clone when that is still there.
+// A capture folder that the disk damaged is made again from the clone when that is still there, and is
+// gone otherwise. Behind its header only the digest tells a damaged bundle from a broken repository.
 // AC: TU-05.4
 #[tokio::test]
 async fn a_damaged_capture_is_made_again_while_the_clone_is_there() -> Res<()> {
     let rig = Rig::with(keep_run_dirs, |gh| gh, Arc::new(StandIn::default())).await?;
     let run = refined(&rig).await?.run;
     let folder = rig.world.data.join("captures").join(run.to_string());
+    let damage_bundle = || -> Res<()> {
+        let path = folder.join("run.bundle");
+        let mut bytes = std::fs::read(&path)?;
+        *bytes.last_mut().ok_or("an empty bundle")? ^= 1;
+        std::fs::write(&path, bytes)?;
+        // The refs are gone too, so the folder is read for them.
+        Ok(std::fs::remove_dir_all(rig.world.data.join("inspect"))?)
+    };
     for bundle_only in [false, true] {
         if bundle_only {
-            // The refs are gone too, so the folder is read for them.
-            std::fs::write(folder.join("run.bundle"), "no bundle")?;
-            std::fs::remove_dir_all(rig.world.data.join("inspect"))?;
+            damage_bundle()?;
         } else {
             std::fs::write(folder.join("capture.json"), "{")?;
         }
@@ -643,6 +650,13 @@ async fn a_damaged_capture_is_made_again_while_the_clone_is_there() -> Res<()> {
         );
         assert!(rig.captured(run).await?.is_some());
     }
+
+    damage_bundle()?;
+    std::fs::remove_dir_all(clone_of(&rig, run))?;
+    let settled = rig.driver.settle(&rig.recorded(run).await?).await?;
+    assert!(matches!(settled, Settled::NoCheckpoint), "{settled:?}");
+    let row = rig.recorded(run).await?;
+    assert!(row.interrupted_at.is_some() && row.closed_at.is_some());
     rig.finish().await
 }
 

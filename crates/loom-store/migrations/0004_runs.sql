@@ -22,6 +22,7 @@ create table runs (
     inputs jsonb not null,
     -- The stages after `ended_at` (spec P05 s11.4): captured, then closed. `judged` is `verdict`.
     captured_at timestamptz,
+    bundle_sha256 text,                   -- of the accepted bundle: a damaged one is told by it
     closed_at timestamptz,
     build_log jsonb,                      -- the capture's dispatch log, for the next implementer
     worked boolean                        -- the worker had begun: a real assistant message came

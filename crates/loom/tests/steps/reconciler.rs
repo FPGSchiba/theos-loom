@@ -579,7 +579,8 @@ async fn a_failed_run_that_was_not_closed_is_closed_by_the_next_pass() -> Res<()
         .await?;
     let runs = &l.deps.stores.runs;
     let run = left_behind(&l, &l.story(), Role::Refiner, false).await?;
-    runs.captured(run, "abc", &serde_json::json!([])).await?;
+    runs.captured(run, "abc", "d1", &serde_json::json!([]))
+        .await?;
     let failed = serde_json::json!({"failures": [{"check": "role", "what": "no"}]});
     runs.set_verdict(run, &failed).await?;
     let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
@@ -729,7 +730,8 @@ async fn a_start_keeps_the_data_of_the_runs_their_items_need_and_closes_every_ot
     let mut keep = vec![crashed, ended];
     for (key, verdict) in [("SH-13", None), ("SH-14", Some(&passed)), ("SH-15", None)] {
         let run = left_behind(&l, &story(key), Role::Refiner, false).await?;
-        runs.captured(run, "abc", &serde_json::json!([])).await?;
+        runs.captured(run, "abc", "d1", &serde_json::json!([]))
+            .await?;
         if let Some(verdict) = verdict {
             runs.set_verdict(run, verdict).await?;
         }
@@ -746,14 +748,16 @@ async fn a_start_keeps_the_data_of_the_runs_their_items_need_and_closes_every_ot
     // a slicer whose pull request is open.
     let mut over = vec![left_behind(&l, &story("SH-16"), Role::Refiner, true).await?];
     let run = left_behind(&l, &story("SH-17"), Role::Refiner, false).await?;
-    runs.captured(run, "abc", &serde_json::json!([])).await?;
+    runs.captured(run, "abc", "d1", &serde_json::json!([]))
+        .await?;
     runs.set_verdict(run, &failed).await?;
     over.push(run);
     l.seed(&l.story(), &refining).await?;
     over.push(left_behind(&l, &l.story(), Role::Refiner, false).await?);
     l.seed(&l.story(), &implementing[..1]).await?;
     let run = left_behind(&l, &l.epic(), Role::Slicer, false).await?;
-    runs.captured(run, "abc", &serde_json::json!([])).await?;
+    runs.captured(run, "abc", "d1", &serde_json::json!([]))
+        .await?;
     runs.set_verdict(run, &passed).await?;
     runs.pr("shop/planning", 7, &l.epic(), run).await?;
     over.push(run);

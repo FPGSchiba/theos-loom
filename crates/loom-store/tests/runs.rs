@@ -852,11 +852,12 @@ async fn the_stages_after_the_end_are_recorded_and_read_back() {
         .await
         .unwrap();
     let log = serde_json::json!([{"task": 1}, {"task": 2}]);
-    store.captured(run.id, "abc123", &log).await.unwrap();
+    store.captured(run.id, "abc123", "d1", &log).await.unwrap();
     let row = store.get(run.id).await.unwrap().unwrap();
     assert!(row.captured_at.is_some() && row.closed_at.is_none());
     assert_eq!(row.head_commit.as_deref(), Some("abc123"));
     assert_eq!(row.build_log, Some(log));
+    assert_eq!(row.bundle_sha256.as_deref(), Some("d1"));
     assert_eq!(row.worked, Some(true));
 
     store.close(run.id).await.unwrap();
@@ -903,7 +904,7 @@ async fn a_stage_of_a_run_without_a_record_is_an_error() {
     let run = RunId::new();
     let none = serde_json::json!([]);
     for said in [
-        store.captured(run, "abc", &none).await,
+        store.captured(run, "abc", "d1", &none).await,
         store
             .capture_failed(run, &StopCause::Completed, &none)
             .await,

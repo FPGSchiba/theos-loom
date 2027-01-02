@@ -110,6 +110,8 @@ pub struct RunRow {
     pub interrupted_at: Option<OffsetDateTime>,
     /// When the capture was stored (spec P05 §11.4); `None` until then.
     pub captured_at: Option<OffsetDateTime>,
+    /// The sha-256 (lower-case hex) of the capture's bundle as Loom accepted it.
+    pub bundle_sha256: Option<String>,
     /// When the run was closed: its data may go. `None` until then.
     pub closed_at: Option<OffsetDateTime>,
     /// The capture's dispatch log (a JSON array), for the next implementer of the attempt.
@@ -141,6 +143,7 @@ struct RawRun {
     inputs: Json<RunInputs>,
     interrupted_at: Option<OffsetDateTime>,
     captured_at: Option<OffsetDateTime>,
+    bundle_sha256: Option<String>,
     closed_at: Option<OffsetDateTime>,
     build_log: Option<Value>,
     worked: Option<bool>,
@@ -148,7 +151,8 @@ struct RawRun {
 
 const COLUMNS: &str = "id, project, component, kind, key, role, attempt, started_at, ended_at, \
     stop_cause, verdict, kit_ref, kit_version, cli_version, image_id, branch, base_commit, \
-    head_commit, inputs, interrupted_at, captured_at, closed_at, build_log, worked";
+    head_commit, inputs, interrupted_at, captured_at, bundle_sha256, closed_at, build_log, \
+    worked";
 
 /// Whether the item of the run `r` still waits for it: the run is its latest, and the item is in the
 /// state that a run of its role works in.
@@ -197,6 +201,7 @@ impl RawRun {
             inputs: self.inputs.0,
             interrupted_at: self.interrupted_at,
             captured_at: self.captured_at,
+            bundle_sha256: self.bundle_sha256,
             closed_at: self.closed_at,
             build_log: self.build_log,
             worked: self.worked,
@@ -399,7 +404,7 @@ impl RunStore {
     }
 
     /// Records that the capture of an ended run is stored (spec P05 §11.4): the captured head of
-    /// its branch and its dispatch log (a JSON array), at the database's time. Storing it again
+    /// its branch, the sha-256 of its bundle and its dispatch log (a JSON array), at the database's time. Storing it again
     /// replaces them.
     ///
     /// # Errors
@@ -408,14 +413,17 @@ impl RunStore {
         &self,
         run: RunId,
         head: &str,
+        bundle_sha256: &str,
         build_log: &Value,
     ) -> Result<(), StoreError> {
         let stored = sqlx::query(
-            "update runs set captured_at = now(), head_commit = $2, build_log = $3 where id = $1",
+            "update runs set captured_at = now(), head_commit = $2, build_log = $3, \
+             bundle_sha256 = $4 where id = $1",
         )
         .bind(run.0)
         .bind(head)
         .bind(Jsonb(build_log))
+        .bind(bundle_sha256)
         .execute(&self.pool)
         .await?;
         one(run, &stored)

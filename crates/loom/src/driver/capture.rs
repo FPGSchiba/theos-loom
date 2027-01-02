@@ -26,7 +26,7 @@ use loom_core::decider::BoxFuture;
 use loom_core::fault::{Fault, Place};
 use loom_core::run::RunId;
 use loom_run::WorkerClone;
-use loom_run::capture::{CAPTURES, Capture, CaptureError, CaptureSpec, Capturer, read};
+use loom_run::capture::{BUNDLE, CAPTURES, Capture, CaptureError, CaptureSpec, Capturer, read};
 use loom_run::dispatch;
 use loom_store::runs::RunRow;
 use serde_json::{Value, json};
@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use super::{faults, inspection};
 use crate::backoff::Backoff;
 use crate::config::CaptureConfig;
+use crate::digest::sha256_hex_of;
 use crate::inspect::{InspectError, InspectRepo, RunRefs, base_ref, start_ref};
 use crate::step::Remote;
 
@@ -122,7 +123,7 @@ impl Capturing {
     /// Captures `worker`, the clone of the run `row`, and fetches the capture into the
     /// repository's inspection repository. What an earlier capture of the run left goes first.
     /// `remote` is where the run's repository is fetched from; `stopped` says whether everything that
-    /// could write into the capture folder has ended.
+    /// could write into the capture folder has ended. Also returns the digest of the accepted bundle.
     pub(super) async fn take(
         &self,
         data_dir: &Path,
@@ -130,7 +131,7 @@ impl Capturing {
         worker: &WorkerClone,
         remote: &Remote,
         stopped: bool,
-    ) -> Result<Captured, Failure> {
+    ) -> Result<(Captured, String), Failure> {
         let out = folder(data_dir, row.id);
         match loom_run::remove_run_tree(&out, stopped).await {
             Ok(()) => {}
@@ -161,13 +162,15 @@ impl Capturing {
             .await
             .map_err(|e| of_capture(&e))?;
         let refs = repo.fetch_bundle(&capture).await.map_err(of_inspect)?;
-        Ok(self.captured(repo, refs, capture))
+        let bundle_sha256 = bundle_digest(&capture).await.map_err(|e| of_capture(&e))?;
+        Ok((self.captured(repo, refs, capture), bundle_sha256))
     }
 
     /// The capture of `row` as [`Capturing::take`] left it, opened again from its folder and its refs.
     /// When the inspection repository was made again since, the bundle is fetched into it once more.
-    /// `None` when the folder is gone or damaged, which only the folder itself proves: this bundle was
-    /// fetched before, so a git that refuses it now is the repository's fault, and the capture stays.
+    /// `None` when the folder is gone or damaged, which only the folder itself proves: it does not read,
+    /// or its bundle is not the accepted one any more (by the digest in the record). A git that refuses
+    /// the accepted bundle now is the repository's fault, and the capture stays.
     pub(super) async fn reopen(
         &self,
         data_dir: &Path,
@@ -194,6 +197,21 @@ impl Capturing {
         let repo = self.repository(data_dir, slug).await.map_err(of)?;
         if let Some(refs) = repo.refs_of(&capture.manifest).await.map_err(of)? {
             return Ok(Some(self.captured(repo, refs, capture)));
+        }
+        match bundle_digest(&capture).await {
+            Ok(now) if row.bundle_sha256.as_ref().is_some_and(|then| *then != now) => {
+                return Ok(damaged(
+                    row.id,
+                    "its bundle is not the accepted one any more",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                return match of_capture(&error) {
+                    Failure::Loom { fault, .. } => Err(fault),
+                    Failure::Worker(why) => Ok(damaged(row.id, &why)),
+                };
+            }
         }
         tracing::warn!(run = %row.id, "the run's refs are gone; its capture is fetched again");
         repo.drop_capture(row.id).await.map_err(of)?;
@@ -224,6 +242,27 @@ impl Capturing {
 /// The capture folder of `run`.
 pub(super) fn folder(data_dir: &Path, run: RunId) -> PathBuf {
     data_dir.join(CAPTURES).join(run.to_string())
+}
+
+/// The sha-256 of the bundle of `capture`, in lower-case hex.
+async fn bundle_digest(capture: &Capture) -> Result<String, CaptureError> {
+    let capture = capture.clone();
+    let path = capture.dir.join(BUNDLE);
+    let io = |source| CaptureError::Io {
+        what: "read",
+        path,
+        source,
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let file = capture
+            .open(BUNDLE)?
+            .ok_or_else(|| CaptureError::Invalid(format!("{BUNDLE} is missing")))?;
+        Ok::<_, CaptureError>(sha256_hex_of(file))
+    });
+    match read.await {
+        Ok(digest) => digest?.map_err(io),
+        Err(e) => Err(io(std::io::Error::other(e))),
+    }
 }
 
 /// A capture that was fine and is not any more: the disk lost it.

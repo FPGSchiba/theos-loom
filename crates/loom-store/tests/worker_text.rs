@@ -94,7 +94,7 @@ async fn every_stage_of_a_run_is_stored_whatever_its_worker_wrote() {
     store.end(run, &end).await.unwrap();
     // A name can hold one too.
     let log = json!([{"at": WROTE, WROTE: [1, WROTE]}]);
-    store.captured(run, "abc", &log).await.unwrap();
+    store.captured(run, "abc", "d1", &log).await.unwrap();
 
     let row = store.get(run).await.unwrap().unwrap();
     assert_eq!(row.inputs.prompt, STORED);

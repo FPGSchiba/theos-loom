@@ -148,8 +148,8 @@ pub enum InspectError {
     #[error("the bundle is refused: {0}")]
     Bundle(String),
     /// Git refuses what the bundle holds: its objects fail fsck, or its refs don't agree with the
-    /// manifest (H2, H6). Of a bundle that Loom fetched before this says that the repository changed,
-    /// not the bundle.
+    /// manifest (H2, H6). Of the bundle that Loom accepted before, known by its digest, this says that
+    /// the repository changed.
     #[error("the bundle is refused: {0}")]
     Rejected(String),
     /// The inspection repository is not as Loom made it.
