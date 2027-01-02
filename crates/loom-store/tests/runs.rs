@@ -900,12 +900,39 @@ async fn a_stage_of_a_run_without_a_record_is_an_error() {
             .capture_failed(run, &StopCause::Completed, &none)
             .await,
         store.close(run).await,
+        store.set_verdict(run, &none).await,
+        store.interrupt(run).await,
     ] {
         assert!(
             matches!(&said, Err(loom_store::StoreError::NoSuchRun { run: of }) if *of == run),
             "{said:?}"
         );
     }
+    db.drop_db().await.unwrap();
+}
+
+// Its data goes with it, and its worker may still write there.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_that_has_not_ended_is_not_closed() {
+    let db = TestDb::create().await.unwrap();
+    let store = RunStore::new(db.pool().clone());
+    let run = new_run("ED-1");
+    store.start(&run).await.unwrap();
+    let none = serde_json::json!([]);
+
+    for said in [
+        store.close(run.id).await,
+        store
+            .capture_failed(run.id, &StopCause::Completed, &none)
+            .await,
+    ] {
+        let why = said.expect_err("it runs");
+        assert!(why.to_string().contains("has not ended"), "{why}");
+    }
+
+    let row = store.get(run.id).await.unwrap().unwrap();
+    assert!(row.closed_at.is_none() && row.stop_cause.is_none());
     db.drop_db().await.unwrap();
 }
 

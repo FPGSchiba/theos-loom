@@ -37,9 +37,8 @@ pub fn no_sweep() -> Sweep {
 
 /// Sweeps the data directory: leftover clones and half-made mirrors (`Workspace::sweep`), and the
 /// runs' captures and refs in the inspection repositories (`inspect::sweep_runs`), but for the runs
-/// it is given. What cannot be
-/// removed is logged and stays: run ids are never used again, so it is in nobody's way, and a
-/// worker must not be able to keep the server from starting.
+/// it is given. What cannot be removed is logged and stays: run ids are never used again, so it is
+/// in nobody's way, and a worker must not be able to keep the server from starting.
 pub fn workspace_sweep(config: RunConfig) -> Sweep {
     let config = Arc::new(config);
     Box::new(move |keep| {

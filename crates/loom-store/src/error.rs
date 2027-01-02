@@ -87,6 +87,12 @@ pub enum StoreError {
         /// The run.
         run: loom_core::run::RunId,
     },
+    /// A run was to be closed, and it has not ended.
+    #[error("run {run} has not ended")]
+    NotEnded {
+        /// The run.
+        run: loom_core::run::RunId,
+    },
     /// A value could not be turned into JSON.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),

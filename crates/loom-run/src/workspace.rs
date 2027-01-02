@@ -148,8 +148,9 @@ impl Workspace {
 
     /// Removes what a Loom that crashed or restarted left in the data dir: every entry under
     /// `<data_dir>/runs` (each a full clone) but those of the runs in `keep`, whose work is not
-    /// captured yet, and none when the config keeps run directories (`keep_run_dirs`); dropped (`*.dead-*`) and half-made (`*.partial`) mirrors, and half-made
-    /// kit checkouts. Mirrors and finished kit versions stay.
+    /// captured yet, and none when the config keeps run directories (`keep_run_dirs`); dropped
+    /// (`*.dead-*`) and half-made (`*.partial`) mirrors, and half-made kit checkouts. Mirrors and
+    /// finished kit versions stay.
     ///
     /// The service calls it once at its start, after `PodmanLauncher::sweep` (so no container
     /// still holds a run's files) and before any run; it would delete the clones of runs that

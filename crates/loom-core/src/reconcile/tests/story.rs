@@ -556,7 +556,19 @@ fn a_run_that_is_not_settled_is_settled_and_nothing_else() {
             ..facts(vec![s.clone()])
         };
         assert_eq!(next_steps(&no_slot), want, "{role}");
-        let paused = s.with(|i| i.mark = Mark::Paused);
-        assert_eq!(steps(vec![paused]), want, "{role}");
+        for mark in [Mark::Paused, Mark::Dropped] {
+            let left = s.clone().with(|i| i.mark = mark);
+            assert_eq!(steps(vec![left]), want, "{role} {mark:?}");
+        }
+        let drifted = s.clone().with(|i| i.component = drift());
+        assert_eq!(steps(vec![drifted]), want, "{role}");
+        // Neither starts a run nor asks the decider.
+        for place in [Place::Claude, Place::Decider] {
+            let held = Facts {
+                holds: vec![hold(place.clone(), StepKind::Start, None)],
+                ..facts(vec![s.clone()])
+            };
+            assert_eq!(next_steps(&held), want, "{role} {place}");
+        }
     }
 }

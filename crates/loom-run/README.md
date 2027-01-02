@@ -51,9 +51,9 @@ the repository), dropped (`mirrors/*.dead-*`) and half-made (`mirrors/*.partial`
 half-made kit checkouts (`kits/*/*.partial`). Only a live run's end removes them.
 `Workspace::sweep(&config, &keep)` removes them all on every platform, read-only kit files included,
 and keeps the mirrors, the finished kit versions and the directories of the runs in `keep`, whose
-work is not captured yet; with `keep_run_dirs` set it keeps every run directory. **The service calls it once at its start
-too, after `PodmanLauncher::sweep()` (so no container still holds a run's files) and before any
-run**: it deletes the clones of runs that are still going and not in `keep`.
+work is not captured yet; with `keep_run_dirs` set it keeps every run directory. **The service calls
+it once at its start too, after `PodmanLauncher::sweep()` (so no container still holds a run's files)
+and before any run**: it deletes the clones of runs that are still going and not in `keep`.
 
 ## The image contract
 

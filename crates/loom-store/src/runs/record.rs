@@ -213,7 +213,7 @@ impl RunStore {
         let (started_at,): (OffsetDateTime,) = sqlx::query_as(
             "insert into runs (id, project, component, kind, key, role, attempt, started_at, \
              kit_ref, kit_version, branch, base_commit, inputs) \
-             values ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9, $10, $11, $12) \n \
+             values ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9, $10, $11, $12) \
              returning started_at",
         )
         .bind(run.id.0)
@@ -264,14 +264,14 @@ impl RunStore {
     /// verdict that cannot be made leaves the run ended without one.
     ///
     /// # Errors
-    /// Database errors.
+    /// [`StoreError::NoSuchRun`] for a run without a record; database errors.
     pub async fn set_verdict(&self, run: RunId, verdict: &Value) -> Result<(), StoreError> {
-        sqlx::query("update runs set verdict = $2 where id = $1")
+        let stored = sqlx::query("update runs set verdict = $2 where id = $1")
             .bind(run.0)
             .bind(Jsonb(verdict))
             .execute(&self.pool)
             .await?;
-        Ok(())
+        one(run, &stored)
     }
 
     /// Marks an ended run as interrupted: its work was lost with its capture in a restart (R-e).
@@ -280,15 +280,15 @@ impl RunStore {
     /// again with the same attempt.
     ///
     /// # Errors
-    /// Database errors.
+    /// [`StoreError::NoSuchRun`] for a run without a record; database errors.
     pub async fn interrupt(&self, run: RunId) -> Result<(), StoreError> {
-        sqlx::query(
+        let stored = sqlx::query(
             "update runs set interrupted_at = coalesce(interrupted_at, now()) where id = $1",
         )
         .bind(run.0)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        one(run, &stored)
     }
 
     /// One run; `None` when unknown.
@@ -417,7 +417,8 @@ impl RunStore {
     /// nothing of it is left to do.
     ///
     /// # Errors
-    /// [`StoreError::NoSuchRun`] for a run without a record; database errors.
+    /// [`StoreError::NoSuchRun`] for a run without a record, [`StoreError::NotEnded`] for one that
+    /// has not ended; database errors.
     pub async fn capture_failed(
         &self,
         run: RunId,
@@ -425,28 +426,40 @@ impl RunStore {
         verdict: &Value,
     ) -> Result<(), StoreError> {
         let stored = sqlx::query(
-            "update runs set stop_cause = $2, verdict = $3, closed_at = coalesce(closed_at, now()) \n             where id = $1",
+            "update runs set stop_cause = $2, verdict = $3, \
+             closed_at = coalesce(closed_at, now()) where id = $1 and ended_at is not null",
         )
         .bind(run.0)
         .bind(Jsonb(cause))
         .bind(Jsonb(verdict))
         .execute(&self.pool)
         .await?;
-        one(run, &stored)
+        self.closed(run, &stored).await
     }
 
-    /// Closes a run: nothing is missing after it, so its data may go. Closing twice keeps the
-    /// first time.
+    /// Closes a run that has ended: nothing is missing after it, so its data may go. Closing twice
+    /// keeps the first time.
     ///
     /// # Errors
-    /// [`StoreError::NoSuchRun`] for a run without a record; database errors.
+    /// [`StoreError::NoSuchRun`] for a run without a record, [`StoreError::NotEnded`] for one that
+    /// has not ended (its worker may still write); database errors.
     pub async fn close(&self, run: RunId) -> Result<(), StoreError> {
-        let stored =
-            sqlx::query("update runs set closed_at = coalesce(closed_at, now()) where id = $1")
-                .bind(run.0)
-                .execute(&self.pool)
-                .await?;
-        one(run, &stored)
+        let stored = sqlx::query(
+            "update runs set closed_at = coalesce(closed_at, now()) \
+             where id = $1 and ended_at is not null",
+        )
+        .bind(run.0)
+        .execute(&self.pool)
+        .await?;
+        self.closed(run, &stored).await
+    }
+
+    /// The write `stored` closed `run`; when it changed no row, the run has no end, or no record.
+    async fn closed(&self, run: RunId, stored: &PgQueryResult) -> Result<(), StoreError> {
+        if stored.rows_affected() == 0 && self.get(run).await?.is_some() {
+            return Err(StoreError::NotEnded { run });
+        }
+        one(run, stored)
     }
 
     /// Closes every ended run that is not in `keep`. A run without an end stays open.
@@ -456,7 +469,8 @@ impl RunStore {
     pub async fn close_all_but(&self, keep: &HashSet<RunId>) -> Result<(), StoreError> {
         let keep: Vec<Uuid> = keep.iter().map(|run| run.0).collect();
         sqlx::query(
-            "update runs set closed_at = now() \n             where ended_at is not null and closed_at is null and id <> all ($1)",
+            "update runs set closed_at = now() \
+             where ended_at is not null and closed_at is null and id <> all ($1)",
         )
         .bind(keep)
         .execute(&self.pool)

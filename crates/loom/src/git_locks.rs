@@ -1,6 +1,6 @@
 //! Removing the lock files a killed git leaves in a repository Loom keeps for itself (the clones of
-//! the state sync and the planning poller, the inspection repositories at a start): with one of them every later git command there fails, and nobody but
-//! Loom would remove it.
+//! the state sync and the planning poller, the inspection repositories at a start): with one of them
+//! every later git command there fails, and nobody but Loom would remove it.
 
 use std::path::{Path, PathBuf};
 

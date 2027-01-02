@@ -565,8 +565,10 @@ async fn a_damaged_capture_is_made_again_while_the_clone_is_there() -> Res<()> {
 async fn an_end_that_cannot_be_stored_loses_nothing() -> Res<()> {
     let rig = Rig::new().await?;
     for sql in [
-        "create function no_end() returns trigger language plpgsql as $$ begin          raise exception 'the database is away'; end $$",
-        "create trigger no_end before update on runs for each row          when (new.ended_at is not null) execute function no_end()",
+        "create function no_end() returns trigger language plpgsql as $$ begin \
+         raise exception 'the database is away'; end $$",
+        "create trigger no_end before update on runs for each row \
+         when (new.ended_at is not null) execute function no_end()",
     ] {
         sqlx::query(sql).execute(rig.db.pool()).await?;
     }

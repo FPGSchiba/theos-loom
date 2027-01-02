@@ -32,6 +32,7 @@ fn item_of(step: &Step) -> (ItemKind, String) {
 fn outcomes() -> Vec<RunOutcome> {
     vec![
         RunOutcome::Running,
+        RunOutcome::Unsettled,
         RunOutcome::Passed,
         RunOutcome::Escalated,
         failed("check failed"),
