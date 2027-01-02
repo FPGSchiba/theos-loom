@@ -459,7 +459,9 @@ mod tests {
         std::fs::rename(&live, mirrors.join("m.git.dead-1-2-3")).expect("set aside");
         std::fs::create_dir_all(mirrors.join("m.git.partial/objects")).expect("partial");
 
-        Workspace::sweep(&config).await.expect("sweep");
+        Workspace::sweep(&config, &std::collections::HashSet::new())
+            .await
+            .expect("sweep");
 
         assert!(readable(&live), "the old mirror is back");
         assert_eq!(names(&mirrors), ["m.git"]);

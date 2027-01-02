@@ -5,9 +5,8 @@
 //!
 //! 1. the capturer runs `loom kit capture` in a sandbox (a container in production) and Loom reads
 //!    the capture folder `<data_dir>/captures/<run id>/` as an untrusted file;
-//! 2. the repository's inspection repository fetches the P03 mirror, so the bundle's prerequisite
-//!    (the base) is there;
-//! 3. the bundle is fetched into it, with fsck, and checked against the manifest.
+//! 2. the bundle is fetched into the repository's inspection repository, which holds its prerequisite
+//!    (the base, pinned before the worker started), with fsck, and checked against the manifest.
 //!
 //! What this leaves is a [`Captured`]: the run's refs in the inspection repository and the
 //! capture folder, which the verdict and the finish step read and which `Driver::discard` removes
@@ -31,7 +30,6 @@ use loom_run::WorkerClone;
 use loom_run::capture::{CAPTURES, Capture, CaptureError, CaptureSpec, Capturer};
 use loom_run::check::CheckError;
 use loom_run::dispatch;
-use loom_run::workspace::mirror_path;
 
 use super::RunPlan;
 use crate::backoff::Backoff;
@@ -172,9 +170,6 @@ impl Capturing {
             .await
             .map_err(of_inspect)?
             .with_limits(limits);
-        repo.refresh_from_mirror(&mirror_path(data_dir, &plan.repo_url))
-            .await
-            .map_err(of_inspect)?;
         let refs = repo.fetch_bundle(&capture).await.map_err(of_inspect)?;
         Ok(Captured {
             repo,

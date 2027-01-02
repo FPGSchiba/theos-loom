@@ -49,9 +49,12 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use loom_core::run::RunId;
+
+use crate::config::RunConfig;
 use crate::git::{self, GitError};
 use crate::remove::remove_tree;
-use crate::workspace::WorkspaceError;
+use crate::workspace::{WORK, WorkspaceError, run_dir};
 
 /// A run's clone before its worker starts: Loom's own, set up with [`UnstartedClone::git`].
 #[derive(Debug)]
@@ -145,6 +148,16 @@ impl std::fmt::Debug for WorkerClone {
 }
 
 impl WorkerClone {
+    /// The clone of `run`, whose worker has ended, found again by the run's id: for the capture, also
+    /// in another process than the one that ran the worker. `None` when it is gone.
+    #[must_use]
+    pub fn ended(config: &RunConfig, run: RunId) -> Option<Self> {
+        let work = run_dir(config, run).join(WORK);
+        std::fs::symlink_metadata(&work)
+            .is_ok_and(|meta| meta.is_dir())
+            .then_some(Self { work })
+    }
+
     /// The folder to mount into the worker's or the capture's container (or to run the local
     /// process in). Never a working directory of a host `git`.
     pub(crate) fn mount_source(&self) -> &Path {

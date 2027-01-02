@@ -9,7 +9,7 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use loom_run::capture::{BUNDLE, Capture};
+use loom_run::capture::{BUNDLE, Capture, CaptureError};
 use tempfile::NamedTempFile;
 
 use super::InspectError;
@@ -30,7 +30,11 @@ pub(super) fn copy(
 ) -> Result<NamedTempFile, InspectError> {
     let file = capture
         .open(BUNDLE)
-        .map_err(|e| InspectError::Bundle(e.to_string()))?
+        .map_err(|e| match e {
+            // The disk's, not the capture's.
+            CaptureError::Io { what, path, source } => InspectError::Io { what, path, source },
+            other => InspectError::Bundle(other.to_string()),
+        })?
         .ok_or_else(|| InspectError::Bundle(format!("{BUNDLE} is missing")))?;
     std::fs::create_dir_all(scratch).map_err(InspectError::io("create", scratch))?;
     let mut copy = NamedTempFile::new_in(scratch).map_err(InspectError::io("create", scratch))?;

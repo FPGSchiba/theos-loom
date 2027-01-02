@@ -2,9 +2,11 @@
 
 mod support;
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use loom_core::run::RunId;
+use loom_run::WorkerClone;
 use loom_run::config::KitRef;
 use loom_run::git_auth::GitAuth;
 use loom_run::kit::Kit;
@@ -441,13 +443,12 @@ async fn sweep_removes_what_a_crash_left_and_the_next_prepare_works() {
     // A partial kit is made read-only before its rename.
     copy_tree(kit.path(), &kit_partial).expect("copy the kit");
 
-    Workspace::sweep(&config).await.expect("sweep");
+    Workspace::sweep(&config, &HashSet::new())
+        .await
+        .expect("sweep");
 
     assert!(!left_run.exists(), "the run's clone is gone");
-    let runs: Vec<_> = std::fs::read_dir(data.join("runs"))
-        .expect("runs")
-        .collect();
-    assert!(runs.is_empty(), "no run dir is left: {runs:?}");
+    assert!(!data.join("runs").exists(), "no run dir is left");
     assert!(
         !dead.exists() && !partial.exists(),
         "no dead or partial mirror"
@@ -462,6 +463,43 @@ async fn sweep_removes_what_a_crash_left_and_the_next_prepare_works() {
         .await
         .expect("the next prepare works");
     assert!(next.path().join("VERSION").exists());
+}
+
+// A finished run's clone waits for its capture, also over a restart: it is found by the run's id, and
+// the sweep leaves it alone when it is told to.
+// AC: TU-05.4
+#[tokio::test]
+async fn sweep_keeps_the_clones_it_is_told_to_and_removes_every_other() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, &[("a.txt", "a")]);
+    let config = config(&tmp.path().join("data"));
+    let spec = spec(&repo, "story/new", kit_ref(&repo, "v1"));
+    let (kept, over) = (RunId::new(), RunId::new());
+    for run in [kept, over] {
+        let clone = Workspace::prepare(&config, run, &spec, &GitAuth::ambient())
+            .await
+            .expect("prepare");
+        drop(clone.start());
+        assert!(WorkerClone::ended(&config, run).is_some());
+    }
+    std::fs::write(run_dir(&config, over).with_file_name("stray"), "x").expect("a file");
+    // A run without a clone in its directory has none.
+    let bare = RunId::new();
+    std::fs::create_dir_all(run_dir(&config, bare)).expect("a directory");
+    assert!(WorkerClone::ended(&config, bare).is_none());
+
+    Workspace::sweep(&config, &HashSet::from([kept]))
+        .await
+        .expect("sweep");
+
+    assert!(WorkerClone::ended(&config, kept).is_some());
+    assert!(run_dir(&config, kept).join("work/a.txt").is_file());
+    assert!(WorkerClone::ended(&config, over).is_none());
+    let left = std::fs::read_dir(tmp.path().join("data/runs"))
+        .expect("runs")
+        .count();
+    assert_eq!(left, 1);
 }
 
 // AC: TU-03.1
@@ -482,7 +520,9 @@ async fn sweep_keeps_the_run_dirs_when_the_config_keeps_them() {
         .join(format!("{}.git.partial", loom_hash(&spec.repo_url)));
     std::fs::create_dir_all(&partial).expect("partial mirror");
 
-    Workspace::sweep(&config).await.expect("sweep");
+    Workspace::sweep(&config, &HashSet::new())
+        .await
+        .expect("sweep");
 
     assert!(kept.path().join("VERSION").exists(), "the run dir stays");
     assert!(!partial.exists(), "a partial mirror is still swept");

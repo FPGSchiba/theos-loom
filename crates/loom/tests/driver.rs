@@ -211,7 +211,8 @@ async fn a_run_is_captured_its_head_is_the_manifests_and_discard_removes_the_cap
             &["for-each-ref", &format!("refs/runs/{run}/"), what],
         )
     };
-    assert_eq!(refs("--format=%(refname)")?.lines().count(), 2);
+    // Its head, its snapshot and its pinned base.
+    assert_eq!(refs("--format=%(refname)")?.lines().count(), 3);
 
     rig.driver.discard(run).await;
 
@@ -556,6 +557,8 @@ async fn a_slicer_run_works_in_a_clone_of_the_planning_repo_and_passes() -> Res<
     rig.finish().await
 }
 
+// Loom's fault, at its place; the database refused the second after its base was pinned.
+// AC: TU-05.4
 #[tokio::test]
 async fn a_run_that_cannot_be_prepared_is_not_recorded_and_leaves_nothing() -> Res<()> {
     let rig = Rig::new().await?;
@@ -570,6 +573,22 @@ async fn a_run_that_cannot_be_prepared_is_not_recorded_and_leaves_nothing() -> R
     assert!(
         matches!(&error, DriverError::Prepare(fault) if fault.what.contains("brief")),
         "{error}"
+    );
+    let hook: loom::driver::StartHook =
+        Box::new(|_| Box::pin(async { Err("the move was refused".to_owned()) }));
+    let refused = rig
+        .driver
+        .run_with(rig.world.plan(Role::Refiner, 1, Vec::new()), Some(hook))
+        .await;
+    assert!(
+        matches!(refused, Err(DriverError::Record(_))),
+        "{refused:?}"
+    );
+    let inspection = rig.driver.inspection("shop/web").await?;
+    assert_eq!(
+        git(inspection.path(), &["for-each-ref", "refs/runs/"])?,
+        "",
+        "no base stays pinned"
     );
     assert_eq!(rig.runs.open().await?.len(), 0);
     assert!(

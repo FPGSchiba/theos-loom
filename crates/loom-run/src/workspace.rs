@@ -4,7 +4,9 @@
 //! gets its own `git clone --local --no-hardlinks` of it under `<data_dir>/runs/<run>/work`, so no two runs ever
 //! share a worktree.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 
 use loom_core::run::RunId;
@@ -64,6 +66,9 @@ impl From<AuthError> for WorkspaceError {
         }
     }
 }
+
+/// The clone's folder in its run's directory.
+pub(crate) const WORK: &str = "work";
 
 /// `<data_dir>/runs`, where every run's directory lives: the runs root the guard refuses
 /// (`clone_guard`).
@@ -128,7 +133,7 @@ impl Workspace {
         }
         let mirror = mirror_path(&config.data_dir, &spec.repo_url);
         let run_dir = run_dir(config, run);
-        let work = run_dir.join("work");
+        let work = run_dir.join(WORK);
 
         match clone_for_run(&mirror, &run_dir, work, spec, auth).await {
             Ok(clone) => Ok(clone),
@@ -142,8 +147,8 @@ impl Workspace {
     }
 
     /// Removes what a Loom that crashed or restarted left in the data dir: every entry under
-    /// `<data_dir>/runs` (each a full clone) unless the config keeps run directories
-    /// (`keep_run_dirs`), dropped (`*.dead-*`) and half-made (`*.partial`) mirrors, and half-made
+    /// `<data_dir>/runs` (each a full clone) but those of the runs in `keep`, whose work is not
+    /// captured yet, and none when the config keeps run directories (`keep_run_dirs`); dropped (`*.dead-*`) and half-made (`*.partial`) mirrors, and half-made
     /// kit checkouts. Mirrors and finished kit versions stay.
     ///
     /// The service calls it once at its start, after `PodmanLauncher::sweep` (so no container
@@ -153,34 +158,59 @@ impl Workspace {
     /// # Errors
     /// [`WorkspaceError::Io`] with the first entry that could not be listed or removed; the
     /// sweep still tries every other entry.
-    pub async fn sweep(config: &RunConfig) -> Result<(), WorkspaceError> {
+    pub async fn sweep(config: &RunConfig, keep: &HashSet<RunId>) -> Result<(), WorkspaceError> {
         let mut first = None;
         // A mirror that a killed swap set aside comes back before any leftover goes.
         if let Err(error) = mirror::restore_all(&config.data_dir.join("mirrors")).await {
             first = Some(error);
         }
-        let mut leftovers = if config.keep_run_dirs {
-            Vec::new()
-        } else {
-            entries(&runs_root(config), |_| true).await?
-        };
-        leftovers.extend(
-            entries(&config.data_dir.join("mirrors"), |name| {
-                name.ends_with(PARTIAL) || name.contains(DEAD)
-            })
-            .await?,
-        );
+        if !config.keep_run_dirs
+            && let Err(error) = sweep_folders(&runs_root(config), keep).await
+        {
+            first.get_or_insert(error);
+        }
+        let mut leftovers = entries(&config.data_dir.join("mirrors"), |name| {
+            name.ends_with(PARTIAL) || name.contains(DEAD)
+        })
+        .await?;
         // The only copy of a mirror that could not be put back stays where it is.
         leftovers.retain(|path| !mirror::is_only_copy(path));
         leftovers.extend(kit::partials(config).await?);
-        for path in leftovers {
-            if let Err(error) = remove_entry(&path).await {
-                tracing::warn!(%error, "could not sweep a leftover of the data dir");
-                first.get_or_insert(error);
-            }
+        if let Err(error) = remove_all(leftovers).await {
+            first.get_or_insert(error);
         }
         first.map_or(Ok(()), Err)
     }
+}
+
+/// Removes everything in `dir`, a folder with one entry per run named by its id, but the entries of
+/// the runs in `keep`; `dir` itself goes too when nothing is left in it. A `dir` that does not exist
+/// is fine.
+///
+/// # Errors
+/// [`WorkspaceError::Io`] with the first entry that could not be listed or removed; the others are
+/// tried all the same.
+pub async fn sweep_folders(
+    dir: &Path,
+    keep: &HashSet<RunId, impl BuildHasher>,
+) -> Result<(), WorkspaceError> {
+    let kept: HashSet<String> = keep.iter().map(ToString::to_string).collect();
+    let swept = remove_all(entries(dir, |name| !kept.contains(name)).await?).await;
+    // Only an empty folder goes this way.
+    let _ = tokio::fs::remove_dir(dir).await;
+    swept
+}
+
+/// Removes each of `paths`; the first error, after all were tried.
+async fn remove_all(paths: Vec<PathBuf>) -> Result<(), WorkspaceError> {
+    let mut first = None;
+    for path in paths {
+        if let Err(error) = remove_entry(&path).await {
+            tracing::warn!(%error, "could not sweep a leftover of the data dir");
+            first.get_or_insert(error);
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 /// The entries of `dir` whose file name `keep` accepts; none when `dir` does not exist.

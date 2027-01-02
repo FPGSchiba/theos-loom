@@ -5,7 +5,7 @@
 // Test code throughout.
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use loom::git_auth::GitAuth;
 use loom::inspect::{
-    FolderCommit, InspectError, InspectRepo, PushLimits, PushPaths, check_version, head_ref,
-    made_ref, snapshot_ref,
+    FolderCommit, InspectError, InspectRepo, PushLimits, PushPaths, RunRefs, check_version,
+    head_ref, made_ref, snapshot_ref, start_ref,
 };
 use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
@@ -67,6 +67,14 @@ fn git_in(dir: &Path, args: &[&str], input: &[u8]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// Puts the branches of `mirror` into the inspection repository at `repo`, whose objects a test's
+/// bundle needs.
+fn branches_into(repo: &InspectRepo, mirror: &Path) {
+    let mirror = mirror.display().to_string();
+    let all = "+refs/heads/*:refs/remotes/origin/*";
+    git(repo.path(), &["fetch", "-q", "--no-tags", &mirror, all]);
+}
+
 /// No refs.
 const NONE: [String; 0] = [];
 
@@ -102,7 +110,7 @@ impl World {
         let repo = InspectRepo::open(&tmp.path().join("data"), &repo_id())
             .await
             .expect("the inspection repository");
-        repo.refresh_from_mirror(&mirror).await.expect("refresh");
+        branches_into(&repo, &mirror);
         Self {
             tmp,
             src,
@@ -289,27 +297,83 @@ async fn a_repository_name_that_leaves_its_folder_is_refused() {
     }
 }
 
+// A run's capture is a bundle on top of its base, and it may be fetched hours later, by another
+// process, when the mirror is gone or has moved on.
+// AC: TU-05.4
 #[tokio::test]
-async fn the_mirror_is_fetched_into_remote_branches_and_keeps_the_runs_refs() {
+async fn the_base_of_a_run_is_pinned_from_the_mirror() {
     let world = World::new().await;
     let run = RunId::new();
-    let (capture, _, _) = world.honest(run);
-    world.repo.fetch_bundle(&capture).await.expect("fetch");
-    git(&world.src, &["branch", "story/ED-1"]);
-    git(&world.mirror, &["fetch", "-q", "--prune"]);
+    let fresh = InspectRepo::open(&world.data(), &"acme/other".parse().expect("a repo id"))
+        .await
+        .expect("open");
+    assert!(!fresh.has_start(run, &world.base).await.expect("asked"));
 
+    fresh
+        .pin_start(run, &world.mirror, &world.base)
+        .await
+        .expect("pinned");
+
+    let all = ["for-each-ref", "--format=%(refname) %(objectname)"];
+    assert_eq!(
+        git(fresh.path(), &all),
+        format!("{} {}", start_ref(run), world.base),
+        "and nothing else"
+    );
+    assert!(fresh.has_start(run, &world.base).await.expect("asked"));
+    // Of another base it is not the pin.
+    let other = "0".repeat(40);
+    assert!(!fresh.has_start(run, &other).await.expect("asked"));
+    // The mirror goes: the bundle has its prerequisite all the same.
+    std::fs::remove_dir_all(&world.mirror).expect("remove the mirror");
+    let (capture, head, _) = world.honest(run);
+    let refs = fresh.fetch_bundle(&capture).await.expect("fetched");
+    assert_eq!(refs.head, head);
+    let unknown = "1".repeat(40);
+    let gone = fresh.pin_start(RunId::new(), &world.mirror, &unknown).await;
+    assert!(matches!(gone, Err(InspectError::Git(_))), "{gone:?}");
+}
+
+// A capture that was cut off after its fetch is made again, and one that is refused leaves nothing
+// of its own: either way the base stays pinned.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_s_capture_is_dropped_without_its_pinned_base() {
+    let world = World::new().await;
+    let run = RunId::new();
     world
         .repo
-        .refresh_from_mirror(&world.mirror)
+        .pin_start(run, &world.mirror, &world.base)
         .await
-        .expect("refresh");
+        .expect("pinned");
+    let (capture, head, snapshot) = world.honest(run);
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+    let found = world.repo.refs_of(&capture.manifest).await.expect("read");
+    assert_eq!(found, Some(RunRefs { head, snapshot }));
 
-    assert_eq!(
-        world.refs("refs/remotes/origin/"),
-        ["refs/remotes/origin/main", "refs/remotes/origin/story/ED-1"]
+    world.repo.drop_capture(run).await.expect("drop");
+
+    assert_eq!(world.refs("refs/runs/"), [start_ref(run)]);
+    let found = world.repo.refs_of(&capture.manifest).await.expect("read");
+    assert_eq!(found, None);
+    world.repo.fetch_bundle(&capture).await.expect("again");
+    // Refs of another capture than the manifest's are none.
+    let mut other = capture.manifest.clone();
+    other.head.clone_from(&capture.manifest.snapshot);
+    assert_eq!(world.repo.refs_of(&other).await.expect("read"), None);
+    world.repo.drop_capture(run).await.expect("drop");
+    let lying = Capture {
+        manifest: other,
+        ..capture
+    };
+    let refused = world.repo.fetch_bundle(&lying).await;
+    assert!(
+        matches!(refused, Err(InspectError::Bundle(_))),
+        "{refused:?}"
     );
-    assert_eq!(world.refs("refs/runs/").len(), 2, "the run's refs stay");
-    assert_eq!(world.refs("refs/heads/"), NONE);
+    assert_eq!(world.refs("refs/runs/"), [start_ref(run)]);
+    world.repo.drop_run(run).await.expect("drop all of it");
+    assert_eq!(world.refs("refs/runs/"), NONE);
 }
 
 /// A run's clone made by P03's workspace, with one commit of the worker and an uncommitted file,
@@ -379,9 +443,10 @@ async fn a_runs_capture_is_fetched_into_its_refs_and_checked() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (data, url, capture, head) = captured_run(tmp.path()).await;
     let repo = InspectRepo::open(&data, &repo_id()).await.expect("open");
-    repo.refresh_from_mirror(&mirror_path(&data, &url))
+    let base = capture.manifest.base.clone();
+    repo.pin_start(capture.manifest.run, &mirror_path(&data, &url), &base)
         .await
-        .expect("refresh");
+        .expect("the base is pinned");
 
     let refs = repo.fetch_bundle(&capture).await.expect("the fetch");
 
@@ -815,31 +880,60 @@ async fn a_finished_runs_refs_are_deleted() {
         .expect("dropping again is no error");
 }
 
-// After a restart no run runs: every capture folder and every run's refs are leftovers.
+// Finished work waits in there for its verdict: what the sweep is told to keep it never touches, and
+// everything else goes.
+// AC: TU-05.4
 #[tokio::test]
-async fn the_sweep_after_a_restart_drops_every_runs_refs_and_capture_folder() {
+async fn the_sweep_after_a_restart_keeps_the_unclosed_runs_and_drops_every_other() {
     let world = World::new().await;
-    for _ in 0..2 {
-        let (capture, _, _) = world.honest(RunId::new());
+    let (kept, over) = (RunId::new(), RunId::new());
+    for run in [kept, over] {
+        world
+            .repo
+            .pin_start(run, &world.mirror, &world.base)
+            .await
+            .expect("pinned");
+        let (capture, _, _) = world.honest(run);
         world.repo.fetch_bundle(&capture).await.expect("fetch");
     }
-    let folder = world.data().join("captures/leftover");
-    std::fs::create_dir_all(&folder).expect("folder");
-    std::fs::write(folder.join("run.bundle"), "x").expect("file");
-    assert_eq!(world.refs("refs/runs/").len(), 4);
+    let captures = world.data().join("captures");
+    for name in [kept.to_string(), over.to_string(), "leftover".to_owned()] {
+        std::fs::create_dir_all(captures.join(&name)).expect("folder");
+        std::fs::write(captures.join(&name).join("run.bundle"), "x").expect("file");
+    }
+    std::fs::write(captures.join("stray"), "x").expect("file");
+    // What a git that was killed left would stop every later fetch of the kept run.
+    let lock = world.repo.path().join("packed-refs.lock");
+    std::fs::write(&lock, "").expect("lock");
+    let keep = HashSet::from([kept]);
 
-    loom::inspect::sweep_runs(&world.data())
+    loom::inspect::sweep_runs(&world.data(), &keep)
         .await
         .expect("sweep");
 
+    let mut refs = vec![head_ref(kept), snapshot_ref(kept), start_ref(kept)];
+    refs.sort();
+    assert_eq!(world.refs("refs/runs/"), refs);
+    assert!(!lock.exists());
+    let left: Vec<_> = std::fs::read_dir(&captures)
+        .expect("captures")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, [kept.to_string()]);
+    assert!(captures.join(kept.to_string()).join("run.bundle").is_file());
+
+    // Closed by the next start: now it goes too.
+    loom::inspect::sweep_runs(&world.data(), &HashSet::new())
+        .await
+        .expect("sweep");
     assert_eq!(world.refs("refs/runs/"), NONE);
-    assert!(!world.data().join("captures").exists());
+    assert!(!captures.exists());
     // Nothing to sweep is no error, and the mirror's branches stay.
-    loom::inspect::sweep_runs(&world.data())
+    loom::inspect::sweep_runs(&world.data(), &keep)
         .await
         .expect("again");
     let empty = tempfile::tempdir().expect("tempdir");
-    loom::inspect::sweep_runs(empty.path())
+    loom::inspect::sweep_runs(empty.path(), &keep)
         .await
         .expect("empty");
     assert_ne!(world.refs("refs/remotes/origin/"), Vec::<String>::new());
@@ -855,7 +949,9 @@ async fn the_sweep_removes_a_capture_folder_with_a_closed_directory() {
     std::fs::create_dir_all(closed.join("inner")).expect("folder");
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("chmod");
 
-    loom::inspect::sweep_runs(data.path()).await.expect("sweep");
+    loom::inspect::sweep_runs(data.path(), &HashSet::new())
+        .await
+        .expect("sweep");
 
     assert!(!data.path().join("captures").exists());
 }
@@ -867,16 +963,17 @@ async fn the_sweep_deletes_an_inspection_repository_it_cannot_open_or_clean() {
     let (capture, _, _) = world.honest(RunId::new());
     world.repo.fetch_bundle(&capture).await.expect("fetch");
     let path = world.repo.path().to_owned();
-    std::fs::write(path.join("packed-refs.lock"), "").expect("lock");
+    // No leftover of a git: a lock that is a folder.
+    std::fs::create_dir(path.join("packed-refs.lock")).expect("lock");
 
-    loom::inspect::sweep_runs(&world.data())
+    loom::inspect::sweep_runs(&world.data(), &HashSet::new())
         .await
         .expect("sweep");
 
     assert!(!path.exists(), "a repository that cannot be cleaned");
     std::fs::create_dir_all(&path).expect("folder");
     std::fs::write(path.join("config"), "[broken").expect("config");
-    loom::inspect::sweep_runs(&world.data())
+    loom::inspect::sweep_runs(&world.data(), &HashSet::new())
         .await
         .expect("sweep");
     assert!(!path.exists(), "a repository that does not open");
@@ -890,7 +987,7 @@ async fn a_sweep_that_cannot_remove_the_captures_says_so() {
     let data = tempfile::tempdir().expect("tempdir");
     std::fs::write(data.path().join("captures"), "a file, not a folder").expect("file");
 
-    let error = loom::inspect::sweep_runs(data.path()).await;
+    let error = loom::inspect::sweep_runs(data.path(), &HashSet::new()).await;
 
     assert!(matches!(error, Err(InspectError::Io { .. })), "{error:?}");
 }
@@ -1108,11 +1205,7 @@ async fn a_folder_commit_keeps_the_bytes_and_every_other_entry_of_head() {
             "+refs/heads/*:refs/heads/*",
         ],
     );
-    world
-        .repo
-        .refresh_from_mirror(&world.mirror)
-        .await
-        .expect("refresh");
+    branches_into(&world.repo, &world.mirror);
     // The export: the head's files as Loom changed them, CRLF and an expanded `$Id` included.
     let export = world.tmp.path().join("export");
     std::fs::create_dir_all(export.join("e/tickets/new")).expect("export");
@@ -1459,11 +1552,7 @@ async fn the_tree_of_a_merge_holds_both_sides_and_a_conflict_has_none() {
         git(&world.src, &["branch", name, sha]);
     }
     git(&world.mirror, &["fetch", "-q", "origin"]);
-    world
-        .repo
-        .refresh_from_mirror(&world.mirror)
-        .await
-        .expect("refresh");
+    branches_into(&world.repo, &world.mirror);
     let refs = git(world.repo.path(), &["for-each-ref"]);
 
     let merged = world.repo.merged_tree(&ours, &theirs).await.expect("tree");

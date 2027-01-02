@@ -17,12 +17,14 @@
 
 mod capture;
 mod events;
+mod faults;
 mod judge;
 mod plan_copy;
 mod prepare;
 mod spec;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -335,6 +337,11 @@ where
         }
         if finished.is_err() {
             self.release(run).await;
+            if let Ok(repo) = self.inspection(&shared.plan.repo_slug).await
+                && let Err(e) = repo.drop_run(run).await
+            {
+                tracing::warn!(%run, "cannot drop the run's refs: {e}");
+            }
         }
         finished
     }
@@ -518,9 +525,7 @@ where
     /// # Errors
     /// [`InspectError`] when the slug is not `owner/name` or the repository cannot be opened.
     pub async fn inspection(&self, slug: &str) -> Result<InspectRepo, InspectError> {
-        let repo = RepoId::from_str(slug)
-            .map_err(|e| InspectError::Name(format!("repository {slug:?}: {e}")))?;
-        Ok(InspectRepo::open(&self.config.data_dir, &repo)
+        Ok(inspection(&self.config.data_dir, slug)
             .await?
             .with_limits(self.capturing.config().limits))
     }
@@ -546,6 +551,13 @@ where
         }
         capture::remove_folder(&captured.capture().dir, true, "capture folder").await;
     }
+}
+
+/// Loom's inspection repository of `slug` (`owner/name`), made when it is not there.
+async fn inspection(data_dir: &Path, slug: &str) -> Result<InspectRepo, InspectError> {
+    let repo = RepoId::from_str(slug)
+        .map_err(|e| InspectError::Name(format!("repository {slug:?}: {e}")))?;
+    InspectRepo::open(data_dir, &repo).await
 }
 
 /// What came of the capture of a run.

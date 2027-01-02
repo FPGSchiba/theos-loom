@@ -347,9 +347,9 @@ pub async fn production(
 #[cfg(target_os = "linux")]
 fn podman_sweep(launcher: loom_run::launcher::PodmanLauncher, run: RunConfig) -> Sweep {
     let workspace = crate::reconciler::workspace_sweep(run);
-    Box::new(move || {
+    Box::new(move |keep| {
         let launcher = launcher.clone();
-        let rest = workspace();
+        let rest = workspace(keep);
         Box::pin(async move {
             launcher.sweep().await.map_err(|e| e.to_string())?;
             rest.await

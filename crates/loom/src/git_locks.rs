@@ -1,5 +1,5 @@
-//! Removing the lock files a killed git leaves in a clone Loom keeps for itself (the state sync's
-//! and the planning poller's): with one of them every later git command there fails, and nobody but
+//! Removing the lock files a killed git leaves in a repository Loom keeps for itself (the clones of
+//! the state sync and the planning poller, the inspection repositories at a start): with one of them every later git command there fails, and nobody but
 //! Loom would remove it.
 
 use std::path::{Path, PathBuf};
@@ -17,8 +17,16 @@ use std::path::{Path, PathBuf};
 /// # Errors
 /// The first I/O error other than a missing file or directory.
 pub(crate) async fn remove_stale_locks(clone: &Path) -> std::io::Result<Vec<PathBuf>> {
+    remove_stale_locks_in(&clone.join(".git")).await
+}
+
+/// [`remove_stale_locks`] for the git directory `git` itself, such as a bare repository.
+///
+/// # Errors
+/// As [`remove_stale_locks`].
+pub(crate) async fn remove_stale_locks_in(git: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
-    let mut dirs = vec![clone.join(".git")];
+    let mut dirs = vec![git.to_owned()];
     while let Some(dir) = dirs.pop() {
         let mut entries = match tokio::fs::read_dir(&dir).await {
             Ok(entries) => entries,
@@ -37,7 +45,7 @@ pub(crate) async fn remove_stale_locks(clone: &Path) -> std::io::Result<Vec<Path
                 tracing::warn!(lock = %path.display(), "removed a stale git lock");
                 removed.push(path);
             } else if entry.file_type().await?.is_dir()
-                && !(dir.ends_with(".git") && entry.file_name() == "objects")
+                && !(dir == git && entry.file_name() == "objects")
             {
                 dirs.push(path);
             }

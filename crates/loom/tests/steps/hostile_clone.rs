@@ -374,7 +374,7 @@ async fn a_worker_that_closes_a_folder_in_the_capture_fails_its_run_and_no_resta
     let left = data.join("captures/left/closed");
     fs::create_dir_all(left.join("inner"))?;
     fs::set_permissions(&left, std::os::unix::fs::PermissionsExt::from_mode(0o000))?;
-    loom::inspect::sweep_runs(data).await?;
+    loom::inspect::sweep_runs(data, &std::collections::HashSet::new()).await?;
     assert!(!data.join("captures").exists());
     l.finish().await
 }

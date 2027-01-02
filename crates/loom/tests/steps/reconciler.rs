@@ -403,8 +403,8 @@ async fn after_a_restart_the_open_run_is_interrupted_and_the_step_starts_again_w
         ))?;
         let inner = workspace_sweep(config);
         let (runs, seen) = (l.deps.stores.runs.clone(), Arc::clone(&open_at_sweep));
-        Box::new(move || {
-            let (runs, seen, sweeping) = (runs.clone(), Arc::clone(&seen), inner());
+        Box::new(move |keep| {
+            let (runs, seen, sweeping) = (runs.clone(), Arc::clone(&seen), inner(keep));
             Box::pin(async move {
                 let open = runs.open().await.map_err(|e| e.to_string())?;
                 seen.store(open.len(), Ordering::SeqCst);
@@ -465,7 +465,7 @@ async fn a_leftover_that_cannot_be_removed_does_not_stop_the_loop() -> Res<()> {
 async fn a_sweep_that_fails_stops_the_loop_before_it_closes_anything() -> Res<()> {
     let l = Loop::new().await?;
     let crashed = crashed_refiner(&l).await?;
-    let sweep: Sweep = Box::new(|| Box::pin(async { Err("podman is gone".to_owned()) }));
+    let sweep: Sweep = Box::new(|_| Box::pin(async { Err("podman is gone".to_owned()) }));
     let rec = reconciler(&l, l.deps.clone(), sweep).await?;
 
     let ended = rec.run(CancellationToken::new()).await;

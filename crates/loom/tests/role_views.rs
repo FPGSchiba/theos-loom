@@ -112,7 +112,7 @@ fn capture(dir: &Path, caps: ViewCaps) -> Captured {
         let repo = InspectRepo::open(&tmp.path().join("data"), &repo_id)
             .await
             .expect("the inspection repository");
-        repo.refresh_from_mirror(&mirror).await.expect("refresh");
+        repo.pin_start(run, &mirror, &base).await.expect("pinned");
         let refs = repo.fetch_bundle(&capture).await.expect("the bundle");
         (repo, refs)
     });

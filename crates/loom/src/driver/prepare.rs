@@ -21,7 +21,7 @@ use loom_run::config::RunConfig;
 use loom_run::fault_of;
 use loom_run::kit::Kit;
 use loom_run::launcher::{LaunchContext, LaunchError, Launcher, Session};
-use loom_run::workspace::run_dir;
+use loom_run::workspace::{mirror_path, run_dir};
 use loom_store::runs::{NewRun, RunInputs, RunStore};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use super::events::Recorded;
 use super::plan_copy::{self, PlanCopy};
 use super::spec::{Layout, Settings, prompt};
-use super::{RunPlan, StartHook};
+use super::{RunPlan, StartHook, faults, inspection};
 use crate::decider_socket::{RunSocket, serve_run};
 use crate::git_auth::GitAuth;
 use crate::poll::hash::content_hash;
@@ -171,6 +171,7 @@ impl Shared {
             .await
             .map_err(at("cannot read the clone's HEAD"))?;
         self.note(|s| s.base = Some(base_commit.clone()));
+        self.pin(run, &base_commit).await?;
         let kit = Kit::prepare(&self.config, &self.plan.kit, &self.kit_auth)
             .await
             .map_err(|e| {
@@ -213,6 +214,24 @@ impl Shared {
             .extend(layout.mounts(self.plan.role != Role::Slicer));
         launch.vars.extend(layout.vars());
         Ok(launch)
+    }
+
+    /// Pins the run's base commit in the inspection repository, which its capture is fetched into
+    /// later, whatever becomes of the mirror by then.
+    async fn pin(&self, run: RunId, base: &str) -> Result<(), PrepareError> {
+        let data_dir = &self.config.data_dir;
+        let mirror = mirror_path(data_dir, &self.plan.repo_url);
+        let pinned = async {
+            let repo = inspection(data_dir, &self.plan.repo_slug).await?;
+            repo.pin_start(run, &mirror, base).await
+        };
+        pinned.await.map_err(|e| {
+            let fault = faults::inspect(&e, &self.plan.repo_slug);
+            PrepareError::new(
+                fault.place,
+                format!("cannot pin the run's base commit: {}", fault.what),
+            )
+        })
     }
 
     /// The brief, the planning copy and, for a slicer, the provisioned clone; returns the brief

@@ -1,23 +1,31 @@
-//! What a restart leaves of the runs' data (spec §10.3): no run runs in a server that just
-//! started, so every capture folder and every `refs/runs/*` ref belongs to a run whose finish was
-//! interrupted. The finish step reads a missing capture as an interrupted run (as it reads a lost
-//! clone), so they are all removed, and a run id is never fetched into a repository that still
-//! holds refs of it.
+//! What a restart leaves of the runs' data (spec §10.3, P05 §11.4): no run runs in a server that just
+//! started, and every run but those whose item still needs them is over. What those need (their
+//! capture folder, their refs) waits for their verdict or their finish and is kept; everything else
+//! of a run goes.
 
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::path::Path;
 
+use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
 use loom_run::capture::CAPTURES;
+use loom_run::workspace::{WorkspaceError, sweep_folders};
 
 use super::{InspectError, InspectRepo};
+use crate::git_locks::remove_stale_locks_in;
 
-/// Removes the capture folders and drops the refs of every run in every inspection repository
-/// under `data_dir`. Tries everything; returns the first error.
+/// Removes the capture folders and drops the refs of every run that is not in `keep`, in every
+/// inspection repository under `data_dir`. Tries everything; returns the first error.
 ///
 /// # Errors
 /// [`InspectError`] for a folder that cannot be removed or read, and for a repository that cannot
 /// be opened or cleaned.
-pub async fn sweep_runs(data_dir: &Path) -> Result<(), InspectError> {
+pub async fn sweep_runs(
+    data_dir: &Path,
+    keep: &HashSet<RunId, impl BuildHasher>,
+) -> Result<(), InspectError> {
+    let keep: HashSet<RunId> = keep.iter().copied().collect();
     let mut first = None;
     let mut note = |result: Result<(), InspectError>| {
         if let Err(error) = result {
@@ -26,32 +34,37 @@ pub async fn sweep_runs(data_dir: &Path) -> Result<(), InspectError> {
         }
     };
     let captures = data_dir.join(CAPTURES);
-    // A worker could write there, also directories that Loom cannot enter as they are.
-    match loom_run::remove_tree(&captures).await {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => note(Err(InspectError::io("remove", &captures)(e))),
-    }
+    note(sweep_folders(&captures, &keep).await.map_err(of_folder));
     for id in repositories(data_dir)? {
-        note(clean(data_dir, &id).await);
+        note(clean(data_dir, &id, &keep).await);
     }
     first.map_or(Ok(()), Err)
 }
 
-/// Drops the runs of one repository. One that does not open or cannot be cleaned (a git that was
-/// killed left its lock, a disk that was full a half-written ref) is deleted: it is a cache of the
-/// mirror and of runs that are over, and the next run makes it again.
-async fn clean(data_dir: &Path, id: &RepoId) -> Result<(), InspectError> {
-    let cleaned = match InspectRepo::open(data_dir, id).await {
-        Ok(repo) => repo.drop_all_runs().await,
-        Err(error) => Err(error),
+fn of_folder(error: WorkspaceError) -> InspectError {
+    match error {
+        WorkspaceError::Io { what, path, source } => InspectError::Io { what, path, source },
+        other => InspectError::Config(other.to_string()),
+    }
+}
+
+/// Drops the runs of one repository that are not in `keep`, and the locks a killed git left there.
+/// One that does not open or cannot be cleaned (a half-written ref) is deleted: it is a cache. The
+/// next run makes it again, and a kept run's commits come back from its capture and from GitHub.
+async fn clean(data_dir: &Path, id: &RepoId, keep: &HashSet<RunId>) -> Result<(), InspectError> {
+    let path = super::path_of(data_dir, id);
+    let cleaned = async {
+        remove_stale_locks_in(&path)
+            .await
+            .map_err(InspectError::io("remove the locks in", &path))?;
+        let repo = InspectRepo::open(data_dir, id).await?;
+        repo.drop_all_but(keep).await
     };
-    match cleaned {
+    match cleaned.await {
         Ok(()) => Ok(()),
         // The host's git is at fault, not the repository.
         Err(error @ (InspectError::HostGit { .. } | InspectError::Name(_))) => Err(error),
         Err(error) => {
-            let path = super::path_of(data_dir, id);
             tracing::warn!(%error, repo = %path.display(), "the inspection repository is made again");
             loom_run::remove_tree(&path)
                 .await

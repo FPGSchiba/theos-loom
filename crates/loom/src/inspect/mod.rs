@@ -4,14 +4,13 @@
 //! needs from a run reaches it as a capture (`loom_run::capture`), whose `run.bundle` is fetched
 //! into a bare **inspection repository** that only Loom makes and configures:
 //! `<data_dir>/inspect/<owner>/<name>.git`. Every host-side check reads only this repository and
-//! the run's refs `refs/runs/<run id>/{head,snapshot}`.
+//! the run's refs `refs/runs/<run id>/*`.
 //!
 //! - [`InspectRepo::open`] makes the repository with fsck on every incoming object, no hooks, no
 //!   fsmonitor, no attributes, no filters and no alternates, and checks on every open
 //!   that it still is so.
-//! - [`InspectRepo::refresh_from_mirror`] fetches P03's mirror of the repository as
-//!   `refs/heads/*:refs/remotes/origin/*`, so a bundle's prerequisite (the base) is present. Not
-//!   the mirror's own `+refs/*:refs/*` with prune: that would delete `refs/runs/*`.
+//! - [`InspectRepo::pin_start`] fetches a run's base commit from P03's mirror before its worker starts
+//!   (`runs`), so a bundle's prerequisite is here whenever the capture comes.
 //! - [`InspectRepo::fetch_bundle`] fetches Loom's copy of the bundle (H1), only its two refs
 //!   (H6), with fsck (H2) and under a memory and time cap (H5), and checks what it got against
 //!   the manifest.
@@ -20,7 +19,7 @@
 //! - [`InspectRepo::commit_folder`] makes Loom's own commit of one folder of an export on top of a
 //!   run's head (H11, `commit`): the slicer's keys.
 //! - [`InspectRepo::merged_tree`] tells what a merge would make, without making it (`merge`).
-//! - [`InspectRepo::drop_run`] deletes a run's refs when its finish is done.
+//! - [`InspectRepo::drop_run`] deletes a run's refs once it is closed (`runs`).
 //!
 //! Fetches into one inspection repository run one after the other: each holds
 //! [`InspectRepo::lock`], a lock of the repository's path shared by the whole process. Anything
@@ -38,6 +37,7 @@ mod content;
 mod dropped;
 mod host_git;
 mod merge;
+mod runs;
 mod setup;
 mod sweep;
 
@@ -60,6 +60,7 @@ pub use commit::{FolderCommit, made_ref};
 pub use content::{MAX_RANGE_COMMITS, PushLimits, PushPaths};
 pub use dropped::Dropped;
 pub use host_git::{MIN_GIT, check_host, check_version};
+pub use runs::{base_ref, head_ref, snapshot_ref, start_ref};
 pub use sweep::sweep_runs;
 
 /// The most data memory the git that reads a bundle may hold (H5): the capture container's own
@@ -105,6 +106,15 @@ fn listed(
             "git could not list {what} within {limit:?}"
         ))),
         Err(other) => Err(other.into()),
+    }
+}
+
+/// A git that looked at a run's data and failed refuses the bundle with `why`; one that did not run
+/// says nothing of the data.
+fn refused(error: GitError, why: impl FnOnce(GitError) -> String) -> InspectError {
+    match error {
+        GitError::Failed { .. } | GitError::TimedOut { .. } => InspectError::Bundle(why(error)),
+        GitError::Spawn { .. } | GitError::WorkerClone { .. } => error.into(),
     }
 }
 
@@ -174,25 +184,6 @@ pub struct RunRefs {
     pub head: String,
     /// The sha of `refs/runs/<run id>/snapshot`: the work tree, whose only parent is head.
     pub snapshot: String,
-}
-
-/// The ref of `run`'s head in an inspection repository.
-#[must_use]
-pub fn head_ref(run: RunId) -> String {
-    format!("refs/runs/{run}/head")
-}
-
-/// The ref of `run`'s snapshot in an inspection repository.
-#[must_use]
-pub fn snapshot_ref(run: RunId) -> String {
-    format!("refs/runs/{run}/snapshot")
-}
-
-/// The ref of the default branch as it was on GitHub when `run` was judged. It is the run's own, so
-/// that another run's refresh from an older mirror can't move it under the verdict.
-#[must_use]
-pub fn base_ref(run: RunId) -> String {
-    format!("refs/runs/{run}/base")
 }
 
 /// Where the inspection repository of `repo` is under `data_dir`.
@@ -304,32 +295,6 @@ impl InspectRepo {
         std::fs::rename(&made, &self.path).map_err(InspectError::io("rename", &made))
     }
 
-    /// Fetches the repository's P03 mirror at `mirror` (`loom_run::workspace::mirror_path`) as
-    /// `+refs/heads/*:refs/remotes/origin/*`, pruning only there; `refs/runs/*` stay. Holds this
-    /// repository's lock and the mirror's, so no run's fetch changes the mirror meanwhile.
-    ///
-    /// # Errors
-    /// [`InspectError::Git`] when the fetch fails or the mirror does not exist.
-    pub async fn refresh_from_mirror(&self, mirror: &Path) -> Result<(), InspectError> {
-        let _repo = self.lock().await;
-        let _mirror = locks::lock(mirror).await;
-        let args = [
-            "--git-dir".as_ref(),
-            self.path.as_os_str(),
-            "fetch".as_ref(),
-            "--quiet".as_ref(),
-            "--prune".as_ref(),
-            "--no-tags".as_ref(),
-            "--no-write-fetch-head".as_ref(),
-            "--no-auto-maintenance".as_ref(),
-            "--".as_ref(),
-            mirror.as_os_str(),
-            "+refs/heads/*:refs/remotes/origin/*".as_ref(),
-        ];
-        git::run_network(None, &args, FETCH_LIMIT).await?;
-        Ok(())
-    }
-
     /// Fetches the bundle of `capture` into `refs/runs/<run id>/{head,snapshot}` and checks it.
     ///
     /// In this order, under this repository's lock:
@@ -342,9 +307,10 @@ impl InspectRepo {
     /// 3. the fetched head and snapshot must be the manifest's, the snapshot's only parent must be
     ///    head, and head must descend from the manifest's base (H6).
     ///
-    /// When a check after the fetch fails, the run's refs are deleted again. A run is fetched
-    /// once: when `refs/runs/<run id>/` already holds a ref, the fetch is refused before anything
-    /// is fetched and those refs stay, so the refs a refused fetch deletes are always its own.
+    /// When a check after the fetch fails, the two refs are deleted again. A run is fetched once:
+    /// when one of them exists already, the fetch is refused before anything is fetched and they
+    /// stay, so the refs a refused fetch deletes are always its own
+    /// ([`InspectRepo::drop_capture`] makes way for another).
     ///
     /// # Errors
     /// [`InspectError::Bundle`] for each check that fails, the fsck included;
@@ -363,7 +329,7 @@ impl InspectRepo {
             }
         }
         let _guard = self.lock().await;
-        if !self.run_refs(manifest.run).await?.is_empty() {
+        if self.has_capture(manifest.run).await? {
             return Err(InspectError::Bundle(format!(
                 "run {} was fetched already",
                 manifest.run
@@ -390,7 +356,7 @@ impl InspectRepo {
             Err(error) => Err(error),
         };
         if checked.is_err()
-            && let Err(error) = self.delete_refs(manifest.run).await
+            && let Err(error) = self.delete_capture(manifest.run).await
         {
             tracing::warn!(%error, run = %manifest.run, "could not delete a refused run's refs");
         }
@@ -443,9 +409,7 @@ impl InspectRepo {
         if let Some(base) = base_as_head {
             self.git(&["update-ref", &head_ref(run), base])
                 .await
-                .map_err(|e| {
-                    InspectError::Bundle(format!("the base is not in the repository: {e}"))
-                })?;
+                .map_err(|e| refused(e, |e| format!("the base is not in the repository: {e}")))?;
         }
         Ok(())
     }
@@ -473,74 +437,32 @@ impl InspectRepo {
                 "the snapshot's parents are {parents:?}, not only head {head}"
             )));
         }
-        let descends = self
-            .git(&["merge-base", "--is-ancestor", &manifest.base, &head])
-            .await;
-        if descends.is_err() {
-            return Err(InspectError::Bundle(format!(
-                "head {head} does not descend from the base {}",
-                manifest.base
-            )));
-        }
+        self.git(&["merge-base", "--is-ancestor", &manifest.base, &head])
+            .await
+            .map_err(|e| {
+                refused(e, |_| {
+                    format!(
+                        "head {head} does not descend from the base {}",
+                        manifest.base
+                    )
+                })
+            })?;
         Ok(RunRefs { head, snapshot })
     }
 
     /// The sha `reference` holds, which must name a commit itself (not a tag of one).
     async fn commit_of(&self, reference: &str) -> Result<String, InspectError> {
-        let not_commit = || InspectError::Bundle(format!("{reference} is not a commit"));
+        let not_commit = || format!("{reference} is not a commit");
         let sha = self
             .git(&["rev-parse", "--verify", "--quiet", reference])
             .await
-            .map_err(|_| not_commit())?;
+            .map_err(|e| refused(e, |_| not_commit()))?;
         let kind = self.git(&["cat-file", "-t", &sha]).await?;
         if kind == "commit" {
             Ok(sha)
         } else {
-            Err(not_commit())
+            Err(InspectError::Bundle(not_commit()))
         }
-    }
-
-    /// Deletes `run`'s refs (`refs/runs/<run id>/*`) once its finish is done. Holds this
-    /// repository's lock. Deleting the refs of a run that has none is no error.
-    ///
-    /// # Errors
-    /// [`InspectError::Git`] when git fails.
-    pub async fn drop_run(&self, run: RunId) -> Result<(), InspectError> {
-        let _guard = self.lock().await;
-        self.delete_refs(run).await
-    }
-
-    /// Deletes the refs of every run (`refs/runs/*`), for the sweep after a restart. Holds this
-    /// repository's lock.
-    ///
-    /// # Errors
-    /// [`InspectError::Git`] when git fails.
-    pub async fn drop_all_runs(&self) -> Result<(), InspectError> {
-        let _guard = self.lock().await;
-        let listed = self
-            .git(&["for-each-ref", "--format=%(refname)", "refs/runs/"])
-            .await?;
-        for reference in listed.lines() {
-            self.git(&["update-ref", "-d", reference]).await?;
-        }
-        Ok(())
-    }
-
-    /// Deletes every ref under `refs/runs/<run id>/`; the caller holds the lock.
-    async fn delete_refs(&self, run: RunId) -> Result<(), InspectError> {
-        for reference in self.run_refs(run).await? {
-            self.git(&["update-ref", "-d", &reference]).await?;
-        }
-        Ok(())
-    }
-
-    /// The refs under `refs/runs/<run id>/`.
-    async fn run_refs(&self, run: RunId) -> Result<Vec<String>, InspectError> {
-        let prefix = format!("refs/runs/{run}/");
-        let listed = self
-            .git(&["for-each-ref", "--format=%(refname)", &prefix])
-            .await?;
-        Ok(listed.lines().map(str::to_owned).collect())
     }
 
     /// Pushes `rev` of this repository (such as [`head_ref`] of a run) to the branch `branch` of
