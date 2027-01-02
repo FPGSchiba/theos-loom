@@ -1477,7 +1477,10 @@ async fn a_run_whose_session_did_not_stop_keeps_its_permissions() -> Res<()> {
             let row = rig.recorded(run).await?;
             rig.driver.settle(&row).await?;
         }
-        rig.discard(run).await?;
+        // A run that may still go on is not discarded.
+        assert_eq!(rig.discard(run).await.is_err(), stays);
+        let row = rig.recorded(run).await?;
+        assert_eq!(row.closed_at.is_none(), stays);
         let closed = clone_of(&rig, run).join("closed");
         let mode = std::fs::metadata(&closed)
             .ok()
@@ -1526,6 +1529,30 @@ async fn a_session_that_did_not_stop_is_removed_before_its_run_is_captured() -> 
     );
     // Nothing runs any more, so also what the worker closed is opened up and goes.
     assert!(!clone_of(&rig, run).exists());
+    rig.finish().await
+}
+
+// The same for a run that has nothing to settle: it ends as its worker ended it, and is closed later.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_failed_run_whose_session_did_not_stop_is_not_closed_yet() -> Res<()> {
+    let rig = Rig::new().await?;
+    rig.script(&failing())?;
+    let marker = rig.world.file("session-stays");
+    std::fs::write(&marker, "")?;
+
+    let ended = rig
+        .driver
+        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
+        .await?;
+
+    assert_eq!(ended.cause, StopCause::Failed { exit_code: Some(1) });
+    let row = rig.recorded(ended.run).await?;
+    assert!(row.ended_at.is_some() && row.closed_at.is_none());
+    assert!(clone_of(&rig, ended.run).exists());
+    std::fs::remove_file(&marker)?;
+    rig.discard(ended.run).await?;
+    assert!(!clone_of(&rig, ended.run).exists());
     rig.finish().await
 }
 

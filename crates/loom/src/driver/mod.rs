@@ -186,7 +186,8 @@ pub struct Driver<L, S> {
     capturing: Capturing,
     auth: RepoAuth,
     /// The runs whose session or capture could not be stopped: something may still write into their
-    /// folders, until a settle has stopped it. Another process needs no such list, as a server's start removes every container.
+    /// folders, until a settle or a discard has stopped it. Another process needs no such list, as a
+    /// server's start removes every container.
     unstopped: Mutex<HashSet<RunId>>,
     /// Cancelled when the server stops: every run ends with it.
     stopping: CancellationToken,
@@ -371,10 +372,17 @@ where
         let escalated = self.runs.escalated(run).await?;
         let row = self.runs.get(run).await?;
         let row = row.ok_or(StoreError::NoSuchRun { run })?;
-        if outcome_of_ended(&row, escalated) != RunOutcome::Unsettled {
-            self.discard(&row).await?;
+        if outcome_of_ended(&row, escalated) == RunOutcome::Unsettled {
+            return Ok(());
         }
-        Ok(())
+        match self.discard(&row).await {
+            // The run has ended all the same; the next pass closes it.
+            Err(DriverError::Settle(fault)) => {
+                tracing::warn!(%run, "the run may still go on, so it is not closed yet: {fault}");
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     /// Cancels every run that runs or starts in this driver from now on: the server stops, and no
@@ -400,9 +408,14 @@ where
     /// dropped. It is closed first: a crash in between leaves data of a closed run, which the sweep at
     /// the next start removes. What cannot be removed is logged and left to that sweep too.
     ///
+    /// What of the run could not be stopped before is removed first: nothing else would do it once the
+    /// run is closed.
+    ///
     /// # Errors
-    /// [`DriverError::Store`] when the run cannot be closed; its data stays then.
+    /// [`DriverError::Settle`] when something of the run may still go on, [`DriverError::Store`] when it
+    /// cannot be closed; the run and its data stay as they are then.
     pub async fn discard(&self, row: &RunRow) -> Result<(), DriverError> {
+        self.stop_leftovers(row.id).await?;
         self.runs.close(row.id).await?;
         self.remove_data(row.id, &row.inputs.repo.slug).await;
         Ok(())

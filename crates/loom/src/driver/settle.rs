@@ -95,7 +95,7 @@ where
     }
 
     /// Removes what of `run` could not be stopped before: its session, or the container of a capture.
-    async fn stop_leftovers(&self, run: RunId) -> Result<(), DriverError> {
+    pub(super) async fn stop_leftovers(&self, run: RunId) -> Result<(), DriverError> {
         if self.is_stopped(run) {
             return Ok(());
         }

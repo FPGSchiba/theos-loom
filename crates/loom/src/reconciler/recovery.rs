@@ -18,7 +18,8 @@ use loom_core::reconcile::RunOutcome;
 use loom_core::run::{RunId, StopCause};
 use loom_run::config::RunConfig;
 use loom_run::workspace::Workspace;
-use loom_store::runs::{RunEnd, RunStore};
+use loom_store::StoreError;
+use loom_store::runs::{RunEnd, RunRow, RunStore};
 
 use super::ReconcilerError;
 use crate::facts::outcome_of_ended;
@@ -89,30 +90,44 @@ pub(super) async fn recover(sweep: &Sweep, runs: &RunStore) -> Result<(), Reconc
 }
 
 /// The runs whose data their item still needs.
-async fn needed(runs: &RunStore) -> Result<HashSet<RunId>, ReconcilerError> {
+async fn needed(runs: &RunStore) -> Result<HashSet<RunId>, StoreError> {
     let mut keep = HashSet::new();
     for row in runs.unclosed().await? {
-        let escalated = runs.escalated(row.id).await?;
-        let needs = match outcome_of_ended(&row, escalated) {
-            RunOutcome::Unsettled => true,
-            // A slicing whose pull request is recorded has been finished.
-            RunOutcome::Passed => {
-                row.role != Role::Slicer
-                    || !runs
-                        .prs_of(&row.project, row.kind, &row.key)
-                        .await?
-                        .iter()
-                        .any(|pr| pr.run == row.id)
-            }
-            // Its checkpoint is still to be pushed.
-            RunOutcome::Escalated => row.role == Role::Refiner,
-            RunOutcome::Running | RunOutcome::Failed { .. } | RunOutcome::NotCounted { .. } => {
-                false
-            }
-        };
-        if needs {
+        if needs(runs, &row).await? {
             keep.insert(row.id);
         }
     }
     Ok(keep)
+}
+
+/// The ended runs that are not closed and that nobody needs: what a start closes at once, and a pass
+/// when it finds them.
+pub(super) async fn over(runs: &RunStore) -> Result<Vec<RunRow>, StoreError> {
+    let mut over = runs.given_up().await?;
+    for row in runs.unclosed().await? {
+        if !needs(runs, &row).await? {
+            over.push(row);
+        }
+    }
+    Ok(over)
+}
+
+/// Whether the item of `row`, its latest run, still needs the run's data.
+async fn needs(runs: &RunStore, row: &RunRow) -> Result<bool, StoreError> {
+    let escalated = runs.escalated(row.id).await?;
+    Ok(match outcome_of_ended(row, escalated) {
+        RunOutcome::Unsettled => true,
+        // A slicing whose pull request is recorded has been finished.
+        RunOutcome::Passed => {
+            row.role != Role::Slicer
+                || !runs
+                    .prs_of(&row.project, row.kind, &row.key)
+                    .await?
+                    .iter()
+                    .any(|pr| pr.run == row.id)
+        }
+        // Its checkpoint is still to be pushed.
+        RunOutcome::Escalated => row.role == Role::Refiner,
+        RunOutcome::Running | RunOutcome::Failed { .. } | RunOutcome::NotCounted { .. } => false,
+    })
 }

@@ -535,6 +535,64 @@ async fn a_run_its_item_moved_on_from_is_closed_by_the_next_pass() -> Res<()> {
     l.finish().await
 }
 
+// Nobody settles such a run any more, so the pass that closes it stops it first. While that fails its
+// data stays, and the run is not closed.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_run_that_may_still_go_on_is_stopped_before_it_is_closed() -> Res<()> {
+    let l = Loop::new().await?;
+    l.slicing().await?;
+    let marker = l.rig.world.file("session-stays");
+    fs::write(&marker, "")?;
+    let slicer = Step::StartRun {
+        item: l.epic(),
+        role: Role::Slicer,
+        attempt: 1,
+    };
+    loom::step::execute(&l.deps, &slicer).await?;
+    let run = l.last_run(&l.epic()).await?;
+    let back = [EpicState::Blocked, EpicState::Intake].map(Target::Epic);
+    l.seed(&l.epic(), &back).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+
+    for stays in [true, false] {
+        if !stays {
+            fs::remove_file(&marker)?;
+        }
+        rec.pass(PollSource::Fresh).await?;
+        rec.idle().await;
+        let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
+        assert_eq!(row.closed_at.is_none(), stays, "{row:?}");
+        assert_eq!(l.run_dir(run).join("work/.git").exists(), stays);
+    }
+    l.finish().await
+}
+
+// A run that is over and that nobody closed, as a crash or a container that stayed leaves it, does not
+// wait for a restart, though it is its item's latest.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_failed_run_that_was_not_closed_is_closed_by_the_next_pass() -> Res<()> {
+    let l = Loop::new().await?;
+    l.queued().await?;
+    l.seed(&l.story(), &[Target::Story(StoryState::Refining)])
+        .await?;
+    let runs = &l.deps.stores.runs;
+    let run = left_behind(&l, &l.story(), Role::Refiner, false).await?;
+    runs.captured(run, "abc", &serde_json::json!([])).await?;
+    let failed = serde_json::json!({"failures": [{"check": "role", "what": "no"}]});
+    runs.set_verdict(run, &failed).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+
+    rec.pass(PollSource::Fresh).await?;
+
+    let row = runs.get(run).await?.ok_or("no run")?;
+    assert!(row.closed_at.is_some(), "{row:?}");
+    assert!(!l.run_dir(run).exists());
+    rec.idle().await;
+    l.finish().await
+}
+
 // What the records keep for their items is not known then, and finished work may be among it.
 // AC: TU-05.4
 #[tokio::test]

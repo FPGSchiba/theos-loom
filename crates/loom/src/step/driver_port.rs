@@ -31,7 +31,8 @@ pub trait RunDriver: Send + Sync {
         row: &'a RunRow,
     ) -> BoxFuture<'a, Result<Option<Captured>, DriverError>>;
 
-    /// Closes the run `row` and removes its data, once its work is pushed or dropped.
+    /// Closes the run `row` and removes its data, once its work is pushed or dropped and nothing of it
+    /// goes on any more.
     fn discard<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<(), DriverError>>;
 
     /// Cancels every run, for the server's shutdown; no run started afterwards gets anywhere.

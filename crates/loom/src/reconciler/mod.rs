@@ -240,7 +240,7 @@ impl Reconciler {
         // A server that has recovered has no open record that is not running here.
         let open = self.deps.stores.runs.open().await?;
         let running_here: HashSet<RunId> = open.iter().map(|r| r.id).collect();
-        self.close_given_up(&in_flight).await?;
+        self.close_what_is_over(&in_flight).await?;
         let input = GatherInput {
             poll: &poll,
             project: &self.deps.project,
@@ -290,11 +290,11 @@ impl Reconciler {
         Ok(started)
     }
 
-    /// Closes the runs that their item moved on from without finishing them (an epic edited after its
-    /// slicing blocked), and removes their data: nobody asks for them any more. The run of an item with a
-    /// step in progress is that step's to close.
-    async fn close_given_up(&self, in_flight: &InFlight) -> Result<(), ReconcilerError> {
-        for run in self.deps.stores.runs.given_up().await? {
+    /// Closes the ended runs that nobody needs and nobody closed, and removes their data: their item
+    /// moved on without finishing them (an epic edited after its slicing blocked), or their container did
+    /// not stop at once. The run of an item with a step in progress is that step's to close.
+    async fn close_what_is_over(&self, in_flight: &InFlight) -> Result<(), ReconcilerError> {
+        for run in recovery::over(&self.deps.stores.runs).await? {
             if in_flight.items.contains(&(run.kind, run.key.clone())) {
                 continue;
             }

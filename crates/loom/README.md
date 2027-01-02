@@ -89,7 +89,7 @@ App is checked, and only then the database, the network and the containers are r
   run. Both can be repeated from any point, in any process: they need the record (which also names the
   repository the run works in), the clone, the capture folder and the inspection repository. A run
   the worker failed is closed at its end; so is a refiner or slicer that Loom ended. An implementer
-  that Loom ended is captured first. Each pass closes the runs their item moved on from. At a start
+  that Loom ended is captured first. Each pass closes the ended runs nobody needs. At a start
   (`reconciler/recovery.rs`) open records are ended as interrupted, then everything is swept but the
   data of the runs their items still need, then every other run is closed.
 - **Whose failure it is** is told by the typed error, never by a message: what a worker's data causes
