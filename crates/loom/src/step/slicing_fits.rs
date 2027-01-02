@@ -44,11 +44,11 @@ pub(super) async fn clash(
             "it conflicts with what `{branch}` has now ({base})"
         )));
     };
-    let now = match plan_check::export(&repo, &base).await? {
+    let now = match repo.export(&base).await? {
         Ok(folder) => folder,
         Err(why) => return Err(StepError::Plan(why)),
     };
-    let merged = match plan_check::export(&repo, &merged).await? {
+    let merged = match repo.export(&merged).await? {
         Ok(folder) => folder,
         Err(why) => return Ok(Some(why)),
     };

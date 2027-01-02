@@ -74,10 +74,11 @@ impl Checkout {
     /// repository's `.gitattributes` say, within `caps`.
     ///
     /// # Errors
-    /// [`GateError::TooLarge`] (nothing written) when the tree holds more files or bytes than
-    /// `caps` allow; [`GateError`] when git fails or runs past `caps.time`, a tracked path is not a
-    /// relative path that stays inside `into`, two tracked paths are one file on this file
-    /// system, or a file can't be written.
+    /// What the tree itself causes: [`GateError::TooLarge`] when it holds more files or bytes than
+    /// `caps` allow (nothing is written then) or takes longer than `caps.time`,
+    /// [`GateError::BadPath`] for a tracked path that is not a relative path inside `into` or is too
+    /// long for this file system, [`GateError::PathClash`] when two tracked paths are one file on
+    /// it. Any other [`GateError`] when git fails or a file can't be written.
     pub async fn export_tree(
         &self,
         commit: &str,
@@ -106,7 +107,9 @@ impl Checkout {
             .collect::<Result<Vec<_>, _>>()?;
         tokio::time::timeout(caps.time, self.stream(&entries, &sizes, &targets, caps))
             .await
-            .map_err(|_| bad_output(format!("the export did not end within {:?}", caps.time)))?
+            .map_err(|_| {
+                GateError::TooLarge(format!("the export did not end within {:?}", caps.time))
+            })?
     }
 
     /// The recursive listing of `commit`'s tree (`ls-tree -r -z`), read as it comes and cut off past
@@ -146,7 +149,13 @@ impl Checkout {
             },
             caps.git(),
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            git::GitError::TimedOut { limit, .. } => {
+                GateError::TooLarge(format!("its files were not counted within {limit:?}"))
+            }
+            other => other.into(),
+        })?;
         let text = String::from_utf8_lossy(&out);
         let mut lines = text.lines();
         entries
@@ -303,6 +312,7 @@ async fn make_parent(target: &Path, path: &str) -> Result<(), GateError> {
                     path: path.to_owned(),
                 }
             }
+            std::io::ErrorKind::InvalidFilename => bad_path(path),
             _ => io(parent)(source),
         })
 }
@@ -319,6 +329,7 @@ async fn create_new(target: &Path, path: &str) -> Result<tokio::fs::File, GateEr
             std::io::ErrorKind::AlreadyExists => GateError::PathClash {
                 path: path.to_owned(),
             },
+            std::io::ErrorKind::InvalidFilename => bad_path(path),
             _ => io(target)(source),
         })
 }
@@ -357,9 +368,7 @@ fn target_path(into: &Path, path: &str) -> Result<PathBuf, GateError> {
         // `\` separates and `:` names a drive or a stream on Windows.
         let windows_unsafe = cfg!(windows) && part.contains([':', '\\']);
         if !plain || windows_unsafe {
-            return Err(bad_listing(format!(
-                "the path `{path}` can't be written as a file"
-            )));
+            return Err(bad_path(path));
         }
         target.push(part);
     }
@@ -370,6 +379,12 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> GateError + '_ {
     move |source| GateError::Io {
         path: path.display().to_string(),
         source,
+    }
+}
+
+fn bad_path(path: &str) -> GateError {
+    GateError::BadPath {
+        path: path.to_owned(),
     }
 }
 

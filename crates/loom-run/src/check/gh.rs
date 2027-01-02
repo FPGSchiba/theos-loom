@@ -37,13 +37,14 @@ pub struct PrView {
 ///
 /// # Errors
 ///
-/// [`CheckError::Gh`] when `gh` does not run or its output is not what was asked for.
+/// [`CheckError::NotRun`] when `gh` does not start; [`CheckError::Gh`] when it fails or its output is
+/// not what was asked for.
 pub fn pr_view(work: &Path) -> Result<Option<PrView>, CheckError> {
     let out = Command::new("gh")
         .current_dir(work)
         .args(["pr", "view", "--json", PR_JSON_FIELDS])
         .output()
-        .map_err(|e| CheckError::Gh(format!("cannot start gh: {e}")))?;
+        .map_err(|e| CheckError::NotRun(format!("cannot start gh: {e}")))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         if stderr.contains("no pull requests found") {

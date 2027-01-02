@@ -21,7 +21,10 @@ mod view;
 use std::path::Path;
 
 use loom_core::kit::{Brief, Role};
+use loom_plan::ReadError;
 use thiserror::Error;
+
+use crate::git::GitError;
 
 pub(crate) use clone_view::not_clone_root;
 pub use clone_view::{CloneView, PrLookup};
@@ -85,12 +88,15 @@ pub enum CheckError {
         #[source]
         source: std::io::Error,
     },
-    /// `git` did not run or failed in a way that is not a finding.
+    /// `git` ran and failed in a way that is not a finding.
     #[error("git: {0}")]
     Git(String),
-    /// `gh` did not run or failed in a way that is not a finding.
+    /// `gh` ran and failed in a way that is not a finding.
     #[error("gh: {0}")]
     Gh(String),
+    /// `git` or `gh` did not run at all: it could not be started, or its token is not set.
+    #[error("{0}")]
+    NotRun(String),
     /// A document is bigger than the cap on documents (`[capture] max_document_bytes`).
     #[error("{path} is bigger than {cap} bytes, the cap on documents (max_document_bytes)")]
     DocumentTooBig {
@@ -120,7 +126,7 @@ pub enum CheckError {
     NotLoaded(&'static str),
     /// The planning copy could not be read.
     #[error(transparent)]
-    Plan(#[from] loom_plan::ReadError),
+    Plan(#[from] ReadError),
 }
 
 impl CheckError {
@@ -129,10 +135,33 @@ impl CheckError {
     /// every other error is Loom's or the host's.
     #[must_use]
     pub fn is_the_workers(&self) -> bool {
-        matches!(
-            self,
-            Self::DocumentTooBig { .. } | Self::TooLarge(_) | Self::Log { .. } | Self::Plan(_)
-        )
+        match self {
+            Self::DocumentTooBig { .. }
+            | Self::TooLarge(_)
+            | Self::Log { .. }
+            | Self::Plan(ReadError::NoLoomToml(_)) => true,
+            Self::RoleMismatch { .. }
+            | Self::MissingField { .. }
+            | Self::OutsideWork { .. }
+            | Self::Io { .. }
+            | Self::Git(_)
+            | Self::Gh(_)
+            | Self::NotRun(_)
+            | Self::DeciderLog(_)
+            | Self::NotLoaded(_)
+            | Self::Plan(ReadError::NotADirectory(_) | ReadError::Io { .. }) => false,
+        }
+    }
+}
+
+impl From<GitError> for CheckError {
+    fn from(error: GitError) -> Self {
+        match error {
+            GitError::Failed { .. } | GitError::TimedOut { .. } => Self::Git(error.to_string()),
+            GitError::Spawn { .. } | GitError::WorkerClone { .. } => {
+                Self::NotRun(error.to_string())
+            }
+        }
     }
 }
 

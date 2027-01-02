@@ -195,3 +195,32 @@ async fn a_tree_bomb_is_too_large_without_being_listed() -> TestResult {
     assert_eq!(std::fs::read_dir(&out)?.count(), 0, "nothing is written");
     Ok(())
 }
+
+// A name git takes and the file system does not: the tree's own doing, told apart from a disk error.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_path_that_cannot_be_a_file_is_told_by_its_name() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(&src)?;
+    repo_with(&src, &[("a", b"a")])?;
+    let blob = git(&src, &["rev-parse", "HEAD:a"])?;
+    let long = "n".repeat(300);
+    for path in [long.clone(), format!("{long}/a")] {
+        let entry = format!("100644,{blob},{path}");
+        git(&src, &["read-tree", "HEAD"])?;
+        git(&src, &["update-index", "--add", "--cacheinfo", &entry])?;
+        let tree = git(&src, &["write-tree"])?;
+        let out = tempfile::tempdir()?;
+
+        let refused = Checkout::at(&src)
+            .export_tree(&tree, out.path(), CAPS)
+            .await;
+
+        assert!(
+            matches!(&refused, Err(GateError::BadPath { path: of }) if *of == path),
+            "{refused:?}"
+        );
+    }
+    Ok(())
+}

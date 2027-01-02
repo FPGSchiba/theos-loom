@@ -20,18 +20,18 @@ fn os<'a>(args: &'a [&'a str]) -> Vec<&'a OsStr> {
     args.iter().map(OsStr::new).collect()
 }
 
-fn failed(args: &[&str], error: &GitError) -> CheckError {
+fn failed(args: &[&str], error: GitError) -> CheckError {
     match error {
         GitError::Failed { stderr, .. } => {
             CheckError::Git(format!("git {}: {stderr}", args.join(" ")))
         }
-        other => CheckError::Git(other.to_string()),
+        other => other.into(),
     }
 }
 
 /// Runs `git args` in `dir`; an `Err` only when git cannot be started or the guard refuses it.
 pub(super) fn run(dir: &Path, args: &[&str]) -> Result<Out, CheckError> {
-    let out = crate::git::run_blocking(Some(dir), &os(args)).map_err(|e| failed(args, &e))?;
+    let out = crate::git::run_blocking(Some(dir), &os(args)).map_err(|e| failed(args, e))?;
     Ok(Out {
         ok: out.ok,
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -45,7 +45,7 @@ pub(super) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, CheckError> {
 
 /// Like [`run_ok`], but stdout as the bytes git wrote, for a blob that is not text.
 pub(super) fn bytes_ok(dir: &Path, args: &[&str]) -> Result<Vec<u8>, CheckError> {
-    let out = crate::git::run_blocking(Some(dir), &os(args)).map_err(|e| failed(args, &e))?;
+    let out = crate::git::run_blocking(Some(dir), &os(args)).map_err(|e| failed(args, e))?;
     if out.ok {
         Ok(out.stdout)
     } else {

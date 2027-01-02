@@ -10,10 +10,10 @@ use std::path::Path;
 
 use loom_core::run::RunId;
 use loom_run::capture::Manifest;
-use loom_run::git::{self, FETCH_LIMIT, GitError};
+use loom_run::git::{self, Caps, FETCH_LIMIT, GitError};
 use loom_run::locks;
 
-use super::{InspectError, InspectRepo, RunRefs};
+use super::{CHECK_CAPS, InspectError, InspectRepo, RunRefs};
 
 /// Where every run's refs are.
 const RUNS: &str = "refs/runs/";
@@ -75,12 +75,12 @@ impl InspectRepo {
         Ok(())
     }
 
-    /// Whether `run`'s base commit `base` is pinned here.
+    /// Whether `run`'s base commit `base` is pinned here, the commit itself and not only the ref.
     ///
     /// # Errors
     /// [`InspectError::Git`] when git fails.
     pub async fn has_start(&self, run: RunId, base: &str) -> Result<bool, InspectError> {
-        let pinned = self.sha_of(&start_ref(run)).await?;
+        let pinned = self.commit_at(&start_ref(run)).await?;
         Ok(pinned.is_some_and(|sha| sha == base))
     }
 
@@ -90,8 +90,8 @@ impl InspectRepo {
     /// # Errors
     /// [`InspectError::Git`] when git fails.
     pub async fn refs_of(&self, manifest: &Manifest) -> Result<Option<RunRefs>, InspectError> {
-        let head = self.sha_of(&head_ref(manifest.run)).await?;
-        let snapshot = self.sha_of(&snapshot_ref(manifest.run)).await?;
+        let head = self.commit_at(&head_ref(manifest.run)).await?;
+        let snapshot = self.commit_at(&snapshot_ref(manifest.run)).await?;
         Ok(match (head, snapshot) {
             (Some(head), Some(snapshot))
                 if head == manifest.head && snapshot == manifest.snapshot =>
@@ -125,23 +125,30 @@ impl InspectRepo {
         Ok(())
     }
 
-    /// Deletes the refs of every run that is not in `keep`, for the sweep after a restart. Holds
-    /// this repository's lock.
+    /// Deletes the refs of every run that is not in `keep`, for the sweep after a restart, and checks
+    /// that the repository has every object of the kept ones. Holds this repository's lock.
     ///
     /// # Errors
-    /// [`InspectError::Git`] when git fails.
+    /// [`InspectError::Config`] when an object is gone; [`InspectError::Git`] when git fails.
     pub async fn drop_all_but(&self, keep: &HashSet<RunId>) -> Result<(), InspectError> {
         let kept: HashSet<String> = keep.iter().map(ToString::to_string).collect();
         let _guard = self.lock().await;
+        let mut left = Vec::new();
         for reference in self.refs_under(RUNS).await? {
             let run = reference
                 .strip_prefix(RUNS)
                 .and_then(|rest| rest.split('/').next());
-            if !run.is_some_and(|run| kept.contains(run)) {
+            if run.is_some_and(|run| kept.contains(run)) {
+                left.push(reference);
+            } else {
                 self.git(&["update-ref", "-d", &reference]).await?;
             }
         }
-        Ok(())
+        if left.is_empty() {
+            return Ok(());
+        }
+        let left: Vec<&str> = left.iter().map(String::as_str).collect();
+        self.check_whole(&left).await
     }
 
     /// [`InspectRepo::drop_capture`] for a caller that holds the lock.
@@ -156,6 +163,39 @@ impl InspectRepo {
     pub(super) async fn has_capture(&self, run: RunId) -> Result<bool, InspectError> {
         Ok(self.sha_of(&head_ref(run)).await?.is_some()
             || self.sha_of(&snapshot_ref(run)).await?.is_some())
+    }
+
+    /// Checks that the repository has `revs` and everything they reach, as git itself checks a fetch.
+    ///
+    /// # Errors
+    /// [`InspectError::Config`] when an object is gone; [`InspectError::Git`] when git does not run or
+    /// not end.
+    pub(super) async fn check_whole(&self, revs: &[&str]) -> Result<(), InspectError> {
+        let args = [&["rev-list", "--objects", "--quiet"], revs, &["--"]].concat();
+        let caps = Caps {
+            time: FETCH_LIMIT,
+            ..CHECK_CAPS
+        };
+        match git::run_capped(None, &self.args(&args), caps).await {
+            Ok(_) => Ok(()),
+            Err(error @ GitError::Failed { .. }) => {
+                Err(InspectError::Config(format!("it lost an object: {error}")))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The commit `reference` holds; `None` when it does not exist, or names one that is not here.
+    async fn commit_at(&self, reference: &str) -> Result<Option<String>, GitError> {
+        let Some(sha) = self.sha_of(reference).await? else {
+            return Ok(None);
+        };
+        let commit = format!("{sha}^{{commit}}");
+        match self.git(&["cat-file", "-e", &commit]).await {
+            Ok(_) => Ok(Some(sha)),
+            Err(GitError::Failed { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The sha `reference` holds; `None` when it does not exist.

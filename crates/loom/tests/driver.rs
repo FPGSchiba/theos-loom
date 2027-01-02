@@ -505,6 +505,95 @@ async fn a_run_is_settled_without_the_mirror_and_without_the_inspection_reposito
     rig.finish().await
 }
 
+/// Takes the object `id` out of the repository at `repo`, as a disk loses it. What the fetches packed
+/// is unpacked first, so that only the one goes.
+fn lose_object(repo: &std::path::Path, id: &str) -> Res<()> {
+    let aside = tempfile::tempdir()?;
+    for entry in std::fs::read_dir(repo.join("objects/pack"))? {
+        let entry = entry?;
+        let away = aside.path().join(entry.file_name());
+        std::fs::copy(entry.path(), &away)?;
+        std::fs::remove_file(entry.path())?;
+        if away.extension().is_some_and(|e| e == "pack") {
+            let unpacked = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(repo)
+                .args(["unpack-objects", "-q"])
+                .stdin(std::fs::File::open(&away)?)
+                .status()?;
+            assert!(unpacked.success());
+        }
+    }
+    let (dir, file) = id.split_at(2);
+    std::fs::remove_file(repo.join("objects").join(dir).join(file))?;
+    Ok(())
+}
+
+// Loom's own repository lost the base commit: it is fetched again, and the worker, whose bundle needs
+// it, is not at fault.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_pinned_base_that_the_disk_lost_costs_the_run_nothing() -> Res<()> {
+    let rig = Rig::new().await?;
+    let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+    let run = rig.driver.run(plan.clone()).await?.run;
+    let (row, _) = rig.recorded(run).await?;
+    let inspection = rig.driver.inspection("shop/web").await?;
+    lose_object(inspection.path(), &row.base_commit)?;
+
+    let settled = rig.driver.settle(&row, &plan).await?;
+
+    assert!(
+        matches!(&settled, Settled::Judged(r) if r.passed()),
+        "{settled:?}"
+    );
+    let (row, _) = rig.recorded(run).await?;
+    assert_eq!(row.stop_cause, Some(StopCause::Completed));
+    rig.finish().await
+}
+
+// Its repository lost its head and takes no objects: a good capture is not damaged by that. It is
+// opened again once the repository works.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_repository_that_cannot_take_a_capture_again_does_not_drop_it() -> Res<()> {
+    let rig = Rig::new().await?;
+    let plan = rig.world.plan(Role::Refiner, 1, Vec::new());
+    let run = refined(&rig).await?.run;
+    let inspection = rig.driver.inspection("shop/web").await?;
+    let repo = inspection.path();
+    let (row, _) = rig.recorded(run).await?;
+    let head = row.head_commit.clone().ok_or("no head")?;
+    lose_object(repo, &head)?;
+    for name in ["head", "snapshot"] {
+        let reference = format!("refs/runs/{run}/{name}");
+        git(repo, &["update-ref", "-d", &reference])?;
+    }
+    let packs = repo.join("objects/pack");
+    std::fs::remove_dir(&packs)?;
+    std::fs::write(&packs, "")?;
+
+    let fault = rig.driver.settle(&row, &plan).await;
+
+    let repository = Place::Repository {
+        repo: "shop/web".to_owned(),
+    };
+    assert!(
+        matches!(&fault, Err(DriverError::Settle(f)) if f.place == repository),
+        "{fault:?}"
+    );
+    let (row, _) = rig.recorded(run).await?;
+    assert!(row.interrupted_at.is_none() && row.closed_at.is_none());
+    std::fs::remove_file(&packs)?;
+    std::fs::create_dir(&packs)?;
+    let settled = rig.driver.settle(&row, &plan).await?;
+    assert!(
+        matches!(&settled, Settled::Judged(r) if r.passed()),
+        "{settled:?}"
+    );
+    rig.finish().await
+}
+
 // The disk lost the run's work, before it was captured or after: nothing is left to judge, and it was
 // not the worker's doing.
 // AC: TU-05.4
@@ -541,7 +630,7 @@ async fn a_damaged_capture_is_made_again_while_the_clone_is_there() -> Res<()> {
     for bundle_only in [false, true] {
         if bundle_only {
             // The refs are gone too, so the folder is read for them.
-            std::fs::write(folder.join("run.bundle"), "# v2 git bundle\nno")?;
+            std::fs::write(folder.join("run.bundle"), "no bundle")?;
             std::fs::remove_dir_all(rig.world.data.join("inspect"))?;
         } else {
             std::fs::write(folder.join("capture.json"), "{")?;

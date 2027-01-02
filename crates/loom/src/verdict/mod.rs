@@ -11,6 +11,7 @@
 mod approvals;
 mod captured;
 mod evidence;
+mod failed;
 mod pr;
 mod report;
 mod rules;
@@ -20,7 +21,7 @@ use std::path::Path;
 use loom_core::kit::{Brief, Role};
 use loom_run::check::{self, CheckError, CloneView, RepoView};
 
-pub use captured::{CapturedView, ViewCaps, export_caps};
+pub use captured::{CapturedView, ViewCaps};
 pub use evidence::{Approval, Evidence};
 pub use pr::{BranchPrs, GhCli, PrFacts, PrView};
 pub use report::{Check, Finding, Report};

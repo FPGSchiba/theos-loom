@@ -663,6 +663,61 @@ fn a_snapshot_that_is_a_tree_bomb_is_too_large_to_check() -> TestResult {
     Ok(())
 }
 
+/// A commit in the repository `repo` on `parent`, whose tree is `parent`'s plus one file whose path is
+/// nearly as long as git and the file system take (4096 bytes), in folders with long names.
+#[cfg(unix)]
+fn long_path_commit(repo: &Path, parent: &str) -> String {
+    let name = "n".repeat(255);
+    let mut entry = "100644 blob ".to_owned();
+    entry += &git_dir_in(repo, &["hash-object", "-w", "--stdin"], b"x");
+    for _ in 0..15 {
+        let listing = format!("{entry}\t{name}\n");
+        entry = "040000 tree ".to_owned();
+        entry += &git_dir_in(repo, &["mktree"], listing.as_bytes());
+    }
+    let top = git_dir_in(repo, &["ls-tree", parent], b"");
+    // 16 names and the slashes between them: 4095 bytes.
+    let listing = format!("{top}\n{entry}\t{name}\n");
+    let tree = git_dir_in(repo, &["mktree"], listing.as_bytes());
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    let commit = ["commit-tree", "-p", parent, "-m", "long", &tree];
+    git_dir_in(repo, &[who.as_slice(), &commit].concat(), b"")
+}
+
+// What the slicer committed can't be written out on this machine, now or later: that is a finding, and
+// not a fault that holds the planning repo back for ever.
+// AC: TU-05.4, TU-05.6
+#[cfg(unix)]
+#[test]
+fn a_snapshot_with_a_path_too_long_to_write_fails_the_slicer_s_check() -> TestResult {
+    let dir = cases::planning_copy()?;
+    let kept = capture(dir.path(), CAPS);
+    let view = CapturedView::new(
+        kept.repo.clone(),
+        loom::inspect::RunRefs {
+            head: kept.refs.head.clone(),
+            snapshot: long_path_commit(kept.repo.path(), &kept.refs.head),
+        },
+        kept.capture.clone(),
+        CAPS,
+    );
+
+    let view = run_async(view.with_plan_tree())?;
+
+    let why = view
+        .plan_tree()?
+        .map(drop)
+        .expect_err("it can't be written");
+    assert!(why.contains("can't be written as a file"), "{why}");
+    let brief = cases::slicer_brief(dir.path());
+    let report = check::run_view(Role::Slicer, &brief, &view, None)?;
+    assert!(
+        matches!(report.failures.as_slice(), [one] if one.what == why),
+        "{report:?}"
+    );
+    Ok(())
+}
+
 // A folder is no document, and a log that is over its cap is an error that names it: the check never
 // takes the part it could read for the whole.
 // AC: TU-05.1

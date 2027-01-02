@@ -3,6 +3,7 @@
 //! the compiler asks for it.
 
 use loom_core::fault::{Fault, Place};
+use loom_plan::ReadError;
 use loom_run::check::CheckError;
 use loom_run::git::GitError;
 
@@ -34,6 +35,7 @@ pub(super) fn inspect(error: &InspectError, repo: &str) -> Fault {
         | InspectError::Io { .. }
         | InspectError::HostGit { .. } => Place::Host,
         InspectError::Bundle(_)
+        | InspectError::Rejected(_)
         | InspectError::Config(_)
         | InspectError::Refused(_)
         | InspectError::Name(_) => repository(repo),
@@ -69,7 +71,10 @@ pub(super) fn remote(error: &StepError, repo: &str) -> Fault {
 pub(super) fn check(error: &CheckError, plan: &RunPlan) -> Fault {
     let place = match error {
         CheckError::Git(_) | CheckError::Gh(_) => repository(&plan.repo_slug),
-        CheckError::Io { .. } | CheckError::DeciderLog(_) => Place::Host,
+        CheckError::NotRun(_)
+        | CheckError::Io { .. }
+        | CheckError::DeciderLog(_)
+        | CheckError::Plan(ReadError::NotADirectory(_) | ReadError::Io { .. }) => Place::Host,
         CheckError::RoleMismatch { .. }
         | CheckError::MissingField { .. }
         | CheckError::OutsideWork { .. }
@@ -77,7 +82,7 @@ pub(super) fn check(error: &CheckError, plan: &RunPlan) -> Fault {
         | CheckError::DocumentTooBig { .. }
         | CheckError::TooLarge(_)
         | CheckError::Log { .. }
-        | CheckError::Plan(_) => Place::Item {
+        | CheckError::Plan(ReadError::NoLoomToml(_)) => Place::Item {
             kind: plan.item.kind,
             key: plan.item.key.clone(),
         },
@@ -187,6 +192,12 @@ mod tests {
             (CheckError::Gh("502".into()), repository("o/n")),
             (CheckError::Git("no".into()), repository("o/n")),
             (io, Place::Host),
+            (CheckError::from(no_git()), Place::Host),
+            (CheckError::from(away()), repository("o/n")),
+            (
+                CheckError::Plan(ReadError::NotADirectory("gone".into())),
+                Place::Host,
+            ),
             (CheckError::NotLoaded("the tip"), item),
         ] {
             let fault = check(&error, &plan());

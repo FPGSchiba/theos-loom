@@ -18,6 +18,7 @@
 //!   what it carries against the run's base and the role's paths (H4, `content`).
 //! - [`InspectRepo::commit_folder`] makes Loom's own commit of one folder of an export on top of a
 //!   run's head (H11, `commit`): the slicer's keys.
+//! - [`InspectRepo::export`] writes a commit or a tree into a folder of Loom's (`export`).
 //! - [`InspectRepo::merged_tree`] tells what a merge would make, without making it (`merge`).
 //! - [`InspectRepo::drop_run`] deletes a run's refs once it is closed (`runs`).
 //!
@@ -35,6 +36,7 @@ mod bundle;
 mod commit;
 mod content;
 mod dropped;
+mod export;
 mod host_git;
 mod merge;
 mod runs;
@@ -45,7 +47,6 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use loom_core::run::RunId;
 use loom_gate::repo::RepoId;
 use loom_run::capture::manifest::{HEAD_REF, SNAPSHOT_REF, is_sha};
 use loom_run::capture::{Capture, CaptureLimits, Manifest};
@@ -109,11 +110,11 @@ fn listed(
     }
 }
 
-/// A git that looked at a run's data and failed refuses the bundle with `why`; one that did not run
+/// A git that looked at what a bundle brought and failed rejects it with `why`; one that did not run
 /// says nothing of the data.
 fn refused(error: GitError, why: impl FnOnce(GitError) -> String) -> InspectError {
     match error {
-        GitError::Failed { .. } | GitError::TimedOut { .. } => InspectError::Bundle(why(error)),
+        GitError::Failed { .. } | GitError::TimedOut { .. } => InspectError::Rejected(why(error)),
         GitError::Spawn { .. } | GitError::WorkerClone { .. } => error.into(),
     }
 }
@@ -141,10 +142,16 @@ pub enum InspectError {
         #[source]
         source: std::io::Error,
     },
-    /// The capture's bundle is refused: it is not a regular file within its cap, not a bundle,
-    /// its objects fail fsck, or its refs don't agree with the manifest (H1, H2, H6).
+    /// The capture's bundle is refused by what its folder holds, before any git reads it: it is not
+    /// a regular file within its cap, it does not start as a bundle, or the manifest names no shas
+    /// (H1).
     #[error("the bundle is refused: {0}")]
     Bundle(String),
+    /// Git refuses what the bundle holds: its objects fail fsck, or its refs don't agree with the
+    /// manifest (H2, H6). Of a bundle that Loom fetched before this says that the repository changed,
+    /// not the bundle.
+    #[error("the bundle is refused: {0}")]
+    Rejected(String),
     /// The inspection repository is not as Loom made it.
     #[error("the inspection repository is not as Loom made it: {0}")]
     Config(String),
@@ -313,8 +320,11 @@ impl InspectRepo {
     /// ([`InspectRepo::drop_capture`] makes way for another).
     ///
     /// # Errors
-    /// [`InspectError::Bundle`] for each check that fails, the fsck included;
-    /// [`InspectError::Git`] or [`InspectError::Io`] when Loom's own git or files fail.
+    /// [`InspectError::Bundle`] for a file that git never gets to read,
+    /// [`InspectError::Rejected`] for each later check that fails, the fsck included;
+    /// [`InspectError::Config`] when the run was fetched already, or when this repository lost
+    /// objects of the base: then nothing is known of the bundle; [`InspectError::Git`] or
+    /// [`InspectError::Io`] when Loom's own git or files fail.
     pub async fn fetch_bundle(&self, capture: &Capture) -> Result<RunRefs, InspectError> {
         let manifest = &capture.manifest;
         for (what, sha) in [
@@ -330,7 +340,7 @@ impl InspectRepo {
         }
         let _guard = self.lock().await;
         if self.has_capture(manifest.run).await? {
-            return Err(InspectError::Bundle(format!(
+            return Err(InspectError::Config(format!(
                 "run {} was fetched already",
                 manifest.run
             )));
@@ -342,14 +352,10 @@ impl InspectRepo {
         );
         let copy = tokio::task::spawn_blocking(move || bundle::copy(&source, &scratch, max))
             .await
-            .map_err(|e| InspectError::Bundle(format!("the copy did not finish: {e}")))??;
-        let fetched = self
-            .fetch_copy(
-                manifest.run,
-                copy.path(),
-                (manifest.head == manifest.base).then_some(manifest.base.as_str()),
-            )
-            .await;
+            .map_err(|e| {
+                InspectError::io("copy into", &self.scratch)(std::io::Error::other(e))
+            })??;
+        let fetched = self.fetch_copy(manifest, copy.path()).await;
         drop(copy);
         let checked = match fetched {
             Ok(()) => self.check_refs(manifest).await,
@@ -363,17 +369,14 @@ impl InspectRepo {
         checked
     }
 
-    /// Fetches the two refs of the bundle at `copy` into `run`'s refs.
+    /// Fetches the two refs of the bundle at `copy`, the one of `manifest`, into its run's refs.
     ///
     /// A run that committed nothing has its head at the base, which the bundle holds only as a
     /// prerequisite (`base..head` is empty, so git leaves `refs/loom/head` out). Then only the
     /// snapshot is fetched and the head ref is set to the base, which the repository must have.
-    async fn fetch_copy(
-        &self,
-        run: RunId,
-        copy: &Path,
-        base_as_head: Option<&str>,
-    ) -> Result<(), InspectError> {
+    async fn fetch_copy(&self, manifest: &Manifest, copy: &Path) -> Result<(), InspectError> {
+        let (run, base) = (manifest.run, manifest.base.as_str());
+        let base_as_head = (manifest.head == manifest.base).then_some(base);
         let head = format!("{HEAD_REF}:{}", head_ref(run));
         let snapshot = format!("{SNAPSHOT_REF}:{}", snapshot_ref(run));
         let refspecs: Vec<&str> = if base_as_head.is_some() {
@@ -402,7 +405,8 @@ impl InspectRepo {
         match git::run_capped(None, &args, caps).await {
             Ok(_) => {}
             Err(error @ (GitError::Failed { .. } | GitError::TimedOut { .. })) => {
-                return Err(InspectError::Bundle(error.to_string()));
+                self.lost_nothing_of(base).await?;
+                return Err(InspectError::Rejected(error.to_string()));
             }
             Err(error) => return Err(error.into()),
         }
@@ -414,6 +418,15 @@ impl InspectRepo {
         Ok(())
     }
 
+    /// Checks, after a fetch on top of `base` failed, that the repository was fit for it. When that
+    /// takes too long nothing is found wrong with the repository.
+    async fn lost_nothing_of(&self, base: &str) -> Result<(), InspectError> {
+        match self.check_whole(&[base]).await {
+            Err(InspectError::Git(GitError::TimedOut { .. })) => Ok(()),
+            other => other,
+        }
+    }
+
     /// Checks the fetched refs of `manifest.run` against the manifest.
     async fn check_refs(&self, manifest: &Manifest) -> Result<RunRefs, InspectError> {
         let head = self.commit_of(&head_ref(manifest.run)).await?;
@@ -423,17 +436,18 @@ impl InspectRepo {
             ("snapshot", &snapshot, &manifest.snapshot),
         ] {
             if !fetched.eq_ignore_ascii_case(named) {
-                return Err(InspectError::Bundle(format!(
+                return Err(InspectError::Rejected(format!(
                     "the bundle's {what} is {fetched}, the manifest names {named}"
                 )));
             }
         }
         let parents = self
             .git(&["rev-list", "--parents", "-n", "1", &snapshot, "--"])
-            .await?;
+            .await
+            .map_err(|e| refused(e, |e| format!("the snapshot {snapshot} does not read: {e}")))?;
         let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
         if parents != [head.as_str()] {
-            return Err(InspectError::Bundle(format!(
+            return Err(InspectError::Rejected(format!(
                 "the snapshot's parents are {parents:?}, not only head {head}"
             )));
         }
@@ -457,11 +471,14 @@ impl InspectRepo {
             .git(&["rev-parse", "--verify", "--quiet", reference])
             .await
             .map_err(|e| refused(e, |_| not_commit()))?;
-        let kind = self.git(&["cat-file", "-t", &sha]).await?;
+        let kind = self
+            .git(&["cat-file", "-t", &sha])
+            .await
+            .map_err(|e| refused(e, |_| not_commit()))?;
         if kind == "commit" {
             Ok(sha)
         } else {
-            Err(InspectError::Bundle(not_commit()))
+            Err(InspectError::Rejected(not_commit()))
         }
     }
 

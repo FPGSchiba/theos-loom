@@ -1,34 +1,36 @@
 //! `loom plan check` on a state of the planning repo that only Loom's inspection repository holds:
-//! a slicing as its worker left it, or as its merge would make it.
+//! a slicing as its worker left it, or as its merge would make it. Its content is told from Loom's own
+//! failures everywhere: the one blocks the epic, the other is tried again.
 //!
 //! A slicing is judged by the errors it brings ([`loom_plan::new_errors`]): one the planning repo
 //! had before is not the slicer's to fix, and must not hold its work back.
 
 use std::path::Path;
 
-use loom_gate::GateError;
-use loom_gate::repo::Checkout;
-use tempfile::TempDir;
+use loom_plan::ReadError;
+use loom_plan::keys::KeysError;
+use loom_plan::repo::PlanningRepo;
 
 use super::StepError;
-use crate::inspect::InspectRepo;
-use crate::verdict::export_caps;
 
-/// Exports the commit or tree `rev` of `repo` into a scratch folder of Loom's (P06's `export_tree`,
-/// which refuses escaping paths and is capped, H5). The inner `Err` is why its content cannot be
-/// written out (over the caps, two paths that are one file here): the same content fails again.
-pub(super) async fn export(
-    repo: &InspectRepo,
-    rev: &str,
-) -> Result<Result<TempDir, String>, StepError> {
-    let folder = tempfile::tempdir().map_err(StepError::io("cannot make a scratch folder"))?;
-    match Checkout::at(repo.path())
-        .export_tree(rev, folder.path(), export_caps(repo))
-        .await
-    {
-        Ok(()) => Ok(Ok(folder)),
-        Err(e @ (GateError::TooLarge(_) | GateError::PathClash { .. })) => Ok(Err(e.to_string())),
-        Err(e) => Err(StepError::Plan(format!("cannot export {rev}: {e}"))),
+/// Gives the new stories of `epic` in the planning tree at `tree` their keys. The inner `Err` is why
+/// the tree's content takes none.
+pub(super) async fn assign_keys(tree: &Path, epic: &str) -> Result<Result<(), String>, StepError> {
+    let (tree, epic) = (tree.to_path_buf(), epic.to_owned());
+    let keyed =
+        tokio::task::spawn_blocking(move || loom_plan::keys::assign(&tree, Some(&epic)).map(drop))
+            .await
+            .map_err(|e| StepError::Plan(e.to_string()))?;
+    match keyed {
+        Ok(()) => Ok(Ok(())),
+        Err(KeysError::Read(error)) => of_read(error).map(Err),
+        // A file that is no text is the tree's content; every other failure is the disk's.
+        Err(KeysError::Io { source, .. }) if source.kind() != std::io::ErrorKind::InvalidData => {
+            Err(StepError::io("cannot give the new stories their keys")(
+                source,
+            ))
+        }
+        Err(content) => Ok(Err(content.to_string())),
     }
 }
 
@@ -38,14 +40,65 @@ pub(super) async fn judge(base: &Path, now: &Path) -> Result<Result<(), String>,
     let (base, now) = (base.to_path_buf(), now.to_path_buf());
     tokio::task::spawn_blocking(move || compare(&base, &now))
         .await
-        .map_err(|e| StepError::Plan(e.to_string()))
+        .map_err(|e| StepError::Plan(e.to_string()))?
 }
 
-fn compare(base: &Path, now: &Path) -> Result<(), String> {
-    let now = loom_plan::read(now).map_err(|e| e.to_string())?;
-    let base = loom_plan::read(base).map_err(|e| e.to_string())?;
-    match loom_plan::new_errors(&base, &now).first() {
+fn compare(base: &Path, now: &Path) -> Result<Result<(), String>, StepError> {
+    let (now, base) = match (read(now)?, read(base)?) {
+        (Ok(now), Ok(base)) => (now, base),
+        (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
+    };
+    Ok(match loom_plan::new_errors(&base, &now).first() {
         None => Ok(()),
         Some(f) => Err(format!("{}: {}", f.path, f.message)),
+    })
+}
+
+/// The planning tree in `folder`; the inner `Err` is why its content is none.
+fn read(folder: &Path) -> Result<Result<PlanningRepo, String>, StepError> {
+    match loom_plan::read(folder) {
+        Ok(repo) => Ok(Ok(repo)),
+        Err(error) => of_read(error).map(Err),
+    }
+}
+
+/// Why an exported tree does not read: what its content lacks, or a folder of Loom's that the disk
+/// does not give.
+fn of_read(error: ReadError) -> Result<String, StepError> {
+    let what = "cannot read an exported planning tree";
+    match error {
+        ReadError::NoLoomToml(_) => Ok(error.to_string()),
+        ReadError::NotADirectory(_) => Err(StepError::io(what)(std::io::Error::other(error))),
+        ReadError::Io { source, .. } => Err(StepError::io(what)(source)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A scratch folder that is gone is the disk's: it must not block an epic for ever.
+    // AC: TU-05.4
+    #[tokio::test]
+    async fn a_tree_that_loom_cannot_read_is_told_from_one_that_is_no_planning_tree() {
+        let empty = tempfile::tempdir().expect("tempdir");
+        let gone = empty.path().join("gone");
+
+        let content = judge(empty.path(), empty.path()).await;
+        assert!(
+            matches!(&content, Ok(Err(why)) if why.contains("loom.toml")),
+            "{content:?}"
+        );
+        let content = assign_keys(empty.path(), "e").await;
+        assert!(
+            matches!(&content, Ok(Err(why)) if why.contains("loom.toml")),
+            "{content:?}"
+        );
+        for disk in [
+            judge(empty.path(), &gone).await,
+            assign_keys(&gone, "e").await,
+        ] {
+            assert!(matches!(&disk, Err(StepError::Io { .. })), "{disk:?}");
+        }
     }
 }

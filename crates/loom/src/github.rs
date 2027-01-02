@@ -413,9 +413,14 @@ impl BranchPrs for Gh {
         branch: &'a str,
     ) -> BoxFuture<'a, Result<Option<PrFacts>, CheckError>> {
         Box::pin(async move {
-            self.find(repo, branch)
-                .await
-                .map_err(|e| CheckError::Gh(e.to_string()))
+            self.find(repo, branch).await.map_err(|error| match error {
+                GithubError::MissingToken { .. } | GithubError::Spawn { .. } => {
+                    CheckError::NotRun(error.to_string())
+                }
+                GithubError::Failed { .. }
+                | GithubError::TimedOut { .. }
+                | GithubError::Unreadable { .. } => CheckError::Gh(error.to_string()),
+            })
         })
     }
 }

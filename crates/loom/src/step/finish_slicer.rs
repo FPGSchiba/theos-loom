@@ -47,14 +47,16 @@ pub(super) async fn run(
             reason: "its brief names no epic".to_owned(),
         })?;
     let tickets = format!("{}/tickets", folder.trim_end_matches('/'));
-    let export = match plan_check::export(captured.repo(), &captured.refs().snapshot).await? {
+    let export = match captured.repo().export(&captured.refs().snapshot).await? {
         Ok(folder) => folder,
         Err(why) => {
             let note = format!("the slicing (run {}) cannot be read: {why}", row.id);
             return refuse(deps, epic, row, plan, &note).await;
         }
     };
-    let base = plan_check::export(captured.repo(), &row.base_commit)
+    let base = captured
+        .repo()
+        .export(&row.base_commit)
         .await?
         .map_err(StepError::Plan)?;
     if let Err(why) = keyed_and_clean(base.path(), export.path(), &folder).await? {
@@ -112,14 +114,8 @@ async fn keyed_and_clean(
     export: &Path,
     folder: &str,
 ) -> Result<Result<(), String>, StepError> {
-    let (tree, folder) = (export.to_path_buf(), folder.to_owned());
-    let keyed = tokio::task::spawn_blocking(move || {
-        loom_plan::keys::assign(&tree, Some(&folder)).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| StepError::Plan(e.to_string()))?;
-    match keyed {
-        Ok(_) => plan_check::judge(base, export).await,
+    match plan_check::assign_keys(export, folder).await? {
+        Ok(()) => plan_check::judge(base, export).await,
         Err(why) => Ok(Err(why)),
     }
 }

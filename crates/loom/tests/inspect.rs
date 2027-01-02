@@ -210,7 +210,7 @@ impl World {
 
 fn refused(result: Result<loom::inspect::RunRefs, InspectError>) -> String {
     match result {
-        Err(InspectError::Bundle(why)) => why,
+        Err(InspectError::Bundle(why) | InspectError::Rejected(why)) => why,
         other => panic!("not refused as a bundle: {other:?}"),
     }
 }
@@ -368,7 +368,7 @@ async fn a_run_s_capture_is_dropped_without_its_pinned_base() {
     };
     let refused = world.repo.fetch_bundle(&lying).await;
     assert!(
-        matches!(refused, Err(InspectError::Bundle(_))),
+        matches!(refused, Err(InspectError::Rejected(_))),
         "{refused:?}"
     );
     assert_eq!(world.refs("refs/runs/"), [start_ref(run)]);
@@ -840,9 +840,12 @@ async fn a_run_is_fetched_once_and_a_second_fetch_leaves_its_refs_alone() {
         .await
         .expect("the first fetch");
 
-    let why = refused(world.repo.fetch_bundle(&capture).await);
+    let again = world.repo.fetch_bundle(&capture).await;
 
-    assert!(why.contains("fetched already"), "{why}");
+    assert!(
+        matches!(&again, Err(InspectError::Config(why)) if why.contains("fetched already")),
+        "{again:?}"
+    );
     assert_eq!(world.refs("refs/runs/"), [head_ref(run), snapshot_ref(run)]);
     assert_eq!(git(world.repo.path(), &["rev-parse", &head_ref(run)]), head);
 }
@@ -937,6 +940,90 @@ async fn the_sweep_after_a_restart_keeps_the_unclosed_runs_and_drops_every_other
         .await
         .expect("empty");
     assert_ne!(world.refs("refs/remotes/origin/"), Vec::<String>::new());
+}
+
+/// Loses the object `id` of the repository at `repo`, as a disk does. What its fetches packed is
+/// unpacked first, so that only the one goes.
+fn lose_object(repo: &Path, id: &str) {
+    for entry in std::fs::read_dir(repo.join("objects/pack")).expect("packs") {
+        let path = entry.expect("entry").path();
+        let bytes = std::fs::read(&path).expect("read");
+        std::fs::remove_file(&path).expect("remove");
+        if path.extension().is_some_and(|e| e == "pack") {
+            git_in(repo, &["unpack-objects", "-q"], &bytes);
+        }
+    }
+    let (dir, file) = id.split_at(2);
+    std::fs::remove_file(repo.join("objects").join(dir).join(file)).expect("a loose object");
+}
+
+// The ref is not the commit: a repository that lost it has no base for the run's bundle.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_pinned_base_whose_commit_is_gone_is_not_there() {
+    let world = World::new().await;
+    let run = RunId::new();
+    let pinned = world.repo.pin_start(run, &world.mirror, &world.base).await;
+    pinned.expect("pinned");
+    let (capture, _, _) = world.honest(run);
+    world.repo.fetch_bundle(&capture).await.expect("fetch");
+
+    lose_object(world.repo.path(), &capture.manifest.head);
+    let refs = world.repo.refs_of(&capture.manifest).await.expect("read");
+    lose_object(world.repo.path(), &world.base);
+    let start = world.repo.has_start(run, &world.base).await.expect("asked");
+
+    assert_eq!((refs, start), (None, false));
+}
+
+// A bundle names what it changed by what was there. A repository that lost that fails the fetch, which
+// is not the worker's doing. It is made again at a start, as its kept runs come back from their
+// captures and from GitHub.
+// AC: TU-05.4
+#[tokio::test]
+async fn a_repository_that_lost_an_object_is_not_the_bundle_s_fault_and_the_sweep_remakes_it() {
+    let mut world = World::new().await;
+    let lines = |changed: usize| -> String {
+        let lines: Vec<String> = (0..500).map(|n| format!("{n} {}", n == changed)).collect();
+        lines.join(
+            "
+",
+        )
+    };
+    let commit = |lines: String| {
+        std::fs::write(world.src.join("long.txt"), lines).expect("write");
+        git(&world.src, &["add", "-A"]);
+        git(&world.src, &["commit", "-q", "-m", "long"]);
+        git(&world.src, &["rev-parse", "HEAD"])
+    };
+    let base = commit(lines(500));
+    git(&world.mirror, &["fetch", "-q"]);
+    let head = commit(lines(250));
+    world.base = base;
+    let run = RunId::new();
+    let pinned = world.repo.pin_start(run, &world.mirror, &world.base).await;
+    pinned.expect("pinned");
+    let snapshot = world.commit_on(&head, "c.txt");
+    let refs = [
+        ("refs/loom/head", head.as_str()),
+        ("refs/loom/snapshot", snapshot.as_str()),
+    ];
+    let capture = world.capture(run, &refs, &head, &snapshot);
+    let keep = HashSet::from([run]);
+    loom::inspect::sweep_runs(&world.data(), &keep)
+        .await
+        .expect("sweep");
+    assert!(world.repo.path().exists(), "it is whole");
+
+    let long = format!("{}:long.txt", world.base);
+    lose_object(world.repo.path(), &git(&world.src, &["rev-parse", &long]));
+    let broken = world.repo.fetch_bundle(&capture).await;
+
+    assert!(matches!(broken, Err(InspectError::Config(_))), "{broken:?}");
+    loom::inspect::sweep_runs(&world.data(), &keep)
+        .await
+        .expect("sweep");
+    assert!(!world.repo.path().exists());
 }
 
 // A capture folder is the worker's to write: a directory closed to its owner stops no sweep.

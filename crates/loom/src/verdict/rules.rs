@@ -21,6 +21,7 @@ use loom_gate::repo::{Checkout, CommitInfo};
 use loom_gate::report::{RuleId, RuleResult, Verdict};
 use loom_run::check::CheckError;
 
+use super::failed;
 use super::pr::PrFacts;
 use super::report::{Check, Finding};
 
@@ -110,10 +111,7 @@ pub(super) async fn findings(
             reference.clone()
         }
     };
-    let (head, commits, tagged) = facts(repo, &base).await.map_err(|e| match e {
-        GateError::TooLarge(why) => CheckError::TooLarge(why),
-        other => CheckError::Git(other.to_string()),
-    })?;
+    let (head, commits, tagged) = facts(repo, &base).await.map_err(failed::of_gate)?;
     // The run is judged by its own head; what is reviewed and merged is the pull request's.
     if pr.head != head {
         found.push(Finding::new(

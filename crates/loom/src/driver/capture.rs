@@ -174,7 +174,8 @@ impl Capturing {
 
     /// The capture of `row` as [`Capturing::take`] left it, opened again from its folder and its refs.
     /// When the inspection repository was made again since, the bundle is fetched into it once more.
-    /// `None` when the folder is gone or damaged.
+    /// `None` when the folder is gone or damaged, which only the folder itself proves: this bundle was
+    /// fetched before, so a git that refuses it now is the repository's fault, and the capture stays.
     pub(super) async fn reopen(
         &self,
         data_dir: &Path,
@@ -378,7 +379,9 @@ fn of_capture(error: &CaptureError) -> Failure {
 /// A bundle Loom refuses is the worker's; every other error is of Loom's own repository of `repo`.
 fn of_inspect(error: &InspectError, repo: &str) -> Failure {
     match error {
-        InspectError::Bundle(_) => Failure::Worker(format!("capture: {error}")),
+        InspectError::Bundle(_) | InspectError::Rejected(_) => {
+            Failure::Worker(format!("capture: {error}"))
+        }
         InspectError::Git(_)
         | InspectError::Auth(_)
         | InspectError::Io { .. }
@@ -414,11 +417,16 @@ mod tests {
                 "{got:?}"
             );
         }
-        let refused = of_inspect(&InspectError::Bundle("bad".into()), "o/n");
-        assert!(
-            matches!(&refused, Failure::Worker(what) if what == "capture: the bundle is refused: bad"),
-            "{refused:?}"
-        );
+        for refused in [
+            InspectError::Bundle("bad".into()),
+            InspectError::Rejected("bad".into()),
+        ] {
+            let refused = of_inspect(&refused, "o/n");
+            assert!(
+                matches!(&refused, Failure::Worker(what) if what == "capture: the bundle is refused: bad"),
+                "{refused:?}"
+            );
+        }
     }
 
     // AC: TU-05.4

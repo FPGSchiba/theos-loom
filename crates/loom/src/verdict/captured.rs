@@ -30,10 +30,8 @@ use loom_run::capture::manifest::is_sha;
 use loom_run::capture::{Capture, CaptureError};
 use loom_run::check::{CheckError, PlanTree, PrView, RepoView, Rev, validate_repo_path};
 
-use loom_gate::GateError;
-use loom_gate::repo::ExportCaps;
-
-use crate::inspect::{InspectError, InspectRepo, RunRefs};
+use super::failed;
+use crate::inspect::{InspectRepo, RunRefs};
 
 /// The caps a [`CapturedView`] reads under: the server's `[capture]` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,14 +116,13 @@ impl CapturedView {
     }
 
     /// The same view with the snapshot, and the base it is judged against, each exported into a
-    /// folder of Loom's (P06's `export_tree`, which refuses paths that escape), for the slicer
-    /// check to read as planning trees. An
-    /// export is capped (H5): at most `max_bundle_bytes` of files, and
-    /// [`ExportCaps::default`]'s file count and time. A snapshot over its caps, or with two paths
-    /// that are one file here, is the check's failure, not an error.
+    /// folder of Loom's ([`InspectRepo::export`]), for the slicer check to read as planning trees. A
+    /// snapshot whose content cannot be written out (over the caps, a path that is too long) is the
+    /// check's failure, not an error.
     ///
     /// # Errors
-    /// [`CheckError`] when a folder cannot be made or git cannot export a tree.
+    /// [`CheckError`] when a folder cannot be made or git cannot export a tree, and for a base whose
+    /// content cannot be written out: that is not the worker's.
     pub async fn with_plan_tree(mut self) -> Result<Self, CheckError> {
         self.plan = Some(match self.exported(&self.refs.snapshot).await? {
             Ok(tree) => Ok(tree),
@@ -134,27 +131,14 @@ impl CapturedView {
             )),
         });
         let base = self.exported(&self.capture.manifest.base).await?;
-        self.base_plan = Some(base.map_err(|e| CheckError::Git(e.to_string()))?);
+        self.base_plan = Some(base.map_err(CheckError::Git)?);
         Ok(self)
     }
 
     /// The commit `rev` in a folder of its own. The inner error is one of the commit's content.
-    async fn exported(&self, rev: &str) -> Result<Result<PlanTree, GateError>, CheckError> {
-        let dir = tempfile::tempdir().map_err(|source| CheckError::Io {
-            what: "cannot make a folder for the planning tree".to_owned(),
-            source,
-        })?;
-        let written = loom_gate::repo::Checkout::at(self.repo.path())
-            .export_tree(rev, dir.path(), export_caps(&self.repo))
-            .await;
-        match written {
-            Ok(()) => {
-                let path = dir.path().to_owned();
-                Ok(Ok(PlanTree::owning(path, Arc::new(dir))))
-            }
-            Err(e @ (GateError::TooLarge(_) | GateError::PathClash { .. })) => Ok(Err(e)),
-            Err(e) => Err(CheckError::Git(e.to_string())),
-        }
+    async fn exported(&self, rev: &str) -> Result<Result<PlanTree, String>, CheckError> {
+        let written = self.repo.export(rev).await.map_err(failed::of_inspect)?;
+        Ok(written.map(|dir| PlanTree::owning(dir.path().to_owned(), Arc::new(dir))))
     }
 
     fn sha(&self, rev: Rev) -> &str {
@@ -175,10 +159,7 @@ impl CapturedView {
     fn listing(&self, args: &[&str], what: &str) -> Result<Vec<u8>, CheckError> {
         self.repo
             .listing_blocking(args, 0, what)
-            .map_err(|e| match e {
-                InspectError::Refused(why) => CheckError::TooLarge(why),
-                other => CheckError::Git(other.to_string()),
-            })
+            .map_err(failed::of_inspect)
     }
 
     /// Lists each of `revs`' trees, bounded and streamed, before anything diffs them: git's diff
@@ -193,9 +174,7 @@ impl CapturedView {
     }
 
     fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, CheckError> {
-        self.repo
-            .git_read(args)
-            .map_err(|e| CheckError::Git(e.to_string()))
+        self.repo.git_read(args).map_err(failed::of_git)
     }
 }
 
@@ -313,16 +292,6 @@ impl RepoView for CapturedView {
         self.base_plan
             .clone()
             .ok_or(CheckError::NotLoaded("the base's planning tree"))
-    }
-}
-
-/// The caps of an export of `repo`'s run data (H5): its bundle cap as the bytes, the default
-/// file count and time.
-#[must_use]
-pub fn export_caps(repo: &InspectRepo) -> ExportCaps {
-    ExportCaps {
-        max_bytes: repo.limits().max_bundle_bytes,
-        ..ExportCaps::default()
     }
 }
 

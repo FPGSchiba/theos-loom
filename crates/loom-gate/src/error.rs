@@ -52,6 +52,13 @@ pub enum GateError {
         /// The second of the two paths.
         path: String,
     },
+    /// A tracked path cannot be a file here: a part of it is no plain name, or a name or the whole
+    /// path is longer than this file system takes.
+    #[error("the path `{path}` can't be written as a file")]
+    BadPath {
+        /// The path, repo-relative.
+        path: String,
+    },
     /// A component name that is not one folder name.
     #[error("`{0}` is not a component name usable as a folder")]
     BadComponent(String),
@@ -66,7 +73,8 @@ pub enum GateError {
         /// The cap.
         cap: u64,
     },
-    /// A tree to export holds more bytes or files than its caps allow; nothing was written.
+    /// A tree to export holds more bytes or files than its caps allow, or a read of what the data
+    /// decides the size of ran past its time.
     #[error("the tree is too large to export: {0}")]
     TooLarge(String),
 }
