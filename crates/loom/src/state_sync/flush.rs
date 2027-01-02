@@ -12,6 +12,7 @@ use super::git_ops::{self, Allowed, STATE_DIR};
 use super::interval::remaining;
 use super::stories::StoryWork;
 use super::{Clock, FlushOutcome, SyncConfig, SyncError};
+use crate::git_auth::{AuthError, GitAuth};
 
 /// How many times one flush fetches and pushes after a rejected push, in all.
 pub const PUSH_ATTEMPTS: u32 = 5;
@@ -23,6 +24,7 @@ pub struct StateSync {
     pub(super) config: SyncConfig,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) components: Option<ComponentStore>,
+    pub(super) auth: GitAuth,
 }
 
 impl StateSync {
@@ -34,7 +36,16 @@ impl StateSync {
             config,
             clock,
             components: None,
+            auth: GitAuth::ambient(),
         }
+    }
+
+    /// Signs in to the planning repo's remote with `auth` instead of the machine's own
+    /// credentials.
+    #[must_use]
+    pub fn with_auth(mut self, auth: GitAuth) -> Self {
+        self.auth = auth;
+        self
     }
 
     /// Widens the sync to component state (spec P06 §5.11): a flush then also renders
@@ -77,7 +88,7 @@ impl StateSync {
             branch,
             ..
         } = &self.config;
-        git_ops::fetch(clone, remote).await?;
+        git_ops::fetch(&self.auth, clone, remote).await?;
         #[cfg(feature = "failpoints")]
         fail::fail_point!("sync.fetched");
         git_ops::reset_hard(clone, remote, branch).await?;
@@ -85,7 +96,7 @@ impl StateSync {
         fail::fail_point!("sync.reset");
         if self.wait_interval().await? {
             // The remote may have moved while the sync waited.
-            git_ops::fetch(clone, remote).await?;
+            git_ops::fetch(&self.auth, clone, remote).await?;
             #[cfg(feature = "failpoints")]
             fail::fail_point!("sync.fetched");
             git_ops::reset_hard(clone, remote, branch).await?;
@@ -134,7 +145,7 @@ impl StateSync {
         let commit = git_ops::commit(clone, files, self.clock.now(), &work.notes()).await?;
         #[cfg(feature = "failpoints")]
         fail::fail_point!("sync.committed");
-        match git_ops::push(clone, remote, branch).await {
+        match git_ops::push(&self.auth, clone, remote, branch).await {
             Ok(()) => {
                 #[cfg(feature = "failpoints")]
                 fail::fail_point!("sync.pushed");
@@ -142,7 +153,7 @@ impl StateSync {
                 tracing::info!(%commit, files, "mirrored the state");
                 Ok(FlushOutcome::Committed { commit, files })
             }
-            Err(error) if git_ops::is_rejection(&error) => {
+            Err(AuthError::Git(error)) if git_ops::is_rejection(&error) => {
                 Err(SyncError::PushRejected { attempts: 1 })
             }
             Err(error) => Err(error.into()),

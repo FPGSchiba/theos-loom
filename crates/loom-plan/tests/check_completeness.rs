@@ -203,3 +203,49 @@ fn dropped_ready_story_gives_no_finding() -> TestResult {
     );
     Ok(())
 }
+
+/// A story file of the backlog of the component `app`.
+fn backlog_story(root: &std::path::Path, name: &str, front: &str) -> std::io::Result<()> {
+    let folder = root.join("components/app/backlog");
+    std::fs::create_dir_all(&folder)?;
+    let text = format!(
+        "---\ntype: story\ntitle: \"{name}\"\n{front}---\n\n# {name}\n\n## Requirements\n\n1. **It works**\n"
+    );
+    std::fs::write(folder.join(format!("story-{name}.md")), text)
+}
+
+// What a change is judged by: an error that was there before is not the change's.
+// AC: TU-05.6
+#[test]
+fn only_errors_that_the_base_did_not_have_are_new() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    std::fs::write(
+        root.join("loom.toml"),
+        "format = 1\n\n[project]\nid = \"p\"\nname = \"P\"\n",
+    )?;
+    std::fs::create_dir_all(root.join("components/app"))?;
+    std::fs::write(
+        root.join("components/app/component.toml"),
+        "format = 1\n\n[component]\nid = \"app\"\nname = \"App\"\nrepo = \"o/app\"\n\
+         default_branch = \"main\"\nkit_version = \"k\"\nslicing = \"auto\"\n",
+    )?;
+    backlog_story(root, "old", "after: [\"AP-99\"]\nkey: AP-1\n")?;
+    let base = loom_plan::read(root)?;
+    let errors = |repo: &loom_plan::PlanningRepo| {
+        loom_plan::check(repo)
+            .into_iter()
+            .filter(|f| f.severity == loom_plan::Severity::Error)
+            .count()
+    };
+    assert!(errors(&base) > 0, "the base has an error of its own");
+    assert_eq!(loom_plan::new_errors(&base, &base), []);
+
+    backlog_story(root, "new", "key: AP-1\n")?;
+    let now = loom_plan::read(root)?;
+    let new = loom_plan::new_errors(&base, &now);
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert_eq!(new[0].rule, loom_plan::Rule::DuplicateId);
+    assert!(new[0].message.contains("AP-1"), "{new:?}");
+    Ok(())
+}

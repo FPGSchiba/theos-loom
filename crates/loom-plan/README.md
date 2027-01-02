@@ -94,6 +94,12 @@ A finding has a severity (`error` or `note`), a rule, a path, an optional line a
   whose number cannot be counted from, or a file has no front matter, nothing is written
   (`KeysError`). A new story outside an epic is skipped with a warning.
 
+- `copy`: the planning copy a worker gets (P05). `copy::files_for(repo, role, key)` lists the
+  repo-relative files a refiner or implementer may read (the story, its plan file, its epic, the
+  directives, the vision and `canon/`); `copy::copy_into(root, files, dest)` copies them and
+  refuses symlinks. A story without a file is `CopyError::NoStoryFile`.
+- `brief::for_story` builds brief format 2 (design and plan paths for the run's role).
+
 ## Add a rule
 
 1. Add a variant to `Rule`, its entry in `Rule::ALL` and its name in `Rule::name`

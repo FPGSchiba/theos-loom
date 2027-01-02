@@ -12,6 +12,7 @@ mod watch;
 use std::sync::Arc;
 use std::time::Duration;
 
+use loom_core::fault::{Fault, Place};
 use loom_core::run::{RawStreamStore, RunEvent, RunId, StopCause};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -19,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{RunConfig, RunSpec};
+use crate::git_auth::GitAuth;
 use crate::launcher::Launcher;
 use crate::prices::PriceBook;
 
@@ -43,6 +45,8 @@ pub struct Runner<L, S> {
     store: Arc<S>,
     prices: Option<Arc<PriceBook>>,
     limits: PreludeLimits,
+    repo_auth: GitAuth,
+    kit_auth: GitAuth,
 }
 
 /// How long the commands before the run may take: a hung `claude update` must not hold the run
@@ -72,15 +76,31 @@ where
 {
     /// A runner. Without `prices`, a run with a spend cap stops with `NoPrice` (R-g) and no
     /// spend is cross-checked.
+    ///
+    /// It registers `<data_dir>/runs` as the runs root of this process (spec §10.7 point 2): from
+    /// now on no git of [`crate::git`] and no read of [`crate::jsonl`] touches a run's clone; only
+    /// [`crate::UnstartedClone::git`] does, before the worker starts.
     #[must_use]
     pub fn new(config: RunConfig, launcher: L, store: S, prices: Option<PriceBook>) -> Self {
+        crate::workspace::guard_runs_root(&config);
         Self {
             config: Arc::new(config),
             launcher: Arc::new(launcher),
             store: Arc::new(store),
             prices: prices.map(Arc::new),
             limits: PreludeLimits::default(),
+            repo_auth: GitAuth::ambient(),
+            kit_auth: GitAuth::ambient(),
         }
+    }
+
+    /// Signs in to the runs' repository with `repo` and to the kit's with `kit`, instead of the
+    /// machine's own credentials, when it fetches them on the host.
+    #[must_use]
+    pub fn with_git_auth(mut self, repo: GitAuth, kit: GitAuth) -> Self {
+        self.repo_auth = repo;
+        self.kit_auth = kit;
+        self
     }
 
     /// Replaces the [`PreludeLimits`]; the defaults suit real runs, tests use shorter ones.
@@ -93,7 +113,8 @@ where
     /// Starts a run of `spec` in the background. Its events arrive on the receiver, the last
     /// one `RunEnded`; the receiver must be read, or the run waits for it. The one exception:
     /// should the run's task panic, the channel closes without `RunEnded`, and
-    /// [`RunHandle::join`] returns `Failed { exit_code: None }`.
+    /// [`RunHandle::join`] returns a fault of the host's with `worked` set (whether the worker had
+    /// begun is unknown, so it counts as if it had).
     ///
     /// # Errors
     /// [`RunError::NoRuntime`] outside a Tokio runtime.
@@ -108,13 +129,25 @@ where
     }
 }
 
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// Why.
+    pub cause: StopCause,
+    /// Whether nothing of its session is left running. When it could not be stopped, its worker may
+    /// still write into the run's directory ([`crate::remove_run_tree`]).
+    pub stopped: bool,
+    /// Whether a real assistant message had come: the worker had begun to work.
+    pub worked: bool,
+}
+
 /// The handle of a started run.
 #[derive(Debug)]
 pub struct RunHandle {
     /// The run's id.
     pub id: RunId,
     cancel: CancellationToken,
-    task: JoinHandle<StopCause>,
+    task: JoinHandle<Ended>,
 }
 
 impl RunHandle {
@@ -123,14 +156,30 @@ impl RunHandle {
         self.cancel.cancel();
     }
 
+    /// The token that cancels the run, for a caller that waits for it in [`RunHandle::join`].
+    #[must_use]
+    pub fn canceller(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
     /// Waits for the run to end and returns its cause.
     pub async fn join(self) -> StopCause {
-        match self.task.await {
-            Ok(cause) => cause,
-            Err(error) => {
-                tracing::error!(%error, run = %self.id, "the run's task failed");
-                StopCause::Failed { exit_code: None }
+        self.ended().await.cause
+    }
+
+    /// Waits for the run to end and returns how it did.
+    pub async fn ended(self) -> Ended {
+        self.task.await.unwrap_or_else(|error| {
+            tracing::error!(%error, run = %self.id, "the run's task failed");
+            Ended {
+                cause: StopCause::Loom {
+                    fault: Fault::new(Place::Host, format!("the run's task failed: {error}")),
+                    worked: true,
+                },
+                // Nobody stopped the session.
+                stopped: false,
+                worked: true,
             }
-        }
+        })
     }
 }

@@ -22,6 +22,9 @@ pub(super) struct HookInput {
     /// Whether an earlier Stop hook already kept the agent going.
     #[serde(default)]
     stop_hook_active: bool,
+    /// What the tool returned (`PostToolUse`), whatever its shape.
+    #[serde(default)]
+    tool_response: serde_json::Value,
 }
 
 /// The input fields of the tools the hooks look into.
@@ -58,6 +61,34 @@ impl HookInput {
             .ok_or_else(|| "malformed hook input: the subagent call has no `prompt`".to_owned())
     }
 
+    /// The text of an `Agent`/`Task` call's `tool_response`: the answer of the subagent.
+    ///
+    /// Claude Code documents no schema for it (spec §8 risk 2), so this takes the string itself,
+    /// else the text blocks of its `content` (a string or an array of `{"type":"text"}` blocks)
+    /// joined by a blank line, else the response's JSON.
+    pub(super) fn response_text(&self) -> String {
+        match &self.tool_response {
+            serde_json::Value::String(text) => text.clone(),
+            value @ serde_json::Value::Object(map) => match map.get("content") {
+                Some(serde_json::Value::String(text)) => text.clone(),
+                Some(serde_json::Value::Array(blocks)) => {
+                    let texts: Vec<&str> = blocks
+                        .iter()
+                        .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
+                        .collect();
+                    if texts.is_empty() {
+                        value.to_string()
+                    } else {
+                        texts.join("\n\n")
+                    }
+                }
+                _ => value.to_string(),
+            },
+            serde_json::Value::Null => String::new(),
+            other => other.to_string(),
+        }
+    }
+
     /// Whether an earlier Stop hook already kept the agent going.
     pub(super) fn stop_hook_active(&self) -> bool {
         self.stop_hook_active
@@ -84,5 +115,5 @@ pub(super) fn read_brief(env: &HookEnv) -> Result<Brief, String> {
         .ok_or_else(|| format!("{ENV_BRIEF} is not set"))?;
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read the brief {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("bad brief {}: {e}", path.display()))
+    Brief::parse(&text).map_err(|e| format!("bad brief {}: {e}", path.display()))
 }

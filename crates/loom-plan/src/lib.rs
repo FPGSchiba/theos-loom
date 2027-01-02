@@ -2,6 +2,7 @@
 
 pub mod brief;
 mod check;
+pub mod copy;
 mod directives;
 pub mod finding;
 pub mod graph;
@@ -15,9 +16,10 @@ mod read;
 pub mod repo;
 pub mod schema;
 
-pub use check::check;
+pub use check::{Item, check, is_ready, new_errors};
 pub use directives::{Layer, ResolvedDirective};
 pub use finding::{Finding, Rule, Severity};
+pub use index::{StoryAt, StoryHome};
 pub use parse::body::{
     Criterion, EpicBody, RequirementLine, Section, Sections, criteria, requirement_lines,
 };

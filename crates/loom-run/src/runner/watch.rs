@@ -4,11 +4,12 @@
 
 use std::time::Duration;
 
-use loom_core::run::{RawStreamStore, RunEvent, StopCause};
+use loom_core::fault::{Fault, Place};
+use loom_core::run::{CapKind, RawStreamStore, RunEvent, StopCause};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
-use super::run::{Run, StepError};
+use super::run::{Run, StepError, Unanswered};
 use crate::deadline::sleep_until_some;
 use crate::launcher::{BoxFuture, LaunchError, Launcher};
 
@@ -37,7 +38,7 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
                 line = lines.recv(), if stdout_open => match line {
                     Some(event) => {
                         if let Some(cause) = self.on_event(event, started).await {
-                            return Ok(cause);
+                            return Ok(self.told(cause));
                         }
                     }
                     None => stdout_open = false,
@@ -52,29 +53,81 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
                 }
                 _ = tick.tick() => {
                     if let Some(cause) = self.check_caps(started) {
-                        return Ok(cause);
+                        return Ok(self.told(cause));
                     }
                 }
             }
             if let (false, Some(code)) = (stdout_open, exited) {
-                return Ok(match code {
+                return Ok(self.told(match code {
                     Some(0) => StopCause::Completed,
                     exit_code => StopCause::Failed { exit_code },
-                });
+                }));
             }
+        }
+    }
+
+    /// The cause the run ends with, told apart (spec P05 §11.6): a run that ends (the CLI failed or
+    /// gave an error result, or the wall-time cap) while its last API answer was an outage that no
+    /// real assistant message has followed is Loom's fault, not the worker's. Every other cause
+    /// stands: a rate limit, a sign-in failure, the other caps, a cancel.
+    fn told(&self, cause: StopCause) -> StopCause {
+        let Some(failure) = &self.unanswered else {
+            return cause;
+        };
+        let ended_on_it = match &cause {
+            StopCause::Failed { .. } | StopCause::Cap(CapKind::WallTime) => true,
+            // An error result with a zero exit is the same end.
+            StopCause::Completed => failure.last,
+            StopCause::Cap(CapKind::Tokens(_) | CapKind::Spend)
+            | StopCause::Cancelled
+            | StopCause::NoPrice { .. }
+            | StopCause::RateLimited { .. }
+            | StopCause::AuthFailed
+            | StopCause::Loom { .. } => false,
+        };
+        if !ended_on_it {
+            return cause;
+        }
+        let status = failure
+            .status
+            .map_or_else(|| "no response".to_owned(), |s| format!("status {s}"));
+        let error = if failure.error.is_empty() {
+            String::new()
+        } else {
+            format!(", error `{}`", failure.error)
+        };
+        StopCause::Loom {
+            fault: Fault::new(Place::Claude, format!("the API failed: {status}{error}")),
+            worked: self.worked,
         }
     }
 
     /// Counts and sends one event; returns the cause it stops the run with, if any.
     async fn on_event(&mut self, event: RunEvent, started: Instant) -> Option<StopCause> {
         let stop = match &event {
+            RunEvent::Assistant { .. } if !event.is_real() => None,
             RunEvent::Assistant {
                 message_id,
                 model,
-                usage: Some(usage),
+                usage,
                 ..
             } => {
-                self.ledger.record(message_id, model, *usage);
+                if let Some(usage) = usage {
+                    self.ledger.record(message_id, model, *usage);
+                }
+                self.answered();
+                None
+            }
+            RunEvent::ApiFailed {
+                status,
+                error,
+                last,
+            } => {
+                self.unanswered = Some(Unanswered {
+                    status: *status,
+                    error: error.clone(),
+                    last: *last,
+                });
                 None
             }
             RunEvent::Result {
@@ -92,6 +145,13 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         };
         self.emit(event).await;
         stop.or_else(|| self.check_caps(started))
+    }
+
+    /// A real assistant message answers every API failure before it. The CLI's own message has no
+    /// usage worth counting and no price, so it is not recorded (see `on_event`).
+    fn answered(&mut self) {
+        self.worked = true;
+        self.unanswered = None;
     }
 
     fn check_caps(&self, started: Instant) -> Option<StopCause> {

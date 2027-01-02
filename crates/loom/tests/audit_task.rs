@@ -4,6 +4,8 @@
 mod common;
 #[expect(dead_code, reason = "each test binary uses part of the shared fixture")]
 mod gate_fixture;
+#[path = "../../loom-run/tests/support/private_remote.rs"]
+mod private_remote;
 #[path = "common/world.rs"]
 mod world;
 #[path = "common/world_ops.rs"]
@@ -27,6 +29,7 @@ use loom_gate::audit::SecretScan;
 use loom_gate::ports::{GithubError, GithubFacts, GithubReader, PullRequestFacts};
 use loom_gate::repo::RepoId;
 use loom_gate::testing::{FakeApprovals, FakeGithub, FakeRuns};
+use loom_run::git_auth::GitAuth;
 use loom_store::component::{ComplianceStory, ComponentStore, PauseChange, PauseRequest};
 use loom_store::state::{MoveRequest, StateStore, Target};
 use loom_store::testing::TestDb;
@@ -317,7 +320,7 @@ async fn setup(start: &[(&str, GithubFacts)]) -> Result<Setup, TestError> {
         &components,
         &states,
         &clock,
-        SecretScan::from_path(),
+        Tools::default(),
     ));
     Ok(Setup {
         db,
@@ -333,7 +336,22 @@ async fn setup(start: &[(&str, GithubFacts)]) -> Result<Setup, TestError> {
     })
 }
 
-/// A task over the setup's world whose R10 runs gitleaks as `secret_scan` says.
+/// What a task runs gitleaks and git with.
+struct Tools {
+    secret_scan: SecretScan,
+    git_auth: GitAuth,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            secret_scan: SecretScan::from_path(),
+            git_auth: GitAuth::ambient(),
+        }
+    }
+}
+
+/// A task over the setup's world that works with `tools`.
 fn task_of(
     world: &World,
     data: &tempfile::TempDir,
@@ -341,7 +359,7 @@ fn task_of(
     components: &ComponentStore,
     states: &StateStore,
     clock: &Arc<ManualClock>,
-    secret_scan: SecretScan,
+    tools: Tools,
 ) -> AuditTask {
     let deps = Deps {
         github: github.clone(),
@@ -350,12 +368,13 @@ fn task_of(
         approvals: Arc::new(FakeApprovals::none()),
         merged: Arc::new(PgMergedStories::new(states.clone())),
         app_id: APP_ID,
-        secret_scan,
+        secret_scan: tools.secret_scan,
+        git_auth: tools.git_auth,
         data_dir: data.path().to_path_buf(),
         clone_url: None,
     };
     AuditTask::new(
-        world.sync.clone(),
+        loom::poll::PlanningClone::at(world.sync.clone()),
         deps,
         components.clone(),
         states.clone(),
@@ -367,6 +386,16 @@ fn task_of(
 impl Setup {
     /// A second task on the same world whose gitleaks is a program that does not exist.
     fn task_without_gitleaks(&self) -> AuditTask {
+        self.task_with(Tools {
+            secret_scan: SecretScan {
+                gitleaks: PathBuf::from("no-such-gitleaks-binary"),
+            },
+            ..Tools::default()
+        })
+    }
+
+    /// A second task on the same world that works with `tools`.
+    fn task_with(&self, tools: Tools) -> AuditTask {
         task_of(
             &self.world,
             &self.data,
@@ -374,10 +403,24 @@ impl Setup {
             &self.components,
             &self.states,
             &self.clock,
-            SecretScan {
-                gitleaks: PathBuf::from("no-such-gitleaks-binary"),
-            },
+            tools,
         )
+    }
+
+    /// Makes `id`'s repository private: Loom's clone of it reaches it only through a server that
+    /// wants the token.
+    fn make_private(&self, id: &str) -> TestResult {
+        let path = &self.repos.get(id).ok_or("no such repo")?.path;
+        let (root, name) = (path.parent().ok_or("no parent")?, path.file_name());
+        let name = name.ok_or("no name")?.to_string_lossy();
+        let server = private_remote::serve(root.to_owned())?;
+        let clone = self.data.path().join("clones").join(id);
+        let old = format!("url.{}.insteadOf", path.to_string_lossy());
+        gate_fixture::git(&clone, &["config", "--unset", &old])?;
+        let new = format!("url.{server}/{name}/.git.insteadOf");
+        let url = format!("git@example.com:{PROJECT}/{id}.git");
+        gate_fixture::git(&clone, &["config", &new, &url])?;
+        Ok(())
     }
 
     /// The head the last finished audit of `id` recorded in Loom's clone, if any.
@@ -1188,5 +1231,44 @@ async fn a_story_jann_dropped_in_the_plan_is_closed_as_final() -> TestResult {
         s.components.to_drop(PROJECT).await?,
         Vec::<ComplianceStory>::new()
     );
+    Ok(())
+}
+
+// A component may be a private repository: the audit signs in to it as the runs do.
+// AC: TU-06.4
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_component_is_audited_and_polled_with_the_components_token() -> TestResult {
+    let s = setup(&[("chk", check_drift()?)]).await?;
+    s.make_private("chk")?;
+    let refused = s.task.audit_component("chk").await;
+    assert!(
+        refused.is_err(),
+        "the repository is not private: {refused:?}"
+    );
+
+    let task = Arc::new(s.task_with(Tools {
+        git_auth: private_remote::token(),
+        ..Tools::default()
+    }));
+    task.audit_component("chk").await?;
+    assert!(s.drift_rules("chk").await?.contains("R2"));
+
+    // The poll of a paused component asks the same remote for its head.
+    let cancel = CancellationToken::new();
+    let (running, stop) = (task.clone(), cancel.clone());
+    let running = tokio::spawn(async move { running.run(stop).await });
+    s.clock.settle().await?;
+    let before = s.github.reads("chk");
+    s.new_head("chk")?;
+    s.clock.advance(AuditConfig::default().paused_poll);
+    s.clock.settle().await?;
+    assert!(
+        s.github.reads("chk") > before,
+        "the new head was not audited"
+    );
+    cancel.cancel();
+    running.await??;
+    let config = std::fs::read_to_string(s.data.path().join("clones/chk/config"))?;
+    assert!(!config.contains(private_remote::TOKEN), "{config}");
     Ok(())
 }

@@ -30,6 +30,7 @@ use loom_plan::brief::for_story;
 use loom_run::caps::Caps;
 use loom_run::config::{KitRef, Mount, RunConfig, RunSpec};
 use loom_run::dispatch::{self, Template};
+use loom_run::git_auth::GitAuth;
 use loom_run::kit::Kit;
 use loom_run::launcher::PodmanLauncher;
 use loom_run::runner::Runner;
@@ -220,7 +221,8 @@ fn component_remote(tmp: &Path, extra: &[(String, String)]) -> PathBuf {
 fn brief(role: Role) -> Brief {
     let root = manifest_dir().join("../loom-plan/tests/fixtures/valid");
     let repo = loom_plan::read(&root).expect("read the sandbox planning repo");
-    for_story(&repo, STORY, role).expect("the brief")
+    let run = RunId::new();
+    for_story(&repo, STORY, role, run, vec![run]).expect("the brief")
 }
 
 /// The criteria of the brief as a markdown list, verbatim.
@@ -299,9 +301,12 @@ async fn run_live(
     let spec = RunSpec {
         story_key: STORY.to_owned(),
         repo_url: remote.display().to_string(),
+        repo_slug: "o/n".to_owned(),
+        component: Some("c".to_owned()),
         story_branch: format!("story/{STORY}"),
         default_branch: "main".to_owned(),
         kit: kit.clone(),
+        kit_slug: "k/kit".to_owned(),
         prompt,
         model: None,
         extra_args: vec![
@@ -332,7 +337,7 @@ async fn run_live(
     handle.join().await;
     db.drop_db().await.expect("drop the test database");
 
-    let kit_version = Kit::prepare(&config, &kit)
+    let kit_version = Kit::prepare(&config, &kit, &GitAuth::ambient())
         .await
         .expect("the pinned kit is prepared")
         .manifest_version()
@@ -484,7 +489,8 @@ async fn a_refiner_asks_the_decider_and_leaves_a_checked_design() {
         "the stub decider logged no call"
     );
     // The check on the clone.
-    let report = loom_run::check::run(Role::Refiner, &brief, &left.work).expect("the check runs");
+    let report =
+        loom_run::check::run(Role::Refiner, &brief, &left.work, None).expect("the check runs");
     assert!(
         report.failures.is_empty(),
         "the refiner check failed: {:?}",

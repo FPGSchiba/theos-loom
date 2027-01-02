@@ -60,7 +60,7 @@ quick-xml = "0.41"
 # never pulls aws-lc-rs (0.13 always brings rustls-platform-verifier and its CDLA root list).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 regex = "1.12"
-schemars = "1.2"
+schemars = { version = "1.2", features = ["uuid1"] }
 serde-saphyr = "2.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
@@ -74,6 +74,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io
 tokio-util = "0.7"
 toml = "1.1"
 tracing = "0.1"
+# `file://` URLs a git command names, resolved for the guard (`loom-run::clone_guard`).
+url = "2.5"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

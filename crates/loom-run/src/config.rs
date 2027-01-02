@@ -111,12 +111,21 @@ pub struct RunSpec {
     pub story_key: String,
     /// The component repository.
     pub repo_url: String,
+    /// The same repository as `owner/name`: where a fault of its clone is told to have happened.
+    pub repo_slug: String,
+    /// The id of the component the story belongs to: where a bad `component.toml` is told. `None`
+    /// for a run that clones the planning repository (a slicer's): a bad URL or default branch is
+    /// then that repository's.
+    pub component: Option<String>,
     /// The story branch; created from the default branch when it does not exist.
     pub story_branch: String,
     /// The repository's default branch.
     pub default_branch: String,
     /// The workflow kit.
     pub kit: KitRef,
+    /// The kit's repository as `owner/name`: where a fault of its fetch is told (its URL is
+    /// never a place: it may hold a credential).
+    pub kit_slug: String,
     /// The prompt, given to the CLI on stdin.
     pub prompt: String,
     /// The model, or the CLI's default.
@@ -269,12 +278,15 @@ mod tests {
         RunSpec {
             story_key: "ED-1".into(),
             repo_url: "r".into(),
+            repo_slug: "o/n".into(),
+            component: Some("c".into()),
             story_branch: "b".into(),
             default_branch: "main".into(),
             kit: super::KitRef {
                 repository: "k".into(),
                 version: "v".into(),
             },
+            kit_slug: "k/kit".into(),
             prompt: "p".into(),
             model: None,
             extra_args: Vec::new(),

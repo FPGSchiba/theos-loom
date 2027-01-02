@@ -56,3 +56,27 @@ Loom's library for the domain and its state machines.
     writes them.
 - `schema_files`: `write_schemas(dir, schemas, suffix)`, the one writer every `schemas` command
   uses (pretty JSON, LF, trailing newline).
+
+P05 (story loop) added:
+
+- `reconcile`: the reconciler's rules as one pure function. `Facts` (the epics, stories, runs,
+  pull requests and verdicts of a pass) go into `next_steps`, which returns the `Step`s that move
+  items on (`rules/epic.rs`, `rules/story.rs`), at most one step per item and pass. `failure`
+  reads a role's runs since its last pass or escalation and decides start, wait, settle, retry or
+  block. A run that ended and is not captured and judged yet is `Unsettled`, and `Step::Settle` comes
+  before anything else of its item;
+  an escalation is an input to it (the run's `Escalated` outcome), never its decision. It does no
+  I/O and reads no clock.
+- `reconcile::holds`: a place that Loom found broken is held, and no step that needs it goes. `needs`
+  is the one table from a step to its places (and to those it only touches, where only a hold of its own
+  kind stops it); `gate` lets one step of the kind that failed try again
+  when it is due. When several could, one that carries no other due hold goes first, and the rest take
+  turns (`rules/turns.rs`), so a shared place that works again is found out. `decide` also
+  returns what was tried, what is held back, and which holds are over.
+- `reconcile::row`: an item whose paid runs Loom itself keeps ending rests longer before each next
+  one (`row_wait`, up to a day) and is never blocked for it.
+- `decider`: the seam for the human or the decider. The `Decider` trait, `DeciderContext` (with the
+  run's brief), and the `Verdict`s for intake and slicing review.
+- `state::Target`: what a step moves (epic or story), re-exported by `loom-store`.
+- `kit::Brief` is format 2: it adds `run_id`, `story_runs` (the story's runs since its last restart
+  from `queued`) and `plan_root`, and `Brief::parse` refuses a brief of another format.

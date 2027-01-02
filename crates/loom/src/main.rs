@@ -1,5 +1,6 @@
-//! `loom`: the server and CLI. For now it has the `plan`, `kit`, `audit` and `contract` commands.
+//! `loom`: the server and CLI: the `serve`, `plan`, `kit`, `audit` and `contract` commands.
 
+mod capture_cmd;
 mod kit_cmd;
 mod plan_cmd;
 mod report;
@@ -48,9 +49,23 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
+/// `loom serve`.
+#[cfg(unix)]
+fn serve(args: &loom::cli::ServeArgs) -> Result<u8> {
+    Ok(runtime()?.block_on(loom::serve::execute(args, &process_env))?)
+}
+
+/// `loom serve` runs workers in Podman containers.
+#[cfg(not(unix))]
+fn serve(_args: &loom::cli::ServeArgs) -> Result<u8> {
+    anyhow::bail!("loom serve needs Linux")
+}
+
 fn run(cli: Cli) -> Result<u8> {
-    let mut out = io::stdout().lock();
-    let mut err = io::stderr().lock();
+    // The standard streams stay unlocked: `kit decider` serves MCP on them from the runtime's own
+    // threads, which a lock held here would block.
+    let mut out = io::stdout();
+    let mut err = io::stderr();
     let code = match cli.command {
         None => {
             Cli::command().write_help(&mut out)?;
@@ -69,9 +84,8 @@ fn run(cli: Cli) -> Result<u8> {
         Some(Command::Contract(args)) => {
             runtime()?.block_on(contract_cmd::execute(&args, &process_env, &mut out))?
         }
-        Some(Command::Kit(command)) => {
-            kit_cmd::run(command, &mut io::stdin().lock(), &mut out, &mut err)?
-        }
+        Some(Command::Serve(args)) => serve(&args)?,
+        Some(Command::Kit(command)) => kit_cmd::run(command, &mut io::stdin(), &mut out, &mut err)?,
     };
     out.flush()?;
     Ok(code)

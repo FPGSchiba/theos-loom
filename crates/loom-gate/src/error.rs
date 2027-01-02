@@ -1,6 +1,7 @@
 //! The errors of the crate.
 
 use loom_run::git::GitError;
+use loom_run::git_auth::AuthError;
 
 use thiserror::Error;
 
@@ -12,6 +13,9 @@ pub enum GateError {
     /// A git command failed.
     #[error(transparent)]
     Git(#[from] GitError),
+    /// The token of the repository is not set, or git failed when it was used.
+    #[error(transparent)]
+    Auth(#[from] AuthError),
     /// GitHub could not answer.
     #[error(transparent)]
     Github(#[from] GithubError),
@@ -48,9 +52,34 @@ pub enum GateError {
         /// The second of the two paths.
         path: String,
     },
+    /// A tracked path cannot be a file here: a part of it is no plain name, or a name or the whole
+    /// path is longer than this file system takes.
+    #[error("the path `{path}` can't be written as a file")]
+    BadPath {
+        /// The path, repo-relative.
+        path: String,
+    },
     /// A component name that is not one folder name.
     #[error("`{0}` is not a component name usable as a folder")]
     BadComponent(String),
+    /// A file is bigger than [`crate::repo::MAX_READ_BYTES`], the most a single read takes; it was
+    /// not read.
+    #[error("`{path}` holds {size} bytes, more than the {cap} bytes a read takes")]
+    FileTooLarge {
+        /// The file, repo-relative.
+        path: String,
+        /// Its size.
+        size: u64,
+        /// The cap.
+        cap: u64,
+    },
+    /// A tree to export holds more bytes or files than its caps allow, or a listing of commits or
+    /// paths is over its bound or its time.
+    #[error("the tree is too large to export: {0}")]
+    TooLarge(String),
+    /// An export did not end within its time: a tree that takes too long, or a host that is slow.
+    #[error("the tree was not exported in time: {0}")]
+    OutOfTime(String),
 }
 
 /// A `.loom/` file that is missing or does not meet its format: it names the file, and the key or

@@ -1,7 +1,10 @@
 //! The implementer's check (R-l, R-u): everything committed and pushed, the pull request open, the
 //! plan built by subagents with per-task reviews, and no final reviewer subagent started.
 //!
-//! "Pushed" means `git rev-parse @{u}` succeeds and equals `HEAD`. The one note line reads
+//! "Pushed" means the run's branch has a tip on the remote ([`RepoView::remote_tip`]) and it equals
+//! the head: in the container the clone's tracking ref (`git rev-parse @{u}`), on Loom's side what
+//! GitHub says (`ls-remote`). "Clean" means head and the snapshot have equal trees. The one note
+//! line reads
 //! `per-task reviews: <n>, final review: none, <b> blocked, other: <o>`: `n` counts the allowed
 //! `TaskReviewer` starts of the dispatch log, `b` every start the hook denied, `o` every start of
 //! no known template. With an allowed `FinalReviewer` the check fails and the note says
@@ -11,49 +14,48 @@
 //! (no subagent built a task) or no allowed `TaskReviewer` or `ReReview` start (no per-task
 //! review). The model's own account doesn't count; only the starts the hook logged do.
 
-use std::path::Path;
-
-use super::{CheckError, Failure, PrView, Report, git};
+use super::{CheckError, Failure, RepoView, Report};
 use crate::dispatch::{self, Template};
 
-pub(super) fn check(
-    work: &Path,
-    pr: &dyn Fn(&Path) -> Result<Option<PrView>, CheckError>,
-) -> Result<Report, CheckError> {
+/// The file name of the dispatch log.
+const DISPATCH_LOG: &str = "dispatches.jsonl";
+
+pub(super) fn check(view: &dyn RepoView) -> Result<Report, CheckError> {
     let mut report = Report::default();
 
-    if !git::run_ok(work, &["status", "--porcelain"])?
-        .trim()
-        .is_empty()
-    {
+    if !view.is_clean()? {
         report
             .failures
             .push(Failure::new("uncommitted changes in the work tree"));
     }
-    let head = git::run_ok(work, &["rev-parse", "HEAD"])?;
-    let upstream = git::run(work, &["rev-parse", "@{u}"])?;
-    if !upstream.ok {
-        report
+    let head = view.head()?;
+    match view.remote_tip()? {
+        None => report
             .failures
-            .push(Failure::new("branch not pushed: it has no upstream"));
-    } else if upstream.stdout.trim() != head.trim() {
-        report
+            .push(Failure::new("branch not pushed: it has no upstream")),
+        Some(tip) if tip.trim() != head.trim() => report
             .failures
-            .push(Failure::new("branch not pushed: upstream is not at HEAD"));
+            .push(Failure::new("branch not pushed: upstream is not at HEAD")),
+        Some(_) => {}
     }
 
-    match pr(work)? {
+    match view.pr()? {
         None => report
             .failures
             .push(Failure::new("no pull request for this branch")),
-        Some(view) if view.state != "OPEN" => report.failures.push(Failure::new(format!(
+        Some(pr) if pr.state != "OPEN" => report.failures.push(Failure::new(format!(
             "pull request is {}, not OPEN",
-            view.state
+            pr.state
         ))),
         Some(_) => {}
     }
 
-    let log = dispatch::read(work).map_err(CheckError::Dispatch)?;
+    let log = dispatch::entries(view.log::<serde_json::Value>(DISPATCH_LOG)?).map_err(|e| {
+        CheckError::Log {
+            name: DISPATCH_LOG.to_owned(),
+            reason: e.to_string(),
+        }
+    })?;
     let count = |keep: &dyn Fn(&dispatch::Entry) -> bool| log.iter().filter(|e| keep(e)).count();
     let reviews = count(&|e| e.allowed && e.template == Template::TaskReviewer);
     let blocked = count(&|e| !e.allowed);

@@ -57,7 +57,11 @@ fn summary(brief: &Brief) -> String {
     let mut lines = vec![format!("Your role: {}", brief.role)];
     if let Some(story) = &brief.story {
         lines.push(format!("Story: {} ({})", story.key, story.title));
-        lines.push(format!("Story file: {}", story.file));
+        lines.push(format!(
+            "Story file: {}/{}",
+            brief.plan_root.trim_end_matches('/'),
+            story.file
+        ));
         let ids: Vec<&str> = story.criteria.iter().map(|c| c.id.as_str()).collect();
         lines.push(format!("Criteria: {}", ids.join(", ")));
     }

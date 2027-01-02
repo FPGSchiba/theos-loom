@@ -2,7 +2,8 @@
 //!
 //! - `update`: exits 0, or 1 when `FAKE_UPDATE_FAILS=1`; sleeps an hour first when
 //!   `FAKE_UPDATE_HANGS=1`.
-//! - `--version`: prints `9.9.9 (Fake)`; sleeps an hour first when `FAKE_VERSION_HANGS=1`.
+//! - `--version`: prints `9.9.9 (Fake)`; sleeps an hour first when `FAKE_VERSION_HANGS=1`; exits
+//!   with 3 instead of printing when `FAKE_VERSION_FAILS=1`.
 //! - `-p …`: reads stdin, then acts by `FAKE_MODE`:
 //!   - `replay`: writes `FAKE_STDERR` to stderr, then prints the file `FAKE_STREAM` line by line,
 //!     `FAKE_DELAY_MS` apart; then sleeps an hour when `FAKE_THEN=sleep`, else exits with
@@ -67,6 +68,9 @@ fn line(value: &Value) -> Result<(), String> {
 fn version() -> Result<ExitCode, String> {
     if var("FAKE_VERSION_HANGS").as_deref() == Some("1") {
         std::thread::sleep(HOUR);
+    }
+    if var("FAKE_VERSION_FAILS").as_deref() == Some("1") {
+        return Ok(ExitCode::from(3));
     }
     out("9.9.9 (Fake)\n")?;
     Ok(ExitCode::SUCCESS)

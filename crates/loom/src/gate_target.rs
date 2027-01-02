@@ -96,8 +96,12 @@ pub async fn open(target: &Target, deps: &Deps) -> Result<Checkout> {
 pub async fn clone_of(target: &Target, deps: &Deps) -> Result<Checkout> {
     let url = deps.clone_url.as_deref().unwrap_or(&target.url);
     Ok(match &target.component {
-        Some(component) => Checkout::open_or_clone(&deps.data_dir, component, url).await?,
-        None => Checkout::open_or_clone_repo(&deps.data_dir, &target.repo, url).await?,
+        Some(component) => {
+            Checkout::open_or_clone(&deps.data_dir, component, url, &deps.git_auth).await?
+        }
+        None => {
+            Checkout::open_or_clone_repo(&deps.data_dir, &target.repo, url, &deps.git_auth).await?
+        }
     })
 }
 
@@ -109,9 +113,11 @@ pub async fn default_branch(target: &Target, checkout: &Checkout) -> Result<Stri
     if let Some(branch) = &target.branch {
         return Ok(branch.clone());
     }
-    loom_run::git::run_str(Some(checkout.path()), &["symbolic-ref", "--short", "HEAD"])
+    // The whole name: git shortens it to `heads/<name>` when a tag has the branch's.
+    let head = loom_run::git::run_str(Some(checkout.path()), &["symbolic-ref", "HEAD"])
         .await
-        .context("cannot tell the default branch from the clone's HEAD")
+        .context("cannot tell the default branch from the clone's HEAD")?;
+    Ok(head.strip_prefix("refs/heads/").unwrap_or(&head).to_owned())
 }
 
 /// The project id of `plan`, from its `loom.toml`; `None` when that is not readable.

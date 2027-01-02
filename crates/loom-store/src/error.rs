@@ -81,6 +81,18 @@ pub enum StoreError {
         /// The story's id.
         id: i64,
     },
+    /// A stage of a run was to be stored, and the run has no record.
+    #[error("run {run} has no record")]
+    NoSuchRun {
+        /// The run.
+        run: loom_core::run::RunId,
+    },
+    /// A run was to be closed, and it has not ended.
+    #[error("run {run} has not ended")]
+    NotEnded {
+        /// The run.
+        run: loom_core::run::RunId,
+    },
     /// A value could not be turned into JSON.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),

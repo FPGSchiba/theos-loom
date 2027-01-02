@@ -5,9 +5,13 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use loom::digest::sha256_hex;
 use loom_core::kit::{
-    BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, ENV_ROLE, Role,
+    AskDecider, AskKind, BRIEF_FORMAT, Brief, BriefCriterion, BriefStory, DECIDER_TOOL, DecidedBy,
+    DeciderReply, ENV_ROLE, Outcome, PLAN_ROOT, Role,
 };
+use loom_core::run::RunId;
+use loom_run::decider_log::{self, LogEntry};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -59,17 +63,52 @@ fn refined(plan: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> 
     git(root, &["config", "user.email", "t@example.com"])?;
     git(root, &["config", "user.name", "T"])?;
     git(root, &["config", "commit.gpgsign", "false"])?;
-    fs::write(root.join("design.md"), "# Design\n")?;
+    fs::write(
+        root.join("design.md"),
+        "# Design\n\n## What exists\n\nThe crate x.\n\n## Decisions during refinement\n\nNone.\n",
+    )?;
     fs::write(root.join("plan.md"), plan)?;
     git(root, &["add", "-A"])?;
     git(root, &["commit", "-q", "-m", "x"])?;
+    approve(root, &["design.md", "plan.md"])?;
     Ok(dir)
+}
+
+/// The decider approved each of `documents` as the clone has it now: the entries the shim would
+/// have logged, with the hash of the bytes it sent.
+fn approve(root: &Path, documents: &[&str]) -> TestResult {
+    for document in documents {
+        let ask = AskDecider {
+            kind: AskKind::Approval,
+            question: "ok?".into(),
+            context: String::new(),
+            options: Vec::new(),
+            recommendation: None,
+            reason: None,
+            document: Some((*document).into()),
+        };
+        let reply = DeciderReply {
+            outcome: Outcome::Approved,
+            answer: "yes".into(),
+            reasons: Vec::new(),
+            decided_by: DecidedBy::StandIn,
+        };
+        let sha256 = sha256_hex(&fs::read(root.join(document))?);
+        decider_log::append(
+            root,
+            &LogEntry::replied(ask, reply).with_document_sha256(sha256),
+        )?;
+    }
+    Ok(())
 }
 
 fn write_brief(dir: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let brief = Brief {
         format: BRIEF_FORMAT,
         role: Role::Refiner,
+        run_id: RunId::new(),
+        story_runs: Vec::new(),
+        plan_root: PLAN_ROOT.into(),
         story: Some(BriefStory {
             key: "ED-12".into(),
             title: "Cart".into(),
@@ -153,6 +192,89 @@ fn check_exits_1_and_prints_the_failure_on_a_failing_fixture() -> TestResult {
     assert_eq!(
         String::from_utf8(out.stdout)?,
         "fail: plan lacks ED-12.1 verbatim\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn check_exits_1_for_a_refiner_whose_plan_was_not_approved() -> TestResult {
+    let dir = refined(&format!(
+        "# Plan
+- ED-12.1 {CRITERION}
+"
+    ))?;
+    fs::remove_file(dir.path().join(".git/loom/ask-decider.jsonl"))?;
+    approve(dir.path(), &["design.md"])?;
+    let brief = write_brief(dir.path())?;
+    let out = check(dir.path(), &brief)?;
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout)?,
+        "fail: the plan plan.md is not approved: ask the decider for approval of it
+"
+    );
+    Ok(())
+}
+
+// AC: TU-05.3
+#[test]
+fn check_takes_the_answered_count_from_the_flag() -> TestResult {
+    let dir = refined(&format!(
+        "# Plan
+- ED-12.1 {CRITERION}
+"
+    ))?;
+    let brief = write_brief(dir.path())?;
+    let out = loom()
+        .args([
+            "kit",
+            "check",
+            "--role",
+            "refiner",
+            "--answered",
+            "4",
+            "--brief",
+        ])
+        .arg(&brief)
+        .arg("--work")
+        .arg(dir.path())
+        .output()?;
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout)?,
+        "fail: the decisions section lists 0 entries but 4 questions were answered
+"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_stop_hook_blocks_a_refiner_whose_plan_was_not_approved() -> TestResult {
+    let dir = refined(&format!(
+        "# Plan
+- ED-12.1 {CRITERION}
+"
+    ))?;
+    fs::remove_file(dir.path().join(".git/loom/ask-decider.jsonl"))?;
+    approve(dir.path(), &["design.md"])?;
+    let brief = write_brief(dir.path())?;
+    let mut child = loom()
+        .args(["kit", "hook", "stop"])
+        .env(ENV_ROLE, "refiner")
+        .env("LOOM_BRIEF", &brief)
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().ok_or("no stdin")?.write_all(b"{}")?;
+    let out = child.wait_with_output()?;
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(json["decision"], "block", "{json}");
+    assert!(
+        json["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("plan.md is not approved")),
+        "{json}"
     );
     Ok(())
 }
@@ -322,5 +444,16 @@ fn schemas_exits_2_when_the_directory_is_a_file() -> TestResult {
     let out = loom().args(["kit", "schemas"]).arg(&file).output()?;
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stderr)?.contains("cannot write schemas"));
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[test]
+fn decider_says_it_runs_on_linux_only_elsewhere() -> TestResult {
+    let out = loom()
+        .args(["kit", "decider", "--socket", "s.sock", "--log", "l.jsonl"])
+        .output()?;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8(out.stderr)?.contains("loom kit decider runs on Linux only"));
     Ok(())
 }

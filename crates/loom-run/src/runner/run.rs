@@ -3,7 +3,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use loom_core::run::{CapKind, RawStreamStore, RunEvent, RunId, StopCause, StreamKind};
+use loom_core::fault::{Fault, Place};
+use loom_core::run::{RawStreamStore, RunEvent, RunId, StopCause, StreamKind};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -13,13 +14,15 @@ use tokio_util::sync::CancellationToken;
 use crate::chunks::ChunkWriter;
 use crate::config::{RunConfig, RunSpec, SpecError};
 use crate::deadline::sleep_until_some;
+use crate::fault_of;
+use crate::git_auth::GitAuth;
 use crate::kit::{Kit, KitError};
 use crate::launcher::{LaunchContext, LaunchError, Launcher, Session};
 use crate::prices::PriceBook;
 use crate::pump;
 use crate::usage::UsageLedger;
 
-use super::{PreludeLimits, Runner};
+use super::{Ended, PreludeLimits, Runner};
 use crate::workspace::{Workspace, WorkspaceError};
 
 /// Parsed stdout events buffered between the stdout pump and the read loop.
@@ -27,7 +30,8 @@ const LINE_BUFFER: usize = 256;
 /// Longest part of a failed update's output kept in its event.
 const UPDATE_MESSAGE_CHARS: usize = 500;
 
-/// A step of the run failed; the run ends as `Failed` and the error is logged.
+/// A step of the run failed; the run ends as Loom's fault ([`StepError::fault`]) and the error is
+/// logged.
 #[derive(Debug, Error)]
 pub(super) enum StepError {
     /// The spec cannot be run.
@@ -42,6 +46,20 @@ pub(super) enum StepError {
     /// The launcher or a command failed.
     #[error(transparent)]
     Launch(#[from] LaunchError),
+}
+
+impl StepError {
+    /// The fault this error is, with its place told from the typed error (spec P05 §11.2).
+    pub(super) fn fault(&self, spec: &RunSpec) -> Fault {
+        match self {
+            Self::Spec(error) => fault_of::spec(error),
+            Self::Workspace(error) => {
+                fault_of::workspace(error, &spec.repo_slug, spec.component.as_deref())
+            }
+            Self::Kit(error) => fault_of::kit(error, &spec.kit_slug),
+            Self::Launch(error) => fault_of::launch(error),
+        }
+    }
 }
 
 /// Everything one run owns. The steps fill it as they go, so the end path can clean up after
@@ -59,6 +77,9 @@ pub(super) struct Run<L, S: RawStreamStore> {
     /// stop or a half-made start to abort.
     pub(super) launching: bool,
     limits: PreludeLimits,
+    /// How to sign in to the run's repository, and to the kit's.
+    repo_auth: GitAuth,
+    kit_auth: GitAuth,
     /// The tasks reading the CLI's stdout and stderr.
     pub(super) pumps: Vec<JoinHandle<()>>,
     /// Stops the pumps when the CLI's output does not end by itself.
@@ -66,6 +87,19 @@ pub(super) struct Run<L, S: RawStreamStore> {
     pub(super) ledger: UsageLedger,
     /// The `total_cost_usd` of the last `result` event.
     pub(super) reported_usd: Option<f64>,
+    /// The last API failure no real assistant message has answered yet (spec P05 §11.6).
+    pub(super) unanswered: Option<Unanswered>,
+    /// Whether a real assistant message has come: the worker has begun to work.
+    pub(super) worked: bool,
+}
+
+/// An API failure of the CLI, as its last event told it.
+#[derive(Debug)]
+pub(super) struct Unanswered {
+    pub(super) status: Option<i64>,
+    pub(super) error: String,
+    /// It is the CLI's result, not a retry.
+    pub(super) last: bool,
 }
 
 impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
@@ -86,22 +120,30 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             session: None,
             launching: false,
             limits: runner.limits,
+            repo_auth: runner.repo_auth.clone(),
+            kit_auth: runner.kit_auth.clone(),
             pumps: Vec::new(),
             pump_stop: CancellationToken::new(),
             ledger: UsageLedger::default(),
             reported_usd: None,
+            unanswered: None,
+            worked: false,
         }
     }
 
     /// Runs to the end: the steps until a stop cause, or a cancel; then the end path.
-    pub(super) async fn drive(mut self, cancel: CancellationToken) -> StopCause {
+    pub(super) async fn drive(mut self, cancel: CancellationToken) -> Ended {
         let cause = tokio::select! {
             biased;
             () = cancel.cancelled() => StopCause::Cancelled,
             cause = self.steps() => cause,
         };
-        self.end(&cause).await;
-        cause
+        let stopped = self.end(&cause).await;
+        Ended {
+            cause,
+            stopped,
+            worked: self.worked,
+        }
     }
 
     /// Sends an event to the caller; a caller that stopped listening is not an error. The
@@ -119,16 +161,19 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
             Ok(cause) => cause,
             Err(error) => {
                 tracing::error!(%error, run = %self.id, "a step of the run failed");
-                StopCause::Failed { exit_code: None }
+                StopCause::Loom {
+                    fault: error.fault(&self.spec),
+                    worked: self.worked,
+                }
             }
         }
     }
 
     async fn try_steps(&mut self) -> Result<StopCause, StepError> {
         self.spec.validate(&self.config)?;
-        let workspace = Workspace::prepare(&self.config, self.id, &self.spec).await?;
-        let work = workspace.path().to_owned();
-        let kit = Kit::prepare(&self.config, &self.spec.kit).await?;
+        let workspace =
+            Workspace::prepare(&self.config, self.id, &self.spec, &self.repo_auth).await?;
+        let kit = Kit::prepare(&self.config, &self.spec.kit, &self.kit_auth).await?;
         self.emit(RunEvent::Kit {
             repository: self.spec.kit.repository.clone(),
             version: self.spec.kit.version.clone(),
@@ -137,14 +182,14 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         .await;
         let ctx = LaunchContext {
             run: self.id,
-            workspace: work,
+            workspace,
             kit: kit.path().to_owned(),
             env: self.config.credentials.clone(),
             vars: self.spec.env.clone(),
             mounts: self.spec.mounts.clone(),
         };
         self.launching = true;
-        let mut session = self.launcher.start(&ctx).await?;
+        let mut session = self.launcher.start(ctx).await?;
         let started = Instant::now();
         let image = session.image_id();
         if let Some(extra) = session.take_events() {
@@ -160,7 +205,10 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         let deadline = self.spec.caps.wall_time.map(|cap| started + cap);
         let prelude = tokio::select! {
             prelude = self.prelude() => prelude?,
-            () = sleep_until_some(deadline) => Some(StopCause::Cap(CapKind::WallTime)),
+            () = sleep_until_some(deadline) => Some(self.host_fault(format!(
+                "the CLI did not start in time: the wall-time cap of {:?} ran out in its prelude",
+                self.spec.caps.wall_time.unwrap_or_default()
+            ))),
         };
         if let Some(cause) = prelude {
             return Ok(cause);
@@ -212,18 +260,31 @@ impl<L: Launcher + 'static, S: RawStreamStore + 'static> Run<L, S> {
         let limit = self.limits.version;
         let Ok(version) = timeout(limit, self.collect(&["--version"])).await else {
             tracing::error!(run = %self.id, ?limit, "`claude --version` did not end in time");
-            return Ok(Some(StopCause::Failed { exit_code: None }));
+            return Ok(Some(self.host_fault(format!(
+                "`claude --version` did not end within {limit:?}"
+            ))));
         };
         let version = version?;
         if version.code != Some(0) {
             tracing::error!(run = %self.id, code = ?version.code, "`claude --version` failed");
-            return Ok(Some(StopCause::Failed {
-                exit_code: version.code,
-            }));
+            let code = version
+                .code
+                .map_or_else(|| "no code".to_owned(), |c| c.to_string());
+            return Ok(Some(
+                self.host_fault(format!("`claude --version` exited with {code}")),
+            ));
         }
         let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
         self.emit(RunEvent::CliVersion { version }).await;
         Ok(None)
+    }
+
+    /// The run ends in a fault of the host's, before the CLI has begun to work.
+    fn host_fault(&self, what: String) -> StopCause {
+        StopCause::Loom {
+            fault: Fault::new(Place::Host, what),
+            worked: self.worked,
+        }
     }
 
     async fn collect(&mut self, args: &[&str]) -> Result<crate::launcher::Collected, LaunchError> {

@@ -3,8 +3,8 @@
 use loom_store::StoreError;
 use tokio_util::sync::CancellationToken;
 
-use super::locks::remove_stale_locks;
 use super::{StateSync, SyncError};
+use crate::git_locks::remove_stale_locks;
 
 /// What the loop does with one result of `recv`.
 #[derive(Debug, PartialEq, Eq)]

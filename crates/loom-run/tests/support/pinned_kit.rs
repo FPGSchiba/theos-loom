@@ -11,6 +11,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use loom_run::config::{KitRef, RunConfig};
+use loom_run::git_auth::GitAuth;
 use loom_run::kit::Kit;
 
 /// The pin, as `fixtures/kit.toml` holds it.
@@ -58,7 +59,7 @@ pub fn pinned_kit() -> &'static Kit {
                         .enable_all()
                         .build()
                         .expect("runtime")
-                        .block_on(Kit::prepare(&config, &pin))
+                        .block_on(Kit::prepare(&config, &pin, &GitAuth::ambient()))
                 })
                 .join()
                 .expect("prepare thread")

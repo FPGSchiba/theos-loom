@@ -1,0 +1,9 @@
+format = 1
+
+[component]
+id = "sandbox-review"
+name = "Sandbox with review"
+repo = "@REMOTES@/sandbox/review.git"
+default_branch = "main"
+kit_version = "kit-v1.2.0"
+slicing = "review"

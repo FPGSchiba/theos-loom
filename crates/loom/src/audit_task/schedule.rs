@@ -6,12 +6,10 @@
 //! own: after a restart it compares against git (T6). The clone's branches are no measure:
 //! `loom audit`, `loom contract` and a failed audit fetch them too.
 
-use std::ffi::OsStr;
 use std::time::{Duration, SystemTime};
 
 use loom_core::component::{ComponentStatus, PauseKind};
 use loom_plan::PlanningRepo;
-use loom_run::git;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
@@ -41,7 +39,7 @@ impl AuditTask {
     /// # Errors
     /// [`AuditTaskError`] when the planning repo can't be read, or names no project, at start.
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), AuditTaskError> {
-        let plan = loom_plan::read(&self.plan)?;
+        let plan = self.plan.read().await?;
         self.project(&plan)?;
         let start = self.clock.now();
         let mut nightly = next_at(start, self.config.nightly_at);
@@ -69,7 +67,7 @@ impl AuditTask {
 
     /// The nightly audit: every component of the project.
     async fn audit_all(&self) {
-        let plan = match loom_plan::read(&self.plan) {
+        let plan = match self.plan.read().await {
             Ok(plan) => plan,
             Err(error) => {
                 tracing::error!(%error, "the nightly audit cannot read the planning repo");
@@ -85,7 +83,7 @@ impl AuditTask {
     /// The paused poll: audits each drift-paused component whose default branch has a new head.
     async fn poll_paused(&self) {
         let paused = async {
-            let plan = loom_plan::read(&self.plan)?;
+            let plan = self.plan.read().await?;
             let project = self.project(&plan)?;
             let snapshots = self.components.snapshot(&project).await?;
             Ok::<_, AuditTaskError>((plan, snapshots))
@@ -131,19 +129,12 @@ impl AuditTask {
         let target = resolve(component, Some(plan)).map_err(failed)?;
         let checkout = clone_of(&target, &self.deps).await.map_err(failed)?;
         let branch = default_branch(&target, &checkout).await.map_err(failed)?;
-        let head_ref = format!("refs/heads/{branch}");
-        let args: [&OsStr; 4] = [
-            "ls-remote".as_ref(),
-            "origin".as_ref(),
-            "--".as_ref(),
-            head_ref.as_ref(),
-        ];
-        let listed = git::run_network(Some(checkout.path()), &args, git::FETCH_LIMIT).await?;
-        let Some(remote) = listed.split_whitespace().next() else {
+        let tip = checkout.remote_tip(&branch).await;
+        let Some(remote) = tip.map_err(|e| failed(e.into()))? else {
             return Ok(false);
         };
         for mark in [Mark::Audited, Mark::Unjudged] {
-            if audited::read(&checkout, mark, &branch).await?.as_deref() == Some(remote) {
+            if audited::read(&checkout, mark, &branch).await?.as_ref() == Some(&remote) {
                 return Ok(false);
             }
         }

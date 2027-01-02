@@ -9,6 +9,9 @@ One JSON object per line, as `claude -p --output-format stream-json --verbose` w
 | `auth_failure.jsonl` | **Real recording**, same day and version, with an invalid token. |
 | `rate_limit_rejected.jsonl` | **Synthetic**: a `rate_limit_event` whose status is `rejected`. Not triggerable on demand. |
 | `result_429.jsonl` | **Synthetic**: an error `result` with `api_error_status` 429. Not triggerable on demand. |
+| `outage_529.jsonl` | **Synthetic**: an API outage as the CLI would tell it: two `api_retry` events with status 529, the CLI's own `<synthetic>` assistant message, and an error `result` with `api_error_status` 529. No real outage was recorded; it is built on `auth_failure.jsonl`. |
+| `outage_no_response.jsonl` | **Synthetic**: a real assistant message (from `normal_run.jsonl`), then two `api_retry` events with status `null` (no response), the `<synthetic>` message and an error `result` with `api_error_status` `null`. Built on `auth_failure.jsonl`. |
+| `invalid_request.jsonl` | **Synthetic**: a 400 `invalid_request` error that the CLI does not retry: the `<synthetic>` message and an error `result` with `api_error_status` 400. Built on `auth_failure.jsonl`. |
 
 Recorded from an empty directory with
 `claude -p "Reply with hi." --output-format stream-json --verbose --model haiku --max-turns 1`.

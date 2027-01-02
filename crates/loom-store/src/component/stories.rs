@@ -12,6 +12,7 @@ use time::OffsetDateTime;
 use super::{ComplianceStory, ComponentStore, NewComplianceStory, StoryClose};
 use crate::StoreError;
 use crate::state::{name_of, parse_name};
+use crate::worker_text::text;
 
 const OPEN_CONSTRAINT: &str = "compliance_stories_open_key";
 
@@ -108,7 +109,7 @@ impl ComponentStore {
         .bind(&kind)
         .bind(&story.key)
         .bind(rules)
-        .bind(&story.text)
+        .bind(text(&story.text))
         .fetch_one(&self.pool)
         .await;
         match inserted {

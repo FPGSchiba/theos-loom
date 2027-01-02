@@ -654,3 +654,29 @@ async fn r12_fails_when_no_gpu_test() -> TestResult {
     .await?;
     Ok(())
 }
+
+// Whoever may push may push a tag named `main`: the audit judges the branch.
+// AC: TU-06.1
+#[tokio::test]
+async fn a_tag_named_as_the_branch_is_not_what_is_audited() -> TestResult {
+    let fixture = built(&["r12-wgpu-pass"]).await?;
+    let tag = std::process::Command::new("git")
+        .current_dir(&fixture.path)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+        .args([
+            "commit-tree",
+            "-m",
+            "empty",
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        ])
+        .output()?;
+    let empty = String::from_utf8(tag.stdout)?.trim().to_owned();
+    assert_eq!(empty.len(), 40, "{}", String::from_utf8_lossy(&tag.stderr));
+    let made = std::process::Command::new("git")
+        .current_dir(&fixture.path)
+        .args(["tag", "main", &empty])
+        .status()?;
+    assert!(made.success());
+    // `audit_with` asserts that the branch's head was judged.
+    audit(&fixture).await.map(drop)
+}

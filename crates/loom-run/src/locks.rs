@@ -13,8 +13,9 @@ type LockMap = Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
 
 static LOCKS: LazyLock<LockMap> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Waits for the lock of `path` and holds it until the guard is dropped.
-pub(crate) async fn lock(path: &Path) -> OwnedMutexGuard<()> {
+/// Waits for the lock of `path` and holds it until the guard is dropped. Every caller in the
+/// process that names the same path waits for the same lock.
+pub async fn lock(path: &Path) -> OwnedMutexGuard<()> {
     let mutex = {
         let mut map = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(map.entry(path.to_owned()).or_default())

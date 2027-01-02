@@ -12,12 +12,14 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+use loom_core::fault::Fault;
 use loom_core::run::{RunEvent, RunId};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::mpsc;
 
 use crate::config::Mount;
+use crate::worker_clone::UnstartedClone;
 
 pub use local::LocalLauncher;
 #[cfg(target_os = "linux")]
@@ -54,18 +56,25 @@ pub enum LaunchError {
     /// The session was stopped; it runs nothing more.
     #[error("the session is stopped")]
     Stopped,
+    /// A fault the caller of the launcher has already placed (the preparation of a run, which
+    /// wraps the real launcher); the runner passes it on unchanged (spec P05 §11.6).
+    #[error("{}", .0.what)]
+    Fault(Fault),
     /// Any other failure of the launcher.
     #[error("{0}")]
     Other(String),
 }
 
-/// What a launcher needs to start the session of one run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a launcher needs to start the session of one run. It holds the run's clone, so a
+/// launcher takes it by value: the clone starts with the session.
+#[derive(Debug)]
 pub struct LaunchContext {
     /// The run.
     pub run: RunId,
-    /// The run's clone, the CLI's working directory.
-    pub workspace: PathBuf,
+    /// The run's clone, the CLI's working directory. The launcher starts it
+    /// ([`UnstartedClone::start`]) right before the worker; a wrapping launcher may set it up
+    /// with [`UnstartedClone::git`] before it passes the context on.
+    pub workspace: UnstartedClone,
     /// The kit's checkout.
     pub kit: PathBuf,
     /// Names of environment variables to pass on from Loom's environment; never their values.
@@ -78,15 +87,16 @@ pub struct LaunchContext {
 
 /// Starts sessions.
 pub trait Launcher: Send + Sync {
-    /// Starts the session of one run.
+    /// Starts the session of one run; its clone becomes the worker's ([`UnstartedClone::start`]).
     fn start(
         &self,
-        ctx: &LaunchContext,
+        ctx: LaunchContext,
     ) -> impl Future<Output = Result<Box<dyn Session>, LaunchError>> + Send;
 
-    /// Removes everything this launcher may have created for `run` (containers, networks, ...).
-    /// The runner calls it when a start failed or was cancelled before it returned a session,
-    /// so nothing half-started is left. It must succeed when nothing of `run` exists.
+    /// Removes everything this launcher may have created for `run` (containers, networks, ...), and
+    /// with it whatever carries the run's label. The runner calls it when a start failed or was
+    /// cancelled before it returned a session, so nothing half-started is left; the driver calls it
+    /// again for a run that did not stop. It must succeed when nothing of `run` exists.
     fn abort(&self, run: RunId) -> impl Future<Output = Result<(), LaunchError>> + Send;
 }
 

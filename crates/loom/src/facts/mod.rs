@@ -1,0 +1,187 @@
+//! Gathers what the reconciler decides from (spec P05 R-c): the poll of the planning repo, the
+//! states, runs, pull requests, verdicts and component status in PostgreSQL, as one
+//! [`Facts`]. Nothing here decides anything; `loom_core::reconcile::next_steps` does.
+//!
+//! One module per group of fields: `subjects` (which items there are), `changes` (`changed` and
+//! `intake`), `gating` (`waits_for`), `runs` and `prs`.
+
+mod changes;
+mod gating;
+mod prs;
+mod runs;
+mod subjects;
+
+use std::collections::{HashMap, HashSet};
+
+use loom_core::component::{ComponentRef, ComponentStatus, RunPurpose};
+use loom_core::reconcile::holds::Places;
+use loom_core::reconcile::{Facts, ItemFacts, SlicingMode};
+use loom_core::run::RunId;
+use loom_core::state::{ItemKind, ItemSnapshot};
+use loom_store::PgPool;
+use loom_store::StoreError;
+use loom_store::component::ComponentStore;
+use loom_store::holds::HoldStore;
+use loom_store::runs::RunStore;
+use loom_store::seen::SeenStore;
+use loom_store::state::StateStore;
+use loom_store::verdicts::VerdictStore;
+use thiserror::Error;
+
+use crate::poll::Poll;
+#[cfg(unix)]
+pub(crate) use runs::outcome_of_ended;
+use subjects::Subject;
+
+/// The stores one pass reads.
+#[derive(Debug, Clone)]
+pub struct Stores {
+    /// Current states and move history (P02).
+    pub state: StateStore,
+    /// Run records and the pull requests of runs.
+    pub runs: RunStore,
+    /// The content hashes seen last.
+    pub seen: SeenStore,
+    /// The decider's verdicts.
+    pub verdicts: VerdictStore,
+    /// Component status (P06).
+    pub components: ComponentStore,
+}
+
+impl Stores {
+    /// Every store on `pool`; the migrations must have run.
+    #[must_use]
+    pub fn new(pool: &PgPool) -> Self {
+        Self {
+            state: StateStore::new(pool.clone()),
+            runs: RunStore::new(pool.clone()),
+            seen: SeenStore::new(pool.clone()),
+            verdicts: VerdictStore::new(pool.clone()),
+            components: ComponentStore::new(pool.clone()),
+        }
+    }
+}
+
+/// What a pass knows from outside the stores.
+#[derive(Debug, Clone, Copy)]
+pub struct GatherInput<'a> {
+    /// What the planning poller found.
+    pub poll: &'a Poll,
+    /// The project.
+    pub project: &'a str,
+    /// The planning repo as `owner/name`: the repo of its slicing PRs.
+    pub planning_repo: &'a str,
+    /// The workflow kit's repository as `owner/name`; `None` when its URL names none.
+    pub kit_repo: Option<&'a str>,
+    /// Loom's holds.
+    pub holds: &'a HoldStore,
+    /// The runs the driver works on now; an open record not in it has lost its run.
+    pub running_here: &'a HashSet<RunId>,
+    /// How many slots are taken: by those runs, and by the steps that start one.
+    pub running: usize,
+    /// The items that had a step in progress before anything else of this pass was read.
+    pub in_flight: &'a HashSet<(ItemKind, String)>,
+    /// How many runs may run at once (R-d).
+    pub max_runs: usize,
+    /// The time of the pass by the database's clock, as Unix seconds.
+    pub now: i64,
+}
+
+/// A pass whose facts could not be gathered.
+#[derive(Debug, Error)]
+pub enum FactsError {
+    /// A store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// What every field group reads from.
+struct Cx<'a> {
+    stores: &'a Stores,
+    input: &'a GatherInput<'a>,
+    /// Current states by kind and key.
+    states: HashMap<(ItemKind, String), ItemSnapshot>,
+    /// The status of each component that has an item.
+    components: HashMap<String, ComponentStatus>,
+}
+
+/// Builds the [`Facts`] of one pass.
+///
+/// Items that the poll left out (a file that doesn't parse, `loom plan check` errors) are not in
+/// the facts, and neither are their states: nothing moves an item whose planning file is broken.
+///
+/// # Errors
+/// [`FactsError`] when a store fails.
+pub async fn gather(stores: &Stores, input: &GatherInput<'_>) -> Result<Facts, FactsError> {
+    let states: HashMap<(ItemKind, String), ItemSnapshot> = stores
+        .state
+        .snapshot(input.project)
+        .await?
+        .into_iter()
+        .map(|snap| ((snap.item.kind, snap.item.key.clone()), snap))
+        .collect();
+    let subjects = subjects::of(input, &states);
+    let mut components = HashMap::new();
+    for subject in &subjects {
+        let name = &subject.item.component;
+        if !components.contains_key(name) {
+            let reference = ComponentRef {
+                project: input.project.to_owned(),
+                component: name.clone(),
+            };
+            components.insert(name.clone(), stores.components.status(&reference).await?);
+        }
+    }
+    let cx = Cx {
+        stores,
+        input,
+        states,
+        components,
+    };
+    let mut items = Vec::with_capacity(subjects.len());
+    for subject in &subjects {
+        items.push(item_facts(&cx, subject).await?);
+    }
+    Ok(Facts {
+        items,
+        running: input.running,
+        max_runs: input.max_runs,
+        now: input.now,
+        holds: input.holds.current().await?,
+        places: Places {
+            planning_repo: input.planning_repo.to_owned(),
+            kit_repo: input.kit_repo.map(str::to_owned),
+        },
+    })
+}
+
+async fn item_facts(cx: &Cx<'_>, subject: &Subject<'_>) -> Result<ItemFacts, FactsError> {
+    let status = subject.status(cx);
+    Ok(ItemFacts {
+        item: subject.item.clone(),
+        status,
+        in_flight: cx
+            .input
+            .in_flight
+            .contains(&(subject.item.kind, subject.item.key.clone())),
+        mark: subject.mark,
+        changed: changes::changed(cx, subject).await?,
+        waits_for: gating::waits_for(cx, subject),
+        purpose: if subject.planned.is_some_and(|p| p.compliance) {
+            RunPurpose::Compliance
+        } else {
+            RunPurpose::Other
+        },
+        component: cx
+            .components
+            .get(&subject.item.component)
+            .cloned()
+            .unwrap_or(ComponentStatus::Active),
+        repository: cx.input.poll.repository(&subject.item.component),
+        slicing: subject.planned.map_or(SlicingMode::Auto, |p| p.slicing),
+        stories_left_out: subject.planned.is_some_and(|p| p.stories_left_out),
+        intake: changes::intake(cx, subject, status).await?,
+        runs: runs::of(cx, &subject.item).await?,
+        pr: prs::of(cx, &subject.item).await?,
+    })
+}
