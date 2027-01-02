@@ -9,12 +9,15 @@
 //! as the reason. The lease-guarded push runs in
 //! Loom's inspection repository of the repository, like every push Loom makes.
 
+use std::sync::Arc;
+
 use loom_core::kit::Role;
 use loom_core::run::RunId;
 use loom_core::state::ItemRef;
 use loom_store::runs::RunRow;
 
 use super::{StepDeps, StepError, leftovers, start, story_branch};
+use crate::driver::RunWatch;
 use crate::verdict::Report;
 
 /// Cleans up after run `failed` and starts the role's next attempt.
@@ -27,6 +30,7 @@ pub(super) async fn run(
     item: &ItemRef,
     role: Role,
     failed: RunId,
+    watch: &Arc<dyn RunWatch>,
 ) -> Result<(), StepError> {
     let row = deps.record(failed).await?;
     let clean = match role {
@@ -41,6 +45,7 @@ pub(super) async fn run(
             role,
             row.attempt.saturating_add(1),
             Some(failed),
+            watch,
         )
         .await?;
     }

@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 
 pub use prs::{PrRow, PrState};
-pub use record::{NewRun, RateLimit, RunEnd, RunRow};
+pub use record::{NewRun, RunEnd, RunRow};
 
 /// The repository a run works in, as it was when the run started. What follows its end (spec P05
 /// §11.4) finds the run's data and pushes its work by this, whatever the configuration says by then.

@@ -578,83 +578,40 @@ async fn prs_of_lists_an_items_pull_requests_by_kind_oldest_run_first() {
     db.drop_db().await.unwrap();
 }
 
+// What an end makes every start wait for is a hold (`tests/holds.rs`); the record only says why the run
+// ended, by the database's clock.
+// AC: TU-05.4
 #[tokio::test]
-async fn the_latest_rate_limit_is_the_last_run_that_ended_on_one() {
+async fn a_rate_limit_and_a_failed_sign_in_are_stored_as_why_their_runs_ended() {
     let db = TestDb::create().await.unwrap();
     let store = RunStore::new(db.pool().clone());
-    assert_eq!(store.latest_rate_limit().await.unwrap(), None);
-    let end = |stop_cause| RunEnd {
-        stop_cause,
-        verdict: None,
-        cli_version: None,
-        image_id: None,
-        head_commit: None,
-        worked: true,
-    };
-    let first = new_run("ED-1");
-    store.start(&first).await.unwrap();
-    let ended = store
-        .end(
-            first.id,
-            &end(StopCause::RateLimited { resets_at: Some(9) }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    // A later run that ended otherwise does not hide it.
-    let other = new_run("ED-2");
-    store.start(&other).await.unwrap();
-    store
-        .end(other.id, &end(StopCause::Completed))
-        .await
-        .unwrap();
-    let limit = store.latest_rate_limit().await.unwrap().unwrap();
-    assert_eq!((limit.ended_at, limit.resets_at), (ended, Some(9)));
-    let second = new_run("ED-3");
-    store.start(&second).await.unwrap();
-    store
-        .end(second.id, &end(StopCause::RateLimited { resets_at: None }))
-        .await
-        .unwrap();
-    let limit = store.latest_rate_limit().await.unwrap().unwrap();
-    assert_eq!(limit.resets_at, None);
-    db.drop_db().await.unwrap();
-}
-
-#[tokio::test]
-async fn auth_failed_since_sees_only_runs_that_ended_so_after_the_time() {
-    let db = TestDb::create().await.unwrap();
-    let store = RunStore::new(db.pool().clone());
-    let run = new_run("ED-1");
-    store.start(&run).await.unwrap();
-    let end = |stop_cause| RunEnd {
-        stop_cause,
-        verdict: None,
-        cli_version: None,
-        image_id: None,
-        head_commit: None,
-        worked: true,
-    };
-    assert!(!store.auth_failed_since(at(0)).await.unwrap());
-    store
-        .end(run.id, &end(StopCause::RateLimited { resets_at: None }))
-        .await
-        .unwrap();
-    assert!(!store.auth_failed_since(at(0)).await.unwrap());
-    let ended = store
-        .end(run.id, &end(StopCause::AuthFailed))
-        .await
-        .unwrap()
-        .unwrap();
-    let second = Duration::seconds(1);
-    assert!(store.auth_failed_since(ended - second).await.unwrap());
-    assert!(!store.auth_failed_since(ended + second).await.unwrap());
-    // The end time is the database's, not the caller's.
-    let (now,): (OffsetDateTime,) = sqlx::query_as("select now()")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-    assert!(ended <= now);
+    for (key, stop_cause) in [
+        ("ED-1", StopCause::RateLimited { resets_at: Some(9) }),
+        ("ED-2", StopCause::RateLimited { resets_at: None }),
+        ("ED-3", StopCause::AuthFailed),
+    ] {
+        let run = new_run(key);
+        let started = store.start(&run).await.unwrap();
+        let end = RunEnd {
+            stop_cause: stop_cause.clone(),
+            verdict: None,
+            cli_version: None,
+            image_id: None,
+            head_commit: None,
+            worked: true,
+        };
+        let ended = store.end(run.id, &end).await.unwrap().unwrap();
+        let (now,): (OffsetDateTime,) = sqlx::query_as("select now()")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert!(started <= ended && ended <= now);
+        let row = store.get(run.id).await.unwrap().unwrap();
+        assert_eq!(
+            (row.stop_cause, row.ended_at),
+            (Some(stop_cause), Some(ended))
+        );
+    }
     db.drop_db().await.unwrap();
 }
 

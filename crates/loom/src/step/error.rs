@@ -1,5 +1,5 @@
 //! What can stop a step. A step that returns an error has moved nothing that the next pass cannot
-//! find again, and has counted no run (plan Review Focus 5): the next pass asks for it again.
+//! find again, and has counted no run (plan Review Focus 5). Where the fault is, [`super::fault`] tells.
 
 use loom_core::decider::DeciderError;
 use loom_run::git::GitError;
@@ -39,6 +39,9 @@ pub enum StepError {
     /// The planning repo could not be read or keyed.
     #[error("planning repo: {0}")]
     Plan(String),
+    /// A repository URL that git would read as an option.
+    #[error("invalid repository url {0:?}")]
+    BadUrl(String),
     /// A file operation failed.
     #[error("{what}: {source}")]
     Io {

@@ -3,11 +3,10 @@
 //! [`Facts`]. Nothing here decides anything; `loom_core::reconcile::next_steps` does.
 //!
 //! One module per group of fields: `subjects` (which items there are), `changes` (`changed` and
-//! `intake`), `gating` (`waits_for`), `holds`, `runs` and `prs`.
+//! `intake`), `gating` (`waits_for`), `runs` and `prs`.
 
 mod changes;
 mod gating;
-mod holds;
 mod prs;
 mod runs;
 mod subjects;
@@ -28,7 +27,6 @@ use loom_store::seen::SeenStore;
 use loom_store::state::StateStore;
 use loom_store::verdicts::VerdictStore;
 use thiserror::Error;
-use time::OffsetDateTime;
 
 use crate::poll::Poll;
 #[cfg(unix)]
@@ -77,19 +75,14 @@ pub struct GatherInput<'a> {
     pub kit_repo: Option<&'a str>,
     /// Loom's holds.
     pub holds: &'a HoldStore,
-    /// The runs that run in this server now; an open record not in it was left by a restart.
+    /// The runs the driver works on now; an open record not in it has lost its run.
     pub running_here: &'a HashSet<RunId>,
     /// The items that had a step in progress before anything else of this pass was read.
     pub in_flight: &'a HashSet<(ItemKind, String)>,
-    /// When this server started: an `AuthFailed` run since then stops all runs (R-e).
-    pub server_started: OffsetDateTime,
     /// How many runs may run at once (R-d).
     pub max_runs: usize,
     /// The time of the pass by the database's clock, as Unix seconds.
     pub now: i64,
-    /// How often the reconciler polls: a rate limit without a known reset holds runs back this
-    /// long after the run that hit it ended (R-e).
-    pub poll_interval: std::time::Duration,
 }
 
 /// A pass whose facts could not be gathered.
@@ -149,10 +142,10 @@ pub async fn gather(stores: &Stores, input: &GatherInput<'_>) -> Result<Facts, F
     }
     Ok(Facts {
         items,
-        running: runs::running(&cx).await?,
+        running: input.running_here.len(),
         max_runs: input.max_runs,
         now: input.now,
-        holds: holds::current(stores, input).await?,
+        holds: input.holds.current().await?,
         places: Places {
             planning_repo: input.planning_repo.to_owned(),
             kit_repo: input.kit_repo.map(str::to_owned),

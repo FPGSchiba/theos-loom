@@ -147,6 +147,10 @@ fn failed<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DeciderError>> {
 }
 
 impl Decider for Failing {
+    fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn answer<'a>(
         &'a self,
         _: &'a AskDecider,
@@ -195,6 +199,10 @@ struct Recording {
 }
 
 impl Decider for Recording {
+    fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn answer<'a>(
         &'a self,
         _: &'a AskDecider,

@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use loom::driver::RunCapturer;
 use loom::facts::Stores;
@@ -17,9 +18,11 @@ use loom::step::{
     ComponentRepo, ComponentRepos, Identity, Remote, RoleCaps, StepDeps, StepError, StepSettings,
 };
 use loom_core::decider::{BoxFuture, Decider};
+use loom_core::reconcile::holds::Hold;
 use loom_core::run::RunId;
 use loom_core::state::{Actor, Cause, EpicState, ItemKind, ItemRef, StoryState, Target};
 use loom_run::capture::CaptureLimits;
+use loom_store::holds::HoldStore;
 use loom_store::state::MoveRequest;
 use serde_json::{Value, json};
 
@@ -277,6 +280,63 @@ impl Loop {
             Target::Epic(EpicState::Slicing),
         ];
         self.seed(&self.epic(), &to).await
+    }
+
+    /// Makes the next `n` `gh pr merge` fail, as GitHub does while a check is missing.
+    pub fn refuse_merges(&self, n: u32) -> Res<()> {
+        fs::write(
+            self.rig.world.file("gh-state.json.fail-merges"),
+            n.to_string(),
+        )?;
+        Ok(())
+    }
+
+    /// GitHub's API is away, or (`false`) there again: every `gh` fails.
+    pub fn github_is_away(&self, away: bool) -> Res<()> {
+        self.marker("gh-state.json.away", away)
+    }
+
+    /// No worker starts on this host, or (`false`) they do again.
+    pub fn launcher_is_down(&self, down: bool) -> Res<()> {
+        self.marker("launcher-down", down)
+    }
+
+    fn marker(&self, name: &str, there: bool) -> Res<()> {
+        let path = self.rig.world.file(name);
+        if there {
+            fs::write(path, "")?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    /// What is held now, oldest first.
+    pub async fn holds(&self) -> Res<Vec<Hold>> {
+        Ok(self.hold_store().current().await?)
+    }
+
+    /// The store of the holds, whose gaps start at a minute.
+    pub fn hold_store(&self) -> HoldStore {
+        HoldStore::new(self.rig.db.pool().clone(), Duration::from_mins(1))
+    }
+
+    /// Lets the gap of every hold pass: each one that waits for a time is due now.
+    pub async fn gaps_pass(&self) -> Res<()> {
+        sqlx::query(
+            "update holds set next_try = 0 where ended_at is null and next_try is not null",
+        )
+        .execute(self.rig.db.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Every hold there was: its place, its kind, how many tries failed and whether it has ended.
+    pub async fn hold_history(&self) -> Res<Vec<(String, String, i32, bool)>> {
+        let all = sqlx::query_as(
+            "select place, kind, tries, ended_at is not null from holds order by id",
+        );
+        Ok(all.fetch_all(self.rig.db.pool()).await?)
     }
 
     /// The plain state of `item`.

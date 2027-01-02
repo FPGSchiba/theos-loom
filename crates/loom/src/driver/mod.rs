@@ -4,7 +4,9 @@
 //! run's files (planning copy, brief, socket, `commit-msg` hook) are made right after the runner made
 //! the run's id and clone, by the launcher wrapper in `prepare`; the run's record is written there
 //! too. Events go into `run_events` while the run goes on (`events`). When it ends the driver stores
-//! its end and stop cause and removes the socket and the planning copy. A run that needs nothing more
+//! its end and stop cause (`ending`) and removes the socket and the planning copy. Until then the run is
+//! in the set of runs this process works on (`running`), and whoever follows it (`follow`) is told how far
+//! it has come. A run that needs nothing more
 //! (its worker failed it, or Loom ended a refiner or slicer) is closed there, and its clone goes.
 //!
 //! [`Driver::settle`] (`settle`) does what is missing between the end and the verdict: it captures the
@@ -21,11 +23,14 @@
 //! Unix only: the decider's socket is a Unix socket.
 
 mod capture;
+mod ending;
 mod events;
-mod faults;
+pub(crate) mod faults;
+mod follow;
 mod judge;
 mod plan_copy;
 mod prepare;
+mod running;
 mod settle;
 mod spec;
 
@@ -62,8 +67,10 @@ use crate::step::Remote;
 use crate::verdict::BranchPrs;
 use events::Recorded;
 use prepare::{PrepLauncher, PrepareError, Shared, State};
+use running::Running;
 
 pub use capture::{Captured, Capturing, RunCapturer};
+pub use follow::{Reached, RunWatch, Unwatched};
 pub use settle::Settled;
 pub use spec::{ENV_LOG, ENV_SOCKET, Placement, Settings};
 
@@ -189,6 +196,8 @@ pub struct Driver<L, S> {
     /// folders, until a settle or a discard has stopped it. Another process needs no such list, as a
     /// server's start removes every container.
     unstopped: Mutex<HashSet<RunId>>,
+    /// The runs this process works on.
+    running: Running,
     /// Cancelled when the server stops: every run ends with it.
     stopping: CancellationToken,
 }
@@ -222,6 +231,7 @@ where
             capturing,
             auth: RepoAuth::ambient(),
             unstopped: Mutex::default(),
+            running: Running::default(),
             stopping: CancellationToken::new(),
         }
     }
@@ -254,8 +264,9 @@ where
     /// data is removed.
     ///
     /// # Errors
-    /// [`DriverError`] when the run cannot start or be prepared: then nothing of it is left. When its
-    /// end cannot be stored, its record stays open and its data stays, for whoever ends it.
+    /// [`DriverError`] when the run cannot start or be prepared: then nothing of it is left. Storing its
+    /// end is tried again until it works. Only a stop of the driver ends that: the record then stays
+    /// open and the run's data stays, for whoever ends it.
     pub async fn run(&self, plan: RunPlan) -> Result<RunResult, DriverError> {
         self.run_with(plan, None).await
     }
@@ -269,6 +280,19 @@ where
         plan: RunPlan,
         started: Option<StartHook>,
     ) -> Result<RunResult, DriverError> {
+        self.run_watched(plan, started, Arc::new(Unwatched)).await
+    }
+
+    /// Like [`Driver::run_with`], and tells `watch` how the run goes.
+    ///
+    /// # Errors
+    /// As [`Driver::run_with`].
+    pub async fn run_watched(
+        &self,
+        plan: RunPlan,
+        started: Option<StartHook>,
+        watch: Arc<dyn RunWatch>,
+    ) -> Result<RunResult, DriverError> {
         let (recorded, watching) = watch::channel(Recorded::Pending);
         let spec = spec::run_spec(&plan, &self.settings);
         let shared = Arc::new(Shared {
@@ -281,6 +305,8 @@ where
             state: Mutex::new(State::default()),
             started: Mutex::new(started),
             kit_auth: self.auth.components.clone(),
+            running: self.running.clone(),
+            watch: Arc::clone(&watch),
         });
         let repo_auth = self.auth.of(shared.plan.role).clone();
         // The runner removes the run directory when the run ends, before a capture could read the
@@ -296,8 +322,12 @@ where
             .with_git_auth(repo_auth, self.auth.components.clone());
         let (handle, rx) = runner.start(spec)?;
         let run = handle.id;
-        let stored = tokio::spawn(events::store(self.runs.clone(), run, rx, watching));
+        let works_here = self.running.leaving(run);
+        let events = events::store(self.runs.clone(), run, rx, watching, Arc::clone(&watch));
+        let stored = tokio::spawn(events);
         let cancel = handle.canceller();
+        // Should this future be dropped, no worker goes on without it.
+        let _stop = cancel.clone().drop_guard();
         let joined = handle.ended();
         tokio::pin!(joined);
         let Ended {
@@ -320,7 +350,20 @@ where
         if !stopped {
             self.note_unstopped(run);
         }
-        let ended = self.store_end(run, &cause, worked, &seen, &state).await;
+        let ended = if state.recorded {
+            let end = RunEnd {
+                stop_cause: cause.clone(),
+                verdict: None,
+                cli_version: seen.cli_version,
+                image_id: seen.image_id,
+                head_commit: None,
+                worked,
+            };
+            self.store_end(run, &end, watch.as_ref()).await
+        } else {
+            Err(unprepared(&state, &cause))
+        };
+        drop(works_here);
         let recorded = state.recorded;
         cleanup(state).await;
         if !recorded {
@@ -334,36 +377,6 @@ where
         ended?;
         self.close_if_over(run).await?;
         Ok(RunResult { run, cause })
-    }
-
-    /// Stores the end of the run; the error of a run that was never recorded.
-    async fn store_end(
-        &self,
-        run: RunId,
-        cause: &StopCause,
-        worked: bool,
-        seen: &events::Seen,
-        state: &State,
-    ) -> Result<(), DriverError> {
-        if !state.recorded {
-            return Err(match &state.error {
-                Some(PrepareError::Fault(fault)) => DriverError::Prepare(fault.clone()),
-                Some(PrepareError::Record(why)) => DriverError::Record(why.clone()),
-                None => never_recorded(cause),
-            });
-        }
-        let end = RunEnd {
-            stop_cause: cause.clone(),
-            verdict: None,
-            cli_version: seen.cli_version.clone(),
-            image_id: seen.image_id.clone(),
-            head_commit: None,
-            worked,
-        };
-        match self.runs.end(run, &end).await? {
-            Some(_) => Ok(()),
-            None => Err(StoreError::NoSuchRun { run }.into()),
-        }
     }
 
     /// Closes a run that has just ended when nothing of it is to be settled (spec P05 §11.4): the
@@ -383,6 +396,12 @@ where
             }
             other => other,
         }
+    }
+
+    /// The runs this process works on: from before their record is written until their end is stored.
+    /// Whoever compares them with the open records reads the records first.
+    pub fn running(&self) -> HashSet<RunId> {
+        self.running.now()
     }
 
     /// Cancels every run that runs or starts in this driver from now on: the server stops, and no
@@ -470,6 +489,15 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&run)
+    }
+}
+
+/// Why the run that left `state` was never recorded; it ended with `cause`.
+fn unprepared(state: &State, cause: &StopCause) -> DriverError {
+    match &state.error {
+        Some(PrepareError::Fault(fault)) => DriverError::Prepare(fault.clone()),
+        Some(PrepareError::Record(why)) => DriverError::Record(why.clone()),
+        None => never_recorded(cause),
     }
 }
 

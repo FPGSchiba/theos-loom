@@ -80,6 +80,10 @@ pub enum GithubError {
 /// How long one `gh` call may take: a few requests of its own to GitHub, none of them big.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// How long the question whether a repository answers may take. It is asked after a failure, which may
+/// have waited long already.
+const QUESTION_LIMIT: Duration = Duration::from_secs(20);
+
 type EnvSource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// The `gh` CLI with a token.
@@ -162,6 +166,14 @@ impl Gh {
     ) -> Self {
         self.source = Arc::new(source);
         self
+    }
+
+    /// Whether GitHub answers about `repo` (`owner/name`) now: `gh api repos/<repo>`, under a time limit
+    /// of its own.
+    pub async fn reachable(&self, repo: &str) -> bool {
+        let asking = self.clone().with_limit(self.limit.min(QUESTION_LIMIT));
+        let path = format!("repos/{repo}");
+        asking.run(&["api", &path, "--silent"]).await.is_ok()
     }
 
     /// Opens a pull request of `repo` (`owner/name`) from the branch `head` into `base`; returns

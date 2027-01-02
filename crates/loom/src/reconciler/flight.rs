@@ -3,8 +3,9 @@
 //! passes from doing the work twice (two runs, two pushes) in the first place.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use loom_core::run::RunId;
 use loom_core::state::{ItemKind, ItemRef};
 use tokio::sync::Notify;
 
@@ -15,22 +16,23 @@ fn key_of(item: &ItemRef) -> Key {
     (item.kind, item.key.clone())
 }
 
+/// Whether a step takes a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    /// It starts no run, or the end of its run is stored.
+    Nothing,
+    /// It starts a run that is not known yet.
+    ASlot,
+    /// Its run has begun.
+    TheSlotOf(RunId),
+}
+
 /// The items that have a step in progress.
 #[derive(Debug, Default)]
 pub(super) struct Flights {
-    /// Each item in flight, and whether its step starts a run.
-    items: Mutex<HashMap<Key, bool>>,
+    items: Mutex<HashMap<Key, Takes>>,
     /// Notified whenever an item leaves.
     left: Notify,
-}
-
-/// The items in flight at one moment.
-#[derive(Debug)]
-pub(super) struct InFlight {
-    /// Every one of them.
-    pub(super) items: HashSet<Key>,
-    /// Those whose step opens a run record.
-    pub(super) starting: HashSet<Key>,
 }
 
 /// Holds an item in flight; dropping it lets the item have another step.
@@ -40,33 +42,53 @@ pub(super) struct Flight {
     key: Key,
 }
 
+/// The slot of a step in flight, for whoever follows its run.
+#[derive(Debug)]
+pub(super) struct Slot {
+    flights: Arc<Flights>,
+    key: Key,
+}
+
 impl Flights {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Key, Takes>> {
+        self.items.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Puts `item` in flight; `None` when it already is. `starts_run` marks a step that will
-    /// open a run record, which the pass counts against `max_runs` until the record exists.
+    /// start a run, which takes a slot until the run's end is stored.
     pub(super) fn enter(self: &Arc<Self>, item: &ItemRef, starts_run: bool) -> Option<Flight> {
         let key = key_of(item);
-        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut items = self.lock();
         if items.contains_key(&key) {
             return None;
         }
-        items.insert(key.clone(), starts_run);
+        let takes = if starts_run {
+            Takes::ASlot
+        } else {
+            Takes::Nothing
+        };
+        items.insert(key.clone(), takes);
         Some(Flight {
             flights: Arc::clone(self),
             key,
         })
     }
 
-    /// The items in flight now, and those of them whose step opens a run record.
-    pub(super) fn now(&self) -> InFlight {
-        let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        InFlight {
-            items: items.keys().cloned().collect(),
-            starting: items
-                .iter()
-                .filter(|(_, starts)| **starts)
-                .map(|(key, _)| key.clone())
-                .collect(),
-        }
+    /// The items in flight now.
+    pub(super) fn items(&self) -> HashSet<Key> {
+        self.lock().keys().cloned().collect()
+    }
+
+    /// The steps in flight that take a slot, each with its run once that has begun.
+    pub(super) fn starting(&self) -> Vec<Option<RunId>> {
+        self.lock()
+            .values()
+            .filter_map(|takes| match takes {
+                Takes::Nothing => None,
+                Takes::ASlot => Some(None),
+                Takes::TheSlotOf(run) => Some(Some(*run)),
+            })
+            .collect()
     }
 
     /// Waits until no item is in flight.
@@ -75,12 +97,7 @@ impl Flights {
             let left = self.left.notified();
             tokio::pin!(left);
             left.as_mut().enable();
-            if self
-                .items
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-            {
+            if self.lock().is_empty() {
                 return;
             }
             left.await;
@@ -88,13 +105,37 @@ impl Flights {
     }
 }
 
+impl Flight {
+    /// The slot of this flight.
+    pub(super) fn slot(&self) -> Slot {
+        Slot {
+            flights: Arc::clone(&self.flights),
+            key: self.key.clone(),
+        }
+    }
+}
+
+impl Slot {
+    fn takes(&self, now: Takes) {
+        if let Some(takes) = self.flights.lock().get_mut(&self.key) {
+            *takes = now;
+        }
+    }
+
+    /// The step's run has begun; the driver tells from now on whether it works.
+    pub(super) fn run_begins(&self, run: RunId) {
+        self.takes(Takes::TheSlotOf(run));
+    }
+
+    /// The end of the step's run is stored. What the step does after that takes no slot.
+    pub(super) fn run_ended(&self) {
+        self.takes(Takes::Nothing);
+    }
+}
+
 impl Drop for Flight {
     fn drop(&mut self) {
-        self.flights
-            .items
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
+        self.flights.lock().remove(&self.key);
         self.flights.left.notify_waiters();
     }
 }
@@ -121,10 +162,29 @@ mod tests {
         assert!(flights.enter(&item("A-1"), false).is_none());
         let second = flights.enter(&item("A-2"), false);
         assert!(second.is_some());
-        let now = flights.now();
-        assert_eq!((now.items.len(), now.starting.len()), (2, 1));
+        assert_eq!((flights.items().len(), flights.starting().len()), (2, 1));
         drop(first);
         assert!(flights.enter(&item("A-1"), false).is_some());
+    }
+
+    // AC: TU-05.4
+    #[test]
+    fn a_step_takes_a_slot_until_the_end_of_its_run_is_stored() {
+        let flights = Arc::new(Flights::default());
+        let Some(flight) = flights.enter(&item("A-1"), true) else {
+            panic!("the item is free");
+        };
+        let (slot, run) = (flight.slot(), RunId::new());
+        assert_eq!(flights.starting(), [None]);
+        slot.run_begins(run);
+        assert_eq!(flights.starting(), [Some(run)]);
+        slot.run_ended();
+        assert_eq!(flights.starting(), []);
+        assert_eq!(flights.items().len(), 1, "its step goes on");
+        // What is told late finds no flight to change.
+        drop(flight);
+        slot.run_begins(run);
+        assert_eq!(flights.starting(), []);
     }
 
     #[tokio::test]

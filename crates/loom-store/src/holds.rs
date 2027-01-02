@@ -184,6 +184,30 @@ impl HoldStore {
         Ok(())
     }
 
+    /// Ends the open hold of `place` and `kind` after a try that got past the place, when its next try is
+    /// still `next_try`, as it was written when that try began ([`HoldStore::tried`]). One that somebody
+    /// made wait longer since stays. Returns whether it ended.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub async fn end_tried(
+        &self,
+        place: &Place,
+        kind: StepKind,
+        next_try: i64,
+    ) -> Result<bool, StoreError> {
+        let ended = sqlx::query(
+            "update holds set ended_at = extract(epoch from now())::bigint \
+             where place = $1 and kind = $2 and next_try = $3 and ended_at is null",
+        )
+        .bind(place.to_string())
+        .bind(kind.as_str())
+        .bind(next_try)
+        .execute(&self.pool)
+        .await?;
+        Ok(ended.rows_affected() > 0)
+    }
+
     /// The holds that have not ended, oldest first.
     ///
     /// # Errors

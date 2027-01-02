@@ -22,7 +22,7 @@ use loom_store::holds::{HoldStore, NextTry};
 use loom_store::runs::{DeciderCall, NewRun, PrState as Stored, RunEnd, RunInputs, RunRepo};
 use loom_store::state::{MoveRequest, Target};
 use loom_store::testing::TestDb;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 use crate::common::TestError;
 use crate::planning::{ADD, CLEAR, EPIC, Planning, REMOVE, WISHLIST};
@@ -41,7 +41,6 @@ struct Env {
     stores: Stores,
     holds: HoldStore,
     poller: Poller,
-    started: OffsetDateTime,
 }
 
 impl Env {
@@ -61,7 +60,6 @@ impl Env {
             db,
             stores,
             poller,
-            started: OffsetDateTime::now_utc() - Duration::hours(1),
         })
     }
 
@@ -88,10 +86,8 @@ impl Env {
             holds: &self.holds,
             running_here: running,
             in_flight: &HashSet::new(),
-            server_started: self.started,
             max_runs: 1,
             now,
-            poll_interval: std::time::Duration::from_secs(60),
         };
         Ok(gather(&self.stores, &input).await?)
     }
@@ -502,8 +498,8 @@ async fn runs_carry_how_they_ended_oldest_first() -> TestResult {
     assert_eq!(got[0].role, Role::Refiner);
     // One run runs in this server.
     assert_eq!(facts.running, 1);
-    // The rate limit holds the account, not a failed sign-in.
-    assert_eq!(account_tries(&facts), [Some(RESET)]);
+    // The records say why each run ended. What that makes wait is a hold, and none is stored here.
+    assert_eq!(account_tries(&facts), []);
     // Every end is known but the open records'.
     let ended: Vec<bool> = got.iter().map(|r| r.ended_at.is_some()).collect();
     assert_eq!(ended, [true, true, true, true, false, false]);
@@ -536,80 +532,57 @@ async fn a_completed_run_is_unsettled_until_it_is_captured_and_judged() -> TestR
     env.finish().await
 }
 
+// What an end of a run makes wait is its stored hold: the record alone holds nothing back, whenever it
+// ended, and a restart finds the hold where the run left it (spec P05 §11.3).
+// AC: TU-05.4
 #[tokio::test]
-async fn auth_failed_counts_only_when_a_run_ended_so_since_the_server_started() -> TestResult {
-    let mut env = Env::new().await?;
+async fn a_failed_sign_in_holds_every_start_back_by_its_stored_hold_only() -> TestResult {
+    let env = Env::new().await?;
     let target = story("SH-5");
     env.walk(&target, &[StoryState::Queued]).await?;
-    let old = new_run(&target, Role::Refiner, 1);
-    env.stores.runs.start(&old).await?;
-    let old_end = env
-        .stores
-        .runs
-        .end(old.id, &end(StopCause::AuthFailed, None))
-        .await?
-        .ok_or("no run")?;
-    // The server started after that run ended (both times by the database's clock).
-    env.started = old_end + Duration::microseconds(1);
-    assert_eq!(account_tries(&env.facts().await?), []);
-    let recent = new_run(&target, Role::Refiner, 1);
-    env.stores.runs.start(&recent).await?;
-    env.stores
-        .runs
-        .end(recent.id, &end(StopCause::AuthFailed, None))
-        .await?;
+    let run = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&run).await?;
+    let ended = end(StopCause::AuthFailed, None);
+    env.stores.runs.end(run.id, &ended).await?;
     let facts = env.facts().await?;
-    // It waits for a restart.
-    assert_eq!(account_tries(&facts), [None]);
+    assert_eq!(account_tries(&facts), []);
     assert!(matches!(
         item!(&facts, "SH-5").runs.last().map(|r| &r.outcome),
         Some(RunOutcome::NotCounted {
             why: NotCounted::AuthFailed
         })
     ));
+
+    let fault = Fault::new(Place::Claude, "the CLI's sign-in failed");
+    env.holds
+        .hold(&fault, StepKind::Start, NextTry::Restart, 1_000)
+        .await?;
+    // It waits for a restart.
+    assert_eq!(account_tries(&env.facts().await?), [None]);
     env.finish().await
 }
 
+// AC: TU-05.4
 #[tokio::test]
-async fn the_latest_rate_limit_holds_back_every_run_until_it_resets() -> TestResult {
+async fn a_rate_limit_holds_every_start_back_by_its_stored_hold_only() -> TestResult {
     let env = Env::new().await?;
     let target = story("SH-5");
     env.walk(&target, &[StoryState::Queued]).await?;
-    let known = new_run(&target, Role::Refiner, 1);
-    env.stores.runs.start(&known).await?;
-    env.stores
-        .runs
-        .end(
-            known.id,
-            &end(
-                StopCause::RateLimited {
-                    resets_at: Some(RESET),
-                },
-                None,
-            ),
-        )
+    let run = new_run(&target, Role::Refiner, 1);
+    env.stores.runs.start(&run).await?;
+    let limited = StopCause::RateLimited {
+        resets_at: Some(RESET),
+    };
+    env.stores.runs.end(run.id, &end(limited, None)).await?;
+    assert_eq!(account_tries(&env.facts().await?), []);
+
+    let fault = Fault::new(Place::Claude, "the plan's rate limit is reached");
+    env.holds
+        .hold(&fault, StepKind::Start, NextTry::At(RESET), 1_000)
         .await?;
     assert_eq!(account_tries(&env.facts().await?), [Some(RESET)]);
-    // Its reset has come (the pass is at 1000): nothing is held.
-    assert_eq!(account_tries(&env.facts_at(RESET).await?), []);
-    // A later limit without a known reset waits one poll interval after its run ended; so does one
-    // whose reset had passed by then.
-    for resets_at in [None, Some(5_000)] {
-        let unknown = new_run(&target, Role::Refiner, 1);
-        env.stores.runs.start(&unknown).await?;
-        let limited = end(StopCause::RateLimited { resets_at }, None);
-        let ended = env
-            .stores
-            .runs
-            .end(unknown.id, &limited)
-            .await?
-            .ok_or("no run")?;
-        assert_eq!(
-            account_tries(&env.facts().await?),
-            [Some(ended.unix_timestamp() + 60)],
-            "{resets_at:?}"
-        );
-    }
+    // Its reset has come: it is due, and stays until a start got past it.
+    assert_eq!(account_tries(&env.facts_at(RESET).await?), [Some(RESET)]);
     env.finish().await
 }
 

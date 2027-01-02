@@ -283,15 +283,20 @@ pub fn local_capturer() -> LocalCapturer {
 }
 
 /// The launcher of a rig: the local one, whose sessions say that they could not be stopped, or removed
-/// later, while the file `stays` exists, as a container that Podman cannot kill does.
+/// later, while the file `stays` exists, as a container that Podman cannot kill does. While the file `down`
+/// exists it starts none, as Podman without the worker image.
 #[derive(Clone)]
 pub struct RigLauncher {
     inner: LocalLauncher,
     stays: PathBuf,
+    down: PathBuf,
 }
 
 impl Launcher for RigLauncher {
     async fn start(&self, ctx: LaunchContext) -> Result<Box<dyn Session>, LaunchError> {
+        if self.down.exists() {
+            return Err(LaunchError::Other("no such image".to_owned()));
+        }
         let inner = self.inner.start(ctx).await?;
         Ok(Box::new(RigSession {
             inner,
@@ -442,6 +447,7 @@ impl Rig {
         let launcher = RigLauncher {
             inner: launcher,
             stays: world.file("session-stays"),
+            down: world.file("launcher-down"),
         };
         let gh = gh(Gh::new(TOKEN_VAR)
             .with_program(fake_gh)

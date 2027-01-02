@@ -1612,6 +1612,7 @@ dependencies = [
  "loom-plan",
  "loom-run",
  "loom-store",
+ "regex",
  "rmcp",
  "serde",
  "serde_json",

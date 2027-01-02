@@ -28,7 +28,8 @@
 //!   the remote is `<FAKE_GH_REMOTES>/<owner>/<name>.git`; without, the `origin` of the directory
 //!   the command ran in (the worker's own `gh` in its clone).
 //! - When the file `<FAKE_GH_STATE>.fail-views` holds a number `n` > 0, `pr view` counts it down
-//!   and fails, as GitHub does for a while.
+//!   and fails, as GitHub does for a while. `<FAKE_GH_STATE>.fail-merges` does the same for `pr merge`.
+//! - While the file `<FAKE_GH_STATE>.away` exists every command fails, as when GitHub is away.
 //! - `FAKE_GH_HANG=1` makes every command wait for ten minutes, as behind a host that never answers.
 //! - `FAKE_GH_FAIL=1` makes every command exit 1 after printing `fake gh failure` and the value of
 //!   `GH_TOKEN` to stderr (to prove the caller scrubs it).
@@ -52,8 +53,14 @@ fn main() -> ExitCode {
         let token = std::env::var("GH_TOKEN").unwrap_or_default();
         return fail(&format!("fake gh failure {token}"));
     }
-    if args.get(1).is_some_and(|a| a == "view") && views_fail() {
+    if std::env::var("FAKE_GH_STATE").is_ok_and(|s| std::fs::exists(s + ".away").unwrap_or(false)) {
+        return fail("error connecting to api.github.com");
+    }
+    if args.get(1).is_some_and(|a| a == "view") && one_fails("fail-views") {
         return fail("HTTP 502: Bad Gateway");
+    }
+    if args.get(1).is_some_and(|a| a == "merge") && one_fails("fail-merges") {
+        return fail("Pull request is not mergeable: required check missing");
     }
     if args.get(1).is_some_and(|a| a == "edit") {
         return fail(
@@ -81,12 +88,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether this `pr view` is one of those the test wants to fail; counts it.
-fn views_fail() -> bool {
+/// Whether this command is one of those the test wants to fail, as the file `what` beside the state says;
+/// counts it.
+fn one_fails(what: &str) -> bool {
     let Ok(state) = std::env::var("FAKE_GH_STATE") else {
         return false;
     };
-    let path = format!("{state}.fail-views");
+    let path = format!("{state}.{what}");
     let left: u32 = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| t.trim().parse().ok())

@@ -6,12 +6,14 @@
 //! Passes are driven by hand (`Reconciler::pass`, `idle`) so that nothing here waits for a timer;
 //! only the test of the running loop watches the database until the loop has done its work.
 
+use std::collections::HashSet;
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use loom::driver::{Captured, DriverError, RunPlan, RunResult, Settled, StartHook};
+use loom::driver::{Captured, DriverError, RunPlan, RunResult, RunWatch, Settled, StartHook};
+use loom::poll::Poller;
 use loom::reconciler::{
     PollSource, Reconciler, ReconcilerConfig, ReconcilerError, Sweep, no_sweep, workspace_sweep,
 };
@@ -20,7 +22,7 @@ use loom_core::decider::BoxFuture;
 use loom_core::kit::{BRIEF_FORMAT, Brief, PLAN_ROOT, Role};
 use loom_core::reconcile::Step;
 use loom_core::run::{RunId, StopCause};
-use loom_core::state::{Cause, EpicState, ItemRef, StoryState, Target};
+use loom_core::state::{EpicState, ItemRef, StoryState, Target};
 use loom_run::config::RunConfig;
 use loom_store::runs::{NewRun, RunEnd, RunInputs, RunRepo, RunRow};
 use tokio::sync::{Notify, Semaphore};
@@ -31,20 +33,26 @@ use crate::loop_world::Loop;
 use crate::world::{Res, STORY};
 
 /// A run driver that holds every run at its start until the test lets it go.
-struct Gate {
+pub struct Gate {
     inner: Arc<dyn RunDriver>,
     calls: AtomicUsize,
-    entered: Notify,
-    release: Semaphore,
+    pub entered: Notify,
+    pub release: Semaphore,
+    /// From now on no run can be closed, and trying takes for ever.
+    pub discards_hang: AtomicBool,
+    /// Told when a run is to be closed while that hangs.
+    pub discarding: Notify,
 }
 
 impl Gate {
-    fn over(inner: Arc<dyn RunDriver>) -> Arc<Self> {
+    pub fn over(inner: Arc<dyn RunDriver>) -> Arc<Self> {
         Arc::new(Self {
             inner,
             calls: AtomicUsize::new(0),
             entered: Notify::new(),
             release: Semaphore::new(0),
+            discards_hang: AtomicBool::new(false),
+            discarding: Notify::new(),
         })
     }
 
@@ -58,6 +66,7 @@ impl RunDriver for Gate {
         &self,
         plan: RunPlan,
         started: Option<StartHook>,
+        watch: Arc<dyn RunWatch>,
     ) -> BoxFuture<'_, Result<RunResult, DriverError>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -65,7 +74,7 @@ impl RunDriver for Gate {
             if let Ok(permit) = self.release.acquire().await {
                 permit.forget();
             }
-            self.inner.run(plan, started).await
+            self.inner.run(plan, started, watch).await
         })
     }
 
@@ -88,7 +97,15 @@ impl RunDriver for Gate {
     }
 
     fn discard<'a>(&'a self, row: &'a RunRow) -> BoxFuture<'a, Result<(), DriverError>> {
+        if self.discards_hang.load(Ordering::SeqCst) {
+            self.discarding.notify_one();
+            return Box::pin(std::future::pending());
+        }
         self.inner.discard(row)
+    }
+
+    fn running(&self) -> HashSet<RunId> {
+        self.inner.running()
     }
 
     /// A held run goes on into the driver, which cancels it.
@@ -99,24 +116,17 @@ impl RunDriver for Gate {
 }
 
 /// The loop's configuration: the timer never fires within a test.
-fn config(shutdown_grace: Duration) -> ReconcilerConfig {
+pub fn config(shutdown_grace: Duration) -> ReconcilerConfig {
     ReconcilerConfig {
         poll_interval: Duration::from_secs(3600),
         max_runs: 4,
         shutdown_grace,
-        finish_patience: Duration::from_hours(1),
     }
 }
 
-pub async fn reconciler(l: &Loop, deps: StepDeps, sweep: Sweep) -> Res<Arc<Reconciler>> {
-    let rec = Reconciler::new(
-        deps,
-        l.rig.db.pool(),
-        config(Duration::from_secs(120)),
-        sweep,
-    )
-    .await?;
-    Ok(Arc::new(rec))
+pub fn reconciler(l: &Loop, deps: StepDeps, sweep: Sweep) -> Arc<Reconciler> {
+    let config = config(Duration::from_secs(120));
+    Arc::new(Reconciler::new(deps, l.rig.db.pool(), config, sweep))
 }
 
 /// Whether `steps` start a run of the story with `role` and `attempt`.
@@ -135,7 +145,7 @@ fn run_starts(steps: &[Step]) -> usize {
         .count()
 }
 
-fn new_run(item: &ItemRef, role: Role, attempt: u8) -> NewRun {
+pub fn new_run(item: &ItemRef, role: Role, attempt: u8) -> NewRun {
     let id = RunId::new();
     NewRun {
         id,
@@ -209,7 +219,7 @@ async fn epic_left_alone(l: &Loop) -> Res<()> {
 }
 
 /// Waits until `done` holds; the database is watched, never the clock trusted.
-async fn eventually<F, Fut>(what: &str, mut done: F) -> Res<()>
+pub async fn eventually<F, Fut>(what: &str, mut done: F) -> Res<()>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Res<bool>>,
@@ -227,7 +237,7 @@ where
 async fn a_pass_starts_a_step_and_the_next_pass_on_the_last_poll_finishes_it() -> Res<()> {
     let l = Loop::new().await?;
     l.queued().await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
 
     let first = rec.pass(PollSource::Last).await?;
     rec.idle().await;
@@ -261,7 +271,7 @@ async fn a_pass_starts_a_step_and_the_next_pass_on_the_last_poll_finishes_it() -
 async fn the_running_loop_goes_on_when_a_run_ends_without_waiting_for_the_timer() -> Res<()> {
     let l = Loop::new().await?;
     l.queued().await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
         let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
@@ -297,8 +307,7 @@ async fn two_passes_at_once_start_a_story_s_run_once_and_a_later_pass_waits_for_
             ..l.deps.clone()
         },
         no_sweep(),
-    )
-    .await?;
+    );
 
     // Two triggers at once.
     let (a, b) = tokio::join!(rec.pass(PollSource::Last), rec.pass(PollSource::Fresh));
@@ -316,45 +325,6 @@ async fn two_passes_at_once_start_a_story_s_run_once_and_a_later_pass_waits_for_
     rec.idle().await;
     assert_eq!(l.runs(&l.story()).await?.len(), 1);
     assert_eq!(gate.calls(), 1);
-    l.finish().await
-}
-
-// A finish that fails for a cause that stays must not leave its item working for ever.
-// AC: TU-05.4
-#[tokio::test]
-async fn a_finish_that_keeps_failing_in_the_same_way_blocks_its_item_with_the_cause() -> Res<()> {
-    let l = Loop::new().await?;
-    epic_left_alone(&l).await?;
-    l.seed(&l.story(), &[Target::Story(StoryState::Queued)])
-        .await?;
-    crate::edges::refuse_pushes(&l.rig.world.component)?;
-    let rec = Reconciler::new(
-        l.deps.clone(),
-        l.rig.db.pool(),
-        ReconcilerConfig {
-            finish_patience: Duration::ZERO,
-            ..config(Duration::from_secs(120))
-        },
-        no_sweep(),
-    )
-    .await?;
-
-    // The run, its verdict, the finish that fails, and the finish that fails with the same again.
-    for state in ["refining", "refining", "refining", "blocked"] {
-        rec.pass(PollSource::Fresh).await?;
-        rec.idle().await;
-        assert_eq!(l.state(&l.story()).await?, state);
-    }
-
-    let run = l.last_run(&l.story()).await?;
-    let Cause::Blocked { note, .. } = l.cause(&l.story()).await? else {
-        return Err("not blocked".into());
-    };
-    assert!(
-        note.contains(&run.to_string()) && note.contains("refused"),
-        "{note}"
-    );
-    assert!(l.rig.captured(run).await?.is_none());
     l.finish().await
 }
 
@@ -376,8 +346,7 @@ async fn a_step_in_progress_takes_one_place_and_leaves_the_others_to_other_stori
             ..config(Duration::from_secs(120))
         },
         no_sweep(),
-    )
-    .await?;
+    );
     // The story's run is held at its start, before its record; a second story is queued then.
     rec.pass(PollSource::Fresh).await?;
     gate.entered.notified().await;
@@ -431,7 +400,7 @@ async fn after_a_restart_the_open_run_is_interrupted_and_the_step_starts_again_w
         })
     };
     // A restarted server: a new reconciler over the same database.
-    let rec = reconciler(&l, l.deps.clone(), sweep).await?;
+    let rec = reconciler(&l, l.deps.clone(), sweep);
 
     rec.recover().await?;
 
@@ -475,7 +444,7 @@ async fn a_leftover_that_cannot_be_removed_does_not_stop_the_loop() -> Res<()> {
         "data_dir = '{}'\nimage = 'i'\nproxy_image = 'p'\n",
         data.display()
     ))?;
-    let rec = reconciler(&l, l.deps.clone(), workspace_sweep(config)).await?;
+    let rec = reconciler(&l, l.deps.clone(), workspace_sweep(config));
     rec.recover().await?;
     l.finish().await
 }
@@ -485,7 +454,7 @@ async fn a_sweep_that_fails_stops_the_loop_before_it_closes_anything() -> Res<()
     let l = Loop::new().await?;
     let crashed = crashed_refiner(&l).await?;
     let sweep: Sweep = Box::new(|_| Box::pin(async { Err("podman is gone".to_owned()) }));
-    let rec = reconciler(&l, l.deps.clone(), sweep).await?;
+    let rec = reconciler(&l, l.deps.clone(), sweep);
 
     let ended = rec.run(CancellationToken::new()).await;
 
@@ -515,7 +484,7 @@ async fn a_run_its_item_moved_on_from_is_closed_by_the_next_pass() -> Res<()> {
     let runs = &l.deps.stores.runs;
     let open = new_run(&l.story(), Role::Refiner, 1);
     runs.start(&open).await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
     let back = [EpicState::Blocked, EpicState::Intake].map(Target::Epic);
     l.seed(&l.epic(), &back).await?;
     assert!(l.run_dir(run).exists());
@@ -529,9 +498,9 @@ async fn a_run_its_item_moved_on_from_is_closed_by_the_next_pass() -> Res<()> {
     let inspection = l.deps.driver.inspection("shop/planning").await?;
     let refs = crate::world::git(inspection.path(), &["for-each-ref", "refs/runs/"])?;
     assert_eq!(refs, "");
-    // A run without an end is never touched.
+    // The record nobody works on is ended first (spec P05 §11.7), and then it is over too.
     let row = runs.get(open.id).await?.ok_or("no run")?;
-    assert!(row.ended_at.is_none() && row.closed_at.is_none());
+    assert!(row.interrupted_at.is_some() && row.closed_at.is_some());
     l.finish().await
 }
 
@@ -553,7 +522,7 @@ async fn a_run_that_may_still_go_on_is_stopped_before_it_is_closed() -> Res<()> 
     let run = l.last_run(&l.epic()).await?;
     let back = [EpicState::Blocked, EpicState::Intake].map(Target::Epic);
     l.seed(&l.epic(), &back).await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
 
     for stays in [true, false] {
         if !stays {
@@ -583,7 +552,7 @@ async fn a_failed_run_that_was_not_closed_is_closed_by_the_next_pass() -> Res<()
         .await?;
     let failed = serde_json::json!({"failures": [{"check": "role", "what": "no"}]});
     runs.set_verdict(run, &failed).await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
 
     rec.pass(PollSource::Fresh).await?;
 
@@ -614,7 +583,7 @@ async fn a_start_that_cannot_read_the_records_sweeps_and_closes_nothing() -> Res
             Box::pin(async { Ok(()) })
         })
     };
-    let rec = reconciler(&l, l.deps.clone(), sweep).await?;
+    let rec = reconciler(&l, l.deps.clone(), sweep);
 
     let refused = rec.recover().await;
 
@@ -649,7 +618,7 @@ async fn an_implementer_that_an_outage_ended_starts_again_with_its_attempt() -> 
          "error": "overloaded_error"},
         {"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "away"},
     ], "skip": ["push", "pr"]}))?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
     let first = rec.pass(PollSource::Fresh).await?;
     rec.idle().await;
     assert!(starts(&first, Role::Implementer, 1), "{first:?}");
@@ -765,7 +734,7 @@ async fn a_start_keeps_the_data_of_the_runs_their_items_need_and_closes_every_ot
         "data_dir = '{}'\nimage = 'i'\nproxy_image = 'p'\n",
         l.rig.world.data.display()
     ))?;
-    let rec = reconciler(&l, l.deps.clone(), workspace_sweep(config)).await?;
+    let rec = reconciler(&l, l.deps.clone(), workspace_sweep(config));
 
     // Twice: a start that is cut off is followed by another.
     for _ in 0..2 {
@@ -787,59 +756,19 @@ async fn a_start_keeps_the_data_of_the_runs_their_items_need_and_closes_every_ot
 }
 
 #[tokio::test]
-async fn a_pass_after_an_auth_failed_run_starts_no_run() -> Res<()> {
-    let l = Loop::new().await?;
-    // The story is ready to start, as in the first test.
-    l.queued().await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
-    // A run of another item fails to sign in, during this server's lifetime.
-    let other = ItemRef {
-        key: "SH-9".into(),
-        ..l.story()
-    };
-    let run = new_run(&other, Role::Refiner, 1);
-    l.deps.stores.runs.start(&run).await?;
-    l.deps
-        .stores
-        .runs
-        .end(
-            run.id,
-            &RunEnd {
-                stop_cause: StopCause::AuthFailed,
-                verdict: None,
-                cli_version: None,
-                image_id: None,
-                head_commit: None,
-                worked: false,
-            },
-        )
-        .await?;
-
-    let steps = rec.pass(PollSource::Fresh).await?;
-    rec.idle().await;
-
-    assert_eq!(run_starts(&steps), 0, "{steps:?}");
-    assert_eq!(l.runs(&l.story()).await?.len(), 0, "no run was started");
-    l.finish().await
-}
-
-#[tokio::test]
 async fn a_shutdown_gives_a_step_in_progress_its_grace_and_returns() -> Res<()> {
     let l = Loop::new().await?;
     l.queued().await?;
     let gate = Gate::over(Arc::clone(&l.deps.driver));
-    let rec = Arc::new(
-        Reconciler::new(
-            StepDeps {
-                driver: gate.clone(),
-                ..l.deps.clone()
-            },
-            l.rig.db.pool(),
-            config(Duration::from_millis(100)),
-            no_sweep(),
-        )
-        .await?,
-    );
+    let rec = Arc::new(Reconciler::new(
+        StepDeps {
+            driver: gate.clone(),
+            ..l.deps.clone()
+        },
+        l.rig.db.pool(),
+        config(Duration::from_millis(100)),
+        no_sweep(),
+    ));
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
         let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
@@ -865,15 +794,12 @@ async fn a_shutdown_cancels_a_run_that_outlasts_the_grace_and_it_uses_no_retry()
     l.seed(&l.story(), &[Target::Story(StoryState::Queued)])
         .await?;
     l.rig.script(&serde_json::json!({"hang": true}))?;
-    let rec = Arc::new(
-        Reconciler::new(
-            l.deps.clone(),
-            l.rig.db.pool(),
-            config(Duration::from_millis(100)),
-            no_sweep(),
-        )
-        .await?,
-    );
+    let rec = Arc::new(Reconciler::new(
+        l.deps.clone(),
+        l.rig.db.pool(),
+        config(Duration::from_millis(100)),
+        no_sweep(),
+    ));
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
         let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
@@ -891,6 +817,7 @@ async fn a_shutdown_cancels_a_run_that_outlasts_the_grace_and_it_uses_no_retry()
     let runs = l.runs(&l.story()).await?;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].stop_cause, Some(StopCause::Cancelled));
+    assert_eq!(l.hold_history().await?, [], "a shutdown is no fault");
     l.finish().await
 }
 
@@ -899,7 +826,7 @@ async fn a_trigger_wakes_the_loop_for_a_pass_on_the_last_poll() -> Res<()> {
     let l = Loop::new().await?;
     // The loop never queues the story on its own, so the test's move of it races no step of it.
     epic_left_alone(&l).await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
         let (rec, cancel) = (Arc::clone(&rec), cancel.clone());
@@ -926,10 +853,11 @@ async fn a_trigger_wakes_the_loop_for_a_pass_on_the_last_poll() -> Res<()> {
 }
 
 #[tokio::test]
-async fn a_pass_that_cannot_poll_fails_and_starts_nothing() -> Res<()> {
-    let l = Loop::new().await?;
+async fn a_pass_that_cannot_poll_and_has_no_earlier_poll_fails_and_starts_nothing() -> Res<()> {
+    let mut l = Loop::new().await?;
     l.queued().await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    l.deps.poller = Arc::new(Poller::new(l.deps.poller.config().clone()));
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
     fs::remove_dir_all(&l.rig.world.planning_remote)?;
 
     let failed = rec.pass(PollSource::Fresh).await;
@@ -938,30 +866,34 @@ async fn a_pass_that_cannot_poll_fails_and_starts_nothing() -> Res<()> {
         matches!(failed, Err(ReconcilerError::Poll(_))),
         "{failed:?}"
     );
+    // Until its next try there is nothing to decide from.
+    assert_eq!(rec.pass(PollSource::Fresh).await?, []);
     assert_eq!(l.runs(&l.story()).await?.len(), 0);
     l.finish().await
 }
 
 #[tokio::test]
-async fn a_step_that_fails_is_logged_and_leaves_its_item_free_for_the_next_pass() -> Res<()> {
+async fn a_step_that_fails_leaves_its_item_free_for_the_next_try() -> Res<()> {
     let l = Loop::with(Arc::new(Custom {
         intake_down: true,
         ..Custom::default()
     }))
     .await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
 
     let first = rec.pass(PollSource::Fresh).await?;
     rec.idle().await;
 
-    // The decider is down: the intake step failed and moved nothing, so the next pass asks again.
+    // The decider is down: the intake steps failed and moved nothing, so they are asked for again.
     assert!(
         first.iter().any(|s| matches!(s, Step::IntakeStory { .. })),
         "{first:?}"
     );
+    assert_eq!(rec.pass(PollSource::Last).await?, [], "not before");
+    l.gaps_pass().await?;
     let second = rec.pass(PollSource::Last).await?;
     rec.idle().await;
-    assert_eq!(first, second);
+    assert_eq!(second, first[..1], "one try of the decider");
     l.finish().await
 }
 
@@ -972,7 +904,7 @@ async fn a_record_marked_but_not_ended_by_a_crash_is_finished_and_restarts_the_s
     let crashed = crashed_refiner(&l).await?;
     // The crash came between marking the record and ending it.
     l.deps.stores.runs.interrupt(crashed).await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
 
     rec.recover().await?;
 
@@ -1013,7 +945,7 @@ async fn an_escalated_refiner_ends_blocked_through_the_passes() -> Res<()> {
     }))
     .await?;
     l.queued().await?;
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
 
     let first = rec.pass(PollSource::Fresh).await?;
     rec.idle().await;
@@ -1060,7 +992,7 @@ async fn a_backlog_story_whose_intake_is_refused_ends_blocked_without_a_refiner(
         epic: None,
         ..l.story()
     };
-    let rec = reconciler(&l, l.deps.clone(), no_sweep()).await?;
+    let rec = reconciler(&l, l.deps.clone(), no_sweep());
 
     for _ in 0..4 {
         rec.pass(PollSource::Fresh).await?;

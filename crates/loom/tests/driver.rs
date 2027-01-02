@@ -9,6 +9,7 @@ mod support;
 mod world;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use loom::driver::{DriverError, Settled};
 use loom::inspect::head_ref;
@@ -660,11 +661,12 @@ async fn a_damaged_capture_is_made_again_while_the_clone_is_there() -> Res<()> {
     rig.finish().await
 }
 
-// The database is away when the worker ends: the record stays open, for whoever ends it, and the work
-// is all there.
+// The database is away when the worker ends. The run stays one this process works on for as long as that
+// takes (spec P05 §11.7). When the driver stops before it is over, the record stays open, for whoever
+// ends it, and the work is all there.
 // AC: TU-05.4
 #[tokio::test]
-async fn an_end_that_cannot_be_stored_loses_nothing() -> Res<()> {
+async fn an_end_that_cannot_be_stored_is_tried_again_and_a_stop_loses_nothing() -> Res<()> {
     let rig = Rig::new().await?;
     for sql in [
         "create function no_end() returns trigger language plpgsql as $$ begin \
@@ -675,15 +677,25 @@ async fn an_end_that_cannot_be_stored_loses_nothing() -> Res<()> {
         sqlx::query(sql).execute(rig.db.pool()).await?;
     }
 
-    let error = rig
-        .driver
-        .run(rig.world.plan(Role::Refiner, 1, Vec::new()))
-        .await
-        .expect_err("the end is not stored");
+    let run = rig.driver.run(rig.world.plan(Role::Refiner, 1, Vec::new()));
+    let watching = async {
+        // The worker writes its report when it is done, and then its end is refused again and again.
+        while !rig.world.file("report.json").exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let here = rig.driver.running();
+        rig.driver.stop();
+        here
+    };
+    let (ended, here) = tokio::join!(run, watching);
 
+    let error = ended.expect_err("the end is not stored");
     assert!(matches!(error, DriverError::Store(_)), "{error}");
     let open = rig.runs.open().await?;
     assert_eq!(open.len(), 1);
+    assert!(here.contains(&open[0].id), "its slot is taken");
+    assert_eq!(rig.driver.running().len(), 0);
     assert!(open[0].closed_at.is_none());
     assert!(clone_of(&rig, open[0].id).join(".git").is_dir());
     rig.finish().await
@@ -1325,6 +1337,10 @@ async fn a_run_whose_clone_cannot_be_made_ends_before_it_is_prepared() -> Res<()
 struct Escalating;
 
 impl Decider for Escalating {
+    fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn answer<'a>(
         &'a self,
         _: &'a AskDecider,

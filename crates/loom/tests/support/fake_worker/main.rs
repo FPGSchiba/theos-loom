@@ -103,6 +103,12 @@ fn prompt(args: Vec<String>) -> Result<ExitCode, String> {
     let script = Script::load()?;
     stream::init(&brief.run_id.to_string())?;
     script.hang()?;
+    if !script.first_lines.is_empty() {
+        for line in &script.first_lines {
+            stream::line(line)?;
+        }
+        return Ok(ExitCode::from(1));
+    }
     let mut ctx = Ctx {
         report: Report::new(role, &args, &stdin, &brief),
         brief,

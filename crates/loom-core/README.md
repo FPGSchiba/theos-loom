@@ -68,7 +68,8 @@ P05 (story loop) added:
   an escalation is an input to it (the run's `Escalated` outcome), never its decision. It does no
   I/O and reads no clock.
 - `reconcile::holds`: a place that Loom found broken is held, and no step that needs it goes. `needs`
-  is the one table from a step to its places; `gate` lets one step of the kind that failed try again
+  is the one table from a step to its places (and to those it only touches, where only a hold of its own
+  kind stops it); `gate` lets one step of the kind that failed try again
   when it is due. When several could, one that carries no other due hold goes first, and the rest take
   turns (`rules/turns.rs`), so a shared place that works again is found out. `decide` also
   returns what was tried, what is held back, and which holds are over.

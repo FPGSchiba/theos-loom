@@ -11,12 +11,17 @@
 //! commit it resets to from the remote into that repository and pushes it from there.
 
 use std::ffi::OsStr;
+use std::time::Duration;
 
 use loom_run::git::{FETCH_LIMIT, GitError};
 
 use super::StepError;
 use crate::git_auth::{AuthError, GitAuth};
 use crate::inspect::{InspectError, InspectRepo, PushLimits};
+
+/// How long the question whether a repository answers may take. It is asked after a failure, which may
+/// have waited long already.
+const QUESTION_LIMIT: Duration = Duration::from_secs(20);
 
 /// A remote git host and the token Loom uses for it.
 #[derive(Clone, Debug)]
@@ -106,6 +111,16 @@ impl Remote {
     pub async fn tip(&self, url: &str, branch: &str) -> Result<Option<String>, StepError> {
         guard(url)?;
         self.auth.tip(None, url, branch).await.map_err(of_auth)
+    }
+
+    /// Whether the repository at `url` answers now: `git ls-remote` of its `HEAD`, under a time limit of
+    /// its own.
+    pub async fn reachable(&self, url: &str) -> bool {
+        if guard(url).is_err() {
+            return false;
+        }
+        let args = ["ls-remote", "--", url, "HEAD"].map(OsStr::new);
+        self.auth.network(None, &args, QUESTION_LIMIT).await.is_ok()
     }
 
     /// Fetches the branch `branch` of `url` and the commit `wanted` into the inspection repository
@@ -254,7 +269,7 @@ fn of_inspect(error: InspectError, branch: &str) -> StepError {
 /// A URL that git would read as an option is refused.
 fn guard(url: &str) -> Result<(), StepError> {
     if url.is_empty() || url.starts_with('-') {
-        return Err(StepError::Plan(format!("invalid repository url {url:?}")));
+        return Err(StepError::BadUrl(url.to_owned()));
     }
     Ok(())
 }

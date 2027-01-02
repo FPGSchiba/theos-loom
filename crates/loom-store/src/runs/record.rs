@@ -56,15 +56,6 @@ pub struct RunEnd {
     pub worked: bool,
 }
 
-/// A run that ended on the plan's rate limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RateLimit {
-    /// When the run ended.
-    pub ended_at: OffsetDateTime,
-    /// When the limit resets, as a Unix timestamp, when the CLI said so.
-    pub resets_at: Option<i64>,
-}
-
 /// A stored run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRow {
@@ -248,7 +239,7 @@ impl RunStore {
     }
 
     /// Records how a run ended and returns its end time, taken from the database clock like
-    /// [`RunStore::start`]'s, so that [`RunStore::auth_failed_since`] compares times of one clock.
+    /// [`RunStore::start`]'s.
     /// An unknown run ends nothing and gives `None`.
     ///
     /// # Errors
@@ -375,49 +366,6 @@ impl RunStore {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(RawRun::into_row).collect()
-    }
-
-    /// Whether a run ended `AuthFailed` at or after `since`.
-    ///
-    /// # Errors
-    /// Database errors.
-    pub async fn auth_failed_since(&self, since: OffsetDateTime) -> Result<bool, StoreError> {
-        let (found,): (bool,) = sqlx::query_as(
-            "select exists (select 1 from runs where ended_at >= $1 \
-             and stop_cause = '\"AuthFailed\"'::jsonb)",
-        )
-        .bind(since)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(found)
-    }
-
-    /// The latest run that ended `RateLimited`, of any project (the plan's limit is the
-    /// account's): when it ended, and when the limit resets if the CLI said so.
-    ///
-    /// # Errors
-    /// [`StoreError::Corrupt`] for a stop cause this Loom does not understand; database errors.
-    pub async fn latest_rate_limit(&self) -> Result<Option<RateLimit>, StoreError> {
-        let row: Option<(Uuid, OffsetDateTime, Json<StopCause>)> = sqlx::query_as(
-            "select id, ended_at, stop_cause from runs \
-             where ended_at is not null and stop_cause ? 'RateLimited' \
-             order by ended_at desc, id desc limit 1",
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((id, ended_at, Json(cause))) = row else {
-            return Ok(None);
-        };
-        match cause {
-            StopCause::RateLimited { resets_at } => Ok(Some(RateLimit {
-                ended_at,
-                resets_at,
-            })),
-            other => Err(StoreError::Corrupt {
-                item: format!("run {id}"),
-                detail: format!("the stop cause {other:?} is not a rate limit"),
-            }),
-        }
     }
 
     /// Records that the capture of an ended run is stored (spec P05 §11.4): the captured head of

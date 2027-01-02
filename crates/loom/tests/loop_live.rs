@@ -366,7 +366,7 @@ async fn survey(stores: &Stores) -> Res<String> {
 }
 
 /// The reconciler over the sandbox repos, the Podman launcher and the worker image.
-async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)> {
+fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)> {
     let data = tmp.join("data");
     let config = RunConfig::from_toml(&format!(
         "data_dir = '{}'\nimage = '{}'\nproxy_image = '{SQUID_IMAGE}'\n",
@@ -436,14 +436,13 @@ async fn reconciler(tmp: &Path, db: &TestDb) -> Res<(Arc<Reconciler>, StepDeps)>
         deps.clone(),
         pool,
         ReconcilerConfig {
-            poll_interval: Duration::from_secs(3600),
+            // The test drives the passes: a hold is due again in the next one.
+            poll_interval: Duration::ZERO,
             max_runs: 1,
             shutdown_grace: Duration::from_secs(120),
-            finish_patience: Duration::from_hours(1),
         },
         no_sweep(),
-    )
-    .await?;
+    );
     Ok((Arc::new(rec), deps))
 }
 
@@ -468,7 +467,7 @@ async fn live() -> Res<()> {
     worker_image::build();
 
     let db = TestDb::create().await?;
-    let (rec, deps) = reconciler(tmp.path(), &db).await?;
+    let (rec, deps) = reconciler(tmp.path(), &db)?;
     let stores = &deps.stores;
     let auto = item(ItemKind::Epic, AUTO_EPIC, "sandbox", None);
 

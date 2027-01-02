@@ -255,6 +255,10 @@ struct Busy {
 }
 
 impl Decider for Busy {
+    fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn answer<'a>(
         &'a self,
         ask: &'a AskDecider,

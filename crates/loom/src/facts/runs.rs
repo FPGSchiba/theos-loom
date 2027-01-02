@@ -9,15 +9,6 @@ use time::OffsetDateTime;
 use super::{Cx, FactsError};
 use crate::verdict::Report;
 
-/// How many runs of this project run in this server now.
-pub(super) async fn running(cx: &Cx<'_>) -> Result<usize, FactsError> {
-    let open = cx.stores.runs.open().await?;
-    Ok(open
-        .iter()
-        .filter(|r| r.project == cx.input.project && cx.input.running_here.contains(&r.id))
-        .count())
-}
-
 /// The runs of `item` since its last move to `queued` (stories) or `intake` (epics), oldest first.
 pub(super) async fn of(cx: &Cx<'_>, item: &ItemRef) -> Result<Vec<RunFact>, FactsError> {
     let rows = match item.kind {
@@ -44,8 +35,8 @@ pub(super) async fn of(cx: &Cx<'_>, item: &ItemRef) -> Result<Vec<RunFact>, Fact
     Ok(facts)
 }
 
-/// How a stored run ended, or that it runs. A record without an end that does not run in this server
-/// was left by a restart.
+/// How a stored run ended, or that it runs. A record without an end that the driver does not work on has
+/// lost its run.
 async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError> {
     if row.ended_at.is_none() && cx.input.running_here.contains(&row.id) {
         return Ok(RunOutcome::Running);
@@ -55,8 +46,8 @@ async fn outcome_of(cx: &Cx<'_>, row: &RunRow) -> Result<RunOutcome, FactsError>
 }
 
 /// How the run of the record `row` ended, or that it has to be settled first ([`outcome`]);
-/// `escalated` says whether the decider escalated a call of it. One that a restart left without an end
-/// is interrupted.
+/// `escalated` says whether the decider escalated a call of it. One without an end is
+/// interrupted.
 pub(crate) fn outcome_of_ended(row: &RunRow, escalated: bool) -> RunOutcome {
     let cause = match &row.stop_cause {
         Some(cause) => cause,

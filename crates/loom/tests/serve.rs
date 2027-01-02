@@ -478,7 +478,7 @@ async fn the_composition_runs_all_four_tasks_and_stops_on_cancel() -> Res<()> {
             .with_env_source(|_| Some("planning-token".to_owned())),
     };
     let _ = ANSWER;
-    let server = assemble(&config, Arc::new(StandIn::default()), ports).await?;
+    let server = assemble(&config, Arc::new(StandIn::default()), ports)?;
     let cancel = CancellationToken::new();
     let task = tokio::spawn(server.run(cancel.clone()));
 
@@ -537,7 +537,6 @@ async fn a_planning_url_without_owner_and_repo_is_refused_at_assembly() -> Res<(
         git_auth: GitAuth::ambient(),
     };
     let error = assemble(&config, Arc::new(StandIn::default()), ports)
-        .await
         .err()
         .ok_or("it assembled")?;
     assert!(matches!(error, ServeError::PlanningUrl), "{error}");

@@ -1,6 +1,9 @@
 //! The place of a fault of Loom's when it captures or judges a run, told from the typed error where
 //! it happened (spec P05 §11.2), never from its message. A new error variant is one new arm here, and
 //! the compiler asks for it.
+//!
+//! Whether a repository that failed was away or refused what was asked of it is not told here, but asked
+//! once for every step (`crate::step::fault`).
 
 use loom_core::fault::{Fault, Place};
 use loom_core::state::ItemKind;
@@ -29,7 +32,7 @@ fn git(error: &GitError, repo: &str) -> Place {
 }
 
 /// The fault of `error`, which Loom's inspection repository of `repo` (`owner/name`) gave.
-pub(super) fn inspect(error: &InspectError, repo: &str) -> Fault {
+pub(crate) fn inspect(error: &InspectError, repo: &str) -> Fault {
     let place = match error {
         InspectError::Git(e) | InspectError::Auth(AuthError::Git(e)) => git(e, repo),
         InspectError::Auth(AuthError::MissingToken { .. })
@@ -53,6 +56,7 @@ pub(super) fn remote(error: &StepError, repo: &str) -> Fault {
         StepError::MissingToken { .. } | StepError::Io { .. } => Place::Host,
         // The remote's own (a URL git would read as an option), or nothing a read of it gives.
         StepError::Plan(_)
+        | StepError::BadUrl(_)
         | StepError::StaleBranch { .. }
         | StepError::Store(_)
         | StepError::Github(_)
@@ -148,7 +152,7 @@ mod tests {
             (StepError::Git(no_git()), Place::Host),
             (StepError::MissingToken { var: "T".into() }, Place::Host),
             (StepError::io("read")(disk()), Place::Host),
-            (StepError::Plan("-x".into()), repository("o/n")),
+            (StepError::BadUrl("-x".into()), repository("o/n")),
         ] {
             assert_eq!(remote(&error, "o/n").place, place, "{error}");
         }

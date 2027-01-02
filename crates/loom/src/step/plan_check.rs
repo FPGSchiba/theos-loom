@@ -20,7 +20,7 @@ pub(super) async fn assign_keys(tree: &Path, epic: &str) -> Result<Result<(), St
     let keyed =
         tokio::task::spawn_blocking(move || loom_plan::keys::assign(&tree, Some(&epic)).map(drop))
             .await
-            .map_err(|e| StepError::Plan(e.to_string()))?;
+            .map_err(not_done)?;
     match keyed {
         Ok(()) => Ok(Ok(())),
         Err(KeysError::Read(error)) => of_read(error).map(Err),
@@ -40,7 +40,12 @@ pub(super) async fn judge(base: &Path, now: &Path) -> Result<Result<(), String>,
     let (base, now) = (base.to_path_buf(), now.to_path_buf());
     tokio::task::spawn_blocking(move || compare(&base, &now))
         .await
-        .map_err(|e| StepError::Plan(e.to_string()))?
+        .map_err(not_done)?
+}
+
+/// The thread that read a tree did not get to its end.
+fn not_done(error: tokio::task::JoinError) -> StepError {
+    StepError::io("cannot check a planning tree")(error.into())
 }
 
 fn compare(base: &Path, now: &Path) -> Result<Result<(), String>, StepError> {

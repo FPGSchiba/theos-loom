@@ -29,8 +29,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::events::Recorded;
 use super::plan_copy::{self, PlanCopy};
+use super::running::Running;
 use super::spec::{Layout, Settings, prompt};
-use super::{RunPlan, StartHook, faults, inspection};
+use super::{RunPlan, RunWatch, StartHook, faults, inspection};
 use crate::decider_socket::{RunSocket, serve_run};
 use crate::git_auth::GitAuth;
 use crate::poll::hash::content_hash;
@@ -134,6 +135,10 @@ pub(super) struct Shared {
     pub started: Mutex<Option<StartHook>>,
     /// How to sign in to the kit's repository.
     pub kit_auth: GitAuth,
+    /// The runs this process works on.
+    pub running: Running,
+    /// Who follows the run.
+    pub watch: Arc<dyn RunWatch>,
 }
 
 impl Shared {
@@ -186,6 +191,9 @@ impl Shared {
                 .await
                 .map_err(record("the run was not allowed to start"))?;
         }
+        // Before its record: an open record of a run that is not in the set is one nobody works on.
+        self.watch.begins(run);
+        self.running.enter(run);
         self.runs
             .start(&NewRun {
                 id: run,

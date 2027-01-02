@@ -123,6 +123,10 @@ impl StandIn {
 }
 
 impl Decider for StandIn {
+    fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn answer<'a>(
         &'a self,
         _ask: &'a AskDecider,

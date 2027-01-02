@@ -33,12 +33,3 @@ pub(super) async fn run(deps: &StepDeps, item: &ItemRef, run: RunId) -> Result<(
     tracing::info!(%run, item = %item.key, came_to, "the run is settled");
     Ok(())
 }
-
-/// Closes `run`, whose work is given up, and removes its data.
-///
-/// # Errors
-/// [`StepError`] when the run cannot be read or closed.
-pub(crate) async fn discard(deps: &StepDeps, run: RunId) -> Result<(), StepError> {
-    let row = deps.record(run).await?;
-    Ok(deps.driver.discard(&row).await?)
-}

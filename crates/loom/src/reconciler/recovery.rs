@@ -5,6 +5,8 @@
 //! 2. The containers, clones and captures a crashed Loom left are swept, but for the data of the runs
 //!    whose item still needs it: a run to settle, or one whose finish is not done.
 //! 3. Every other ended run is closed.
+//! 4. Every hold is due, but an item's and a rate limit's with a known reset (§11.3): what was broken may
+//!    have been repaired, and the sign-in and the prices are read anew.
 //!
 //! What is kept is read from the records, after step 1. When they cannot be read nothing is swept. A
 //! crash between two of the steps, or within one, is found by the next start in the same way.
@@ -15,11 +17,12 @@ use std::sync::Arc;
 use loom_core::decider::BoxFuture;
 use loom_core::kit::Role;
 use loom_core::reconcile::RunOutcome;
-use loom_core::run::{RunId, StopCause};
+use loom_core::run::RunId;
 use loom_run::config::RunConfig;
 use loom_run::workspace::Workspace;
 use loom_store::StoreError;
-use loom_store::runs::{RunEnd, RunRow, RunStore};
+use loom_store::holds::HoldStore;
+use loom_store::runs::{RunRow, RunStore};
 
 use super::ReconcilerError;
 use crate::facts::outcome_of_ended;
@@ -56,37 +59,28 @@ pub fn workspace_sweep(config: RunConfig) -> Sweep {
     })
 }
 
-/// Ends every open run record as interrupted, sweeps, and closes the runs that are over.
+/// Ends every open run record as interrupted, sweeps, closes the runs that are over, and makes the holds
+/// due that a restart makes due.
 ///
 /// # Errors
 /// [`ReconcilerError::Sweep`] when the sweep fails, before anything is closed;
 /// [`ReconcilerError::Store`] for the records.
-pub(super) async fn recover(sweep: &Sweep, runs: &RunStore) -> Result<(), ReconcilerError> {
+pub(super) async fn recover(
+    sweep: &Sweep,
+    runs: &RunStore,
+    holds: &HoldStore,
+) -> Result<(), ReconcilerError> {
     for run in runs.open().await? {
         tracing::warn!(run = %run.id, item = %run.key, "ending a run a restart left open as interrupted");
-        // Marked first: a crash between the two leaves the record open and marked, which the next
-        // recovery finishes.
-        runs.interrupt(run.id).await?;
-        runs.end(
-            run.id,
-            &RunEnd {
-                stop_cause: StopCause::Cancelled,
-                verdict: None,
-                cli_version: None,
-                image_id: None,
-                head_commit: None,
-                // Nobody knows any more, so it counts as if it had (as a run whose task failed).
-                worked: true,
-            },
-        )
-        .await?;
+        runs.cut_off(run.id).await?;
     }
     let keep = needed(runs).await?;
     for run in &keep {
         tracing::info!(%run, "a run that ended before the restart goes on from where it was");
     }
     sweep(keep.clone()).await.map_err(ReconcilerError::Sweep)?;
-    Ok(runs.close_all_but(&keep).await?)
+    runs.close_all_but(&keep).await?;
+    Ok(holds.after_restart(holds.now().await?).await?)
 }
 
 /// The runs whose data their item still needs.

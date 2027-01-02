@@ -92,6 +92,18 @@ App is checked, and only then the database, the network and the containers are r
   that Loom ended is captured first. Each pass closes the ended runs nobody needs. At a start
   (`reconciler/recovery.rs`) open records are ended as interrupted, then everything is swept but the
   data of the runs their items still need, then every other run is closed.
+- **What runs here** (§11.7): `Driver::running` is the set of runs this process works on. A run enters
+  it before its record is written and leaves it once its end is stored, which is tried again until it
+  works (`driver/ending.rs`). Slots are counted from it, and an open record outside it is ended as
+  interrupted by the next pass (`reconciler/running.rs`).
+- **Holds** (§11.2, §11.3): a step that fails for Loom's reasons blocks nothing. `step/fault.rs` tells
+  the place of its fault from the typed error; when a repository failed, it asks once more whether that
+  repository works, and if it does the fault is the item's. `reconciler/holding.rs` is the one place that
+  writes holds: each try is written before its step runs, a start's holds end as soon as the worker got
+  past their places (`driver/follow.rs`), and what a run's end makes wait (a rate limit, a failed
+  sign-in, a missing price, an outage) is written before that end is stored. A planning repo that cannot
+  be polled is held too, and the pass goes on from the last poll (`reconciler/polling.rs`). A fault that
+  a shutdown caused is none.
 - **Whose failure it is** is told by the typed error, never by a message: what a worker's data causes
   (a bundle git refuses, a tree over its caps or with a path that is too long, a read that ran past
   its time) is a finding of that run, once; anything else is a fault at a place (`driver/faults.rs`,
@@ -113,7 +125,7 @@ App is checked, and only then the database, the network and the containers are r
   brings the first. The test stand-in (`tests/support/stand_in.rs`) is for tests only (decision 0043).
 - **The loop**: `poll` reads the planning repo (its own clone, kept whole by `whole_clone`: a
   clone a kill left half-made is cloned again), `facts` gathers the facts of a pass from the poll
-  and PostgreSQL, `reconciler` calls `loom_core::reconcile::next_steps`, and `step/` runs each
+  and PostgreSQL, `reconciler` calls `loom_core::reconcile::decide`, and `step/` runs each
   step in its own module (intake, review and merge of the slicing PR, start, finish of slicer,
   refiner and implementer, PR state, block). An epic's content is its file, its `tickets.toml`
   and the set of its stories; when Loom's slicing merge is recorded, `step/slicing_seen.rs` marks
@@ -132,8 +144,7 @@ App is checked, and only then the database, the network and the containers are r
   end. What the verdict asks GitHub is tried again for a moment; a run that still has no verdict is
   judged on a later pass. A restart marks open runs interrupted (recorded, not counted against the
   item); after three such runs of a step in a row the next one waits an hour, then longer, up to a
-  day (`loom_core::reconcile`, `row.rs`). A finish that fails in the same way for
-  an hour blocks its item with the cause (`reconciler/patience.rs`).
+  day (`loom_core::reconcile`, `row.rs`). That wait is the item's hold.
 - **The decider's socket** (`decider_socket.rs`, `decider_mcp.rs`): each run has a socket; the
   `loom` binary in the worker image is the MCP shim that forwards `ask_decider` calls to it.
   Every call is logged and stored. A run has 16 connections at once, 200 calls, and 64 KiB for

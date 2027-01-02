@@ -326,7 +326,7 @@ async fn a_slicer_whose_clone_and_capture_are_gone_starts_again_with_its_attempt
         let row = l.deps.stores.runs.get(run).await?.ok_or("no run")?;
         assert!(row.interrupted_at.is_some() && row.closed_at.is_some());
         assert_eq!(row.stop_cause, Some(loom_core::run::StopCause::Completed));
-        let rec = crate::reconciler::reconciler(&l, l.deps.clone(), no_sweep()).await?;
+        let rec = crate::reconciler::reconciler(&l, l.deps.clone(), no_sweep());
         let steps = rec.pass(PollSource::Fresh).await?;
         rec.idle().await;
         let again = start(l.epic(), Role::Slicer, 1);

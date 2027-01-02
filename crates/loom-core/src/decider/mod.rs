@@ -34,6 +34,10 @@ pub enum DeciderError {
 
 /// The decider.
 pub trait Decider: Send + Sync {
+    /// Whether the decider can be asked now. Cheap: Loom calls it before every run it starts, so that no
+    /// paid worker is used to find out that nobody answers (spec P05 §11.2).
+    fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>>;
+
     /// Answers a worker's question.
     fn answer<'a>(
         &'a self,

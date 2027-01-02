@@ -10,6 +10,10 @@
 mod capture_image;
 #[path = "steps/edges.rs"]
 mod edges;
+#[path = "steps/faults.rs"]
+mod faults;
+#[path = "steps/holds.rs"]
+mod holds;
 #[path = "steps/hostile_clone.rs"]
 mod hostile_clone;
 #[path = "steps/loop_fake.rs"]
@@ -59,11 +63,24 @@ struct Custom {
     /// The verdict on the first slicing only; the next one gets `slicing`'s or the stand-in's.
     first_slicing: std::sync::Mutex<Option<SlicingVerdict>>,
     intake_down: bool,
+    /// The decider is away: it does not say that it is there.
+    away: AtomicBool,
+    /// The epic whose intake makes the decider fail.
+    chokes_on: Option<String>,
     /// The verdict on every backlog story's intake, instead of the stand-in's.
     story_intake: Option<IntakeVerdict>,
 }
 
 impl Decider for Custom {
+    fn available(&self) -> BoxFuture<'_, Result<(), DeciderError>> {
+        let there = if self.away.load(Ordering::SeqCst) {
+            Err(DeciderError::Unavailable("gone home".into()))
+        } else {
+            Ok(())
+        };
+        Box::pin(async { there })
+    }
+
     fn answer<'a>(
         &'a self,
         ask: &'a AskDecider,
@@ -117,6 +134,9 @@ impl Decider for Custom {
     ) -> BoxFuture<'a, Result<IntakeVerdict, DeciderError>> {
         if self.intake_down {
             return Box::pin(async { Err(DeciderError::Unavailable("down".into())) });
+        }
+        if self.chokes_on.as_ref() == Some(&epic.key) {
+            return Box::pin(async { Err(DeciderError::Failed("out of ideas".into())) });
         }
         self.inner.intake_epic(epic, ctx)
     }
@@ -566,11 +586,9 @@ async fn an_implementer_loom_could_not_judge_is_judged_later_and_keeps_its_pull_
             poll_interval: std::time::Duration::from_secs(3600),
             max_runs: 1,
             shutdown_grace: std::time::Duration::from_secs(60),
-            finish_patience: std::time::Duration::from_hours(1),
         },
         no_sweep(),
-    )
-    .await?;
+    );
     let steps = rec.pass(PollSource::Fresh).await?;
     rec.idle().await;
 

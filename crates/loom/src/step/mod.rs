@@ -4,7 +4,8 @@
 //! line there. Every step reaches the world through [`StepDeps`], moves items only through
 //! `StateStore::apply` with an idempotency key (`transition`), and touches Git only through the
 //! `git` CLI (T5). A step that fails returns a [`StepError`] and has moved nothing a later pass
-//! cannot find again, and has counted no run (plan Review Focus 5); the next pass asks again.
+//! cannot find again, and has counted no run (plan Review Focus 5); whose fault it was is told by
+//! [`fault::of`], and it is tried again.
 //!
 //! Unix only, like the driver it runs.
 
@@ -12,6 +13,7 @@ mod block;
 mod deps;
 mod driver_port;
 mod error;
+pub mod fault;
 mod finish;
 mod finish_implementer;
 mod finish_refiner;
@@ -36,20 +38,36 @@ mod start;
 mod story_branch;
 mod transition;
 
+use std::sync::Arc;
+
 use loom_core::reconcile::Step;
+
+use crate::driver::{RunWatch, Unwatched};
 
 pub use deps::{Identity, RoleCaps, StepDeps, StepSettings};
 pub use driver_port::RunDriver;
 pub use error::StepError;
 pub use remote::Remote;
 pub use repos::{ComponentRepo, ComponentRepos, PlanningRepos};
-pub(crate) use settle::discard;
 
 /// Executes one step.
 ///
 /// # Errors
 /// [`StepError`] when the step could not be done.
 pub async fn execute(deps: &StepDeps, step: &Step) -> Result<(), StepError> {
+    let nobody: Arc<dyn RunWatch> = Arc::new(Unwatched);
+    execute_watched(deps, step, &nobody).await
+}
+
+/// Executes one step and tells `watch` how the run it starts goes, when it starts one.
+///
+/// # Errors
+/// As [`execute`].
+pub async fn execute_watched(
+    deps: &StepDeps,
+    step: &Step,
+    watch: &Arc<dyn RunWatch>,
+) -> Result<(), StepError> {
     match step {
         Step::IntakeEpic { epic } => intake::epic(deps, epic).await,
         Step::IntakeStory { story } => intake::story(deps, story).await,
@@ -57,10 +75,16 @@ pub async fn execute(deps: &StepDeps, step: &Step) -> Result<(), StepError> {
             item,
             role,
             attempt,
-        } => start::run(deps, item, *role, *attempt, None).await,
+        } => {
+            start::decider_is_there(deps, watch).await?;
+            start::run(deps, item, *role, *attempt, None, watch).await
+        }
         Step::Settle { item, run } => settle::run(deps, item, *run).await,
         Step::Finish { item, run } => finish::run(deps, item, *run).await,
-        Step::Retry { item, role, failed } => retry::run(deps, item, *role, *failed).await,
+        Step::Retry { item, role, failed } => {
+            start::decider_is_there(deps, watch).await?;
+            retry::run(deps, item, *role, *failed, watch).await
+        }
         Step::Block { item, runs, note } => block::run(deps, item, runs, note).await,
         Step::ReviewSlicing { epic, pr } => review_slicing::run(deps, epic, *pr).await,
         Step::MergeSlicing { epic, pr } => merge_slicing::run(deps, epic, *pr).await,

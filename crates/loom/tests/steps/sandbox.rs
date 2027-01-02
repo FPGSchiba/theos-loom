@@ -54,6 +54,10 @@ pub const BACKLOG_FILE: &str = "components/sandbox/backlog/story-shout.md";
 /// The component `sandbox-review`.
 pub const REVIEW: &str = "components/sandbox-review";
 
+/// The poll interval of a sandbox that is driven pass by pass. Nothing waits for the timer then, and the
+/// holds' gaps, which start at it, are over at once.
+const NO_GAPS: Duration = Duration::ZERO;
+
 /// The text of the remotes' folder in the fixtures' `component.toml`.
 const REMOTES: &str = "@REMOTES@";
 
@@ -115,6 +119,8 @@ pub struct Sandbox {
     pub rec: Arc<Reconciler>,
     /// The component `sandbox`'s remote.
     pub component: PathBuf,
+    /// The configuration of its reconciler.
+    config: ReconcilerConfig,
 }
 
 impl Sandbox {
@@ -127,7 +133,7 @@ impl Sandbox {
     /// The sandbox whose decider is `decider`.
     pub async fn deciding(without: &[&str], decider: Arc<dyn Decider>) -> Res<Self> {
         let rig = Rig::with(|c| c, |gh| gh, Arc::clone(&decider)).await?;
-        Self::over(without, rig, decider).await
+        Self::over(without, rig, decider)
     }
 
     /// The sandbox on a host that cannot capture for its first `tries` captures.
@@ -141,11 +147,11 @@ impl Sandbox {
             CaptureLimits::default(),
         )
         .await?;
-        Self::over(without, rig, decider).await
+        Self::over(without, rig, decider)
     }
 
     /// The sandbox over `rig`; `decider` is the one the steps ask.
-    async fn over(without: &[&str], mut rig: Rig, decider: Arc<dyn Decider>) -> Res<Self> {
+    fn over(without: &[&str], mut rig: Rig, decider: Arc<dyn Decider>) -> Res<Self> {
         // The rig's own remotes are replaced by the sandbox's.
         let remotes = rig.world.tmp.path().join("remotes");
         let named = remotes.join("sandbox");
@@ -220,20 +226,27 @@ impl Sandbox {
                 }),
             },
         };
-        let rec = Arc::new(
-            Reconciler::new(
-                deps.clone(),
-                rig.db.pool(),
-                config(Duration::from_secs(3600)),
-                no_sweep(),
-            )
-            .await?,
-        );
+        let config = config(NO_GAPS);
+        let rec = Reconciler::new(deps.clone(), rig.db.pool(), config, no_sweep());
+        let rec = Arc::new(rec);
         Ok(Self {
             l: Loop { rig, deps },
             rec,
             component,
+            config,
         })
+    }
+
+    /// The same sandbox, whose holds wait as in production: a minute, doubling. Whoever drives it lets
+    /// the gaps pass (`Loop::gaps_pass`).
+    pub fn with_gaps(mut self, max_runs: usize) -> Self {
+        self.config = ReconcilerConfig {
+            max_runs,
+            ..config(Duration::from_mins(1))
+        };
+        let (deps, pool) = (self.l.deps.clone(), self.l.rig.db.pool());
+        self.rec = Arc::new(Reconciler::new(deps, pool, self.config, no_sweep()));
+        self
     }
 
     /// Restarts Loom: another driver and another reconciler over the same data directory and database,
@@ -245,8 +258,7 @@ impl Sandbox {
             self.l.rig.world.data.display()
         ))?;
         let (deps, pool) = (self.l.deps.clone(), self.l.rig.db.pool());
-        let config = config(Duration::from_secs(3600));
-        let rec = Reconciler::new(deps, pool, config, workspace_sweep(run)).await?;
+        let rec = Reconciler::new(deps, pool, self.config, workspace_sweep(run));
         rec.recover().await?;
         self.rec = Arc::new(rec);
         Ok(())
@@ -302,8 +314,7 @@ impl Sandbox {
             self.l.rig.db.pool(),
             config(poll_interval),
             no_sweep(),
-        )
-        .await?;
+        );
         let cancel = CancellationToken::new();
         let running = tokio::spawn({
             let cancel = cancel.clone();
@@ -407,7 +418,11 @@ pub fn commit_as_jann(remote: &Path, branch: &str, files: &[(&str, &str)]) -> Re
     let (from, to) = (remote.display().to_string(), work.display().to_string());
     git(tmp.path(), &["clone", "-q", "--branch", branch, &from, &to])?;
     for (path, text) in files {
-        fs::write(work.join(path), text)?;
+        let path = work.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
     }
     git(&work, &["add", "-A"])?;
     git(&work, &["commit", "-q", "-m", "docs: Jann's edit"])?;
@@ -435,7 +450,6 @@ fn config(poll_interval: Duration) -> ReconcilerConfig {
         poll_interval,
         max_runs: 1,
         shutdown_grace: Duration::from_secs(120),
-        finish_patience: Duration::from_hours(1),
     }
 }
 

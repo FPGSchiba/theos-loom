@@ -33,6 +33,9 @@
 //! `last_lines` are lines of the transcript that a run prints after its work, before it exits 1: how the
 //! CLI says that the plan's limit is reached or that the API is away.
 //!
+//! `first_lines` are lines that a run prints before it does anything, and then it exits 1: the CLI gave up
+//! before the model said a word.
+//!
 //! `close_folder` names an untracked folder to leave in the clone that its owner may not enter.
 //!
 //! Steps a role can skip, by name: refiner `question`, `builder_check`, `design_approval`,
@@ -82,6 +85,8 @@ pub struct Script {
     pub asks: Option<String>,
     /// The last lines of the transcript of a run that then fails.
     pub last_lines: Vec<serde_json::Value>,
+    /// The first lines of the transcript of a run that then fails without doing anything.
+    pub first_lines: Vec<serde_json::Value>,
     /// The clone-relative name of a folder to leave that nobody may enter.
     pub close_folder: Option<String>,
     /// Leave the clone hostile after the work.

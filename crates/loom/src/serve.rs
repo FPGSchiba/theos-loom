@@ -321,7 +321,7 @@ pub async fn production(
         git_auth: GitAuth::with_token_var(config.env.planning_token.as_str())
             .with_env_source(move |_| Some(planning.clone())),
     };
-    let server = assemble(config, decider, ports).await?;
+    let server = assemble(config, decider, ports)?;
     Box::pin(server.run(cancel)).await
 }
 
@@ -403,9 +403,8 @@ fn driver_of<L: Launcher + 'static>(
 /// Builds the server from `config`, the `decider` and the ready `ports`. Nothing is started.
 ///
 /// # Errors
-/// [`ServeError::PlanningUrl`] when the planning repo's URL names no owner and repository;
-/// [`ServeError::Reconciler`] when the database's clock can't be read.
-pub async fn assemble<L>(
+/// [`ServeError::PlanningUrl`] when the planning repo's URL names no owner and repository.
+pub fn assemble<L>(
     config: &Config,
     decider: Arc<dyn Decider>,
     ports: Ports<L>,
@@ -469,7 +468,7 @@ where
             identity: config.identity.clone(),
         },
     };
-    let reconciler = Reconciler::new(deps, &pool, ReconcilerConfig::of(config), sweep).await?;
+    let reconciler = Reconciler::new(deps, &pool, ReconcilerConfig::of(config), sweep);
     let sync_clone = config.data_dir.join(SYNC_CLONE);
     let sync = StateSync::new(
         StateStore::new(pool.clone()),
